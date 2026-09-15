@@ -422,6 +422,21 @@ class MemoryManager:
         ).append(decision)
 
     @staticmethod
+    def _empty_reward_key(trial_id) -> str:
+        """Synthetic ``_pending_reward_decisions`` key for a trial whose
+        retrieve gate emptied a non-empty candidate set.
+
+        Empty-retrieval trials have no surviving ``memory_id`` to attach
+        a decision to, so the gate arm that emptied the set is recorded
+        against this trial-scoped key instead. ``report_reward`` looks
+        it up from ``trial_metadata["trial_id"]`` and replays it exactly
+        like a memory-keyed decision, so the arm receives the trial's
+        (typically low) reward and can be penalized. Keyed by trial_id
+        so it is consumed once, alongside the real memory decisions.
+        """
+        return f"__empty__{trial_id}"
+
+    @staticmethod
     def _extract_trial_id(query) -> Optional[str]:
         """Read the benchmark trial id from a query's metadata.
 
@@ -751,6 +766,25 @@ class MemoryManager:
             len(kept),
             len(search_results),
         )
+        # Empty-retrieval credit assignment (adaptive path ONLY). If the
+        # similarity gate dropped a non-empty input to zero AND the
+        # bootstrap fail-open did NOT rescue it (``kept`` is still
+        # empty), there is no surviving memory_id to attach a decision
+        # to, so the arm that emptied the set would otherwise receive NO
+        # reward attribution at all — it becomes invisible to the bandit
+        # and can never be penalized (this is exactly how the
+        # similarity arm converged to a retrieval-killing 0.95 in the
+        # real-scale run). Record the decision against a trial-scoped
+        # synthetic key so ``report_reward`` can replay it and the arm
+        # gets a real (typically low) reward signal for emptying the
+        # set. Requires a ``trial_id`` (the join key); without one there
+        # is nothing to key the reward against, so we skip (no worse
+        # than before).
+        if search_results and not kept and trial_id is not None:
+            self._record_decision(
+                self._empty_reward_key(trial_id),
+                ("similarity_threshold", sim_arm, sim_ctx, trial_id),
+            )
 
         # --- Gate 2: redundancy threshold ---
         red_threshold, red_arm, red_ctx = (
@@ -770,6 +804,21 @@ class MemoryManager:
             len(deduped),
             len(kept),
         )
+        # Empty-retrieval credit assignment for the redundancy gate
+        # (adaptive path ONLY). If the redundancy gate collapsed a
+        # non-empty survivor set to zero, the redundancy arm that did so
+        # would otherwise be invisible to the reward loop (same failure
+        # mode as the similarity gate above; per the diagnosis, the
+        # redundancy arm at 0.1 is what emptied the agents'
+        # upsert-existence-check retrievals). Record the redundancy
+        # decision against the same trial-scoped synthetic key so it is
+        # penalized. ``kept`` non-empty guarantees the redundancy gate
+        # (not the similarity gate) is responsible for this emptying.
+        if kept and not deduped and trial_id is not None:
+            self._record_decision(
+                self._empty_reward_key(trial_id),
+                ("redundancy_threshold", red_arm, red_ctx, trial_id),
+            )
 
         # --- Record decisions for surviving memories ---
         for r in deduped:
@@ -1358,6 +1407,35 @@ class MemoryManager:
                 pending.append(
                     (
                         memory_id,
+                        bandit_name,
+                        arm_index,
+                        context_vector,
+                        decision_trial_id,
+                    )
+                )
+
+        # Also replay any trial-scoped empty-retrieval decisions. When a
+        # retrieve gate emptied a non-empty candidate set this trial
+        # (see ``_apply_retrieval_policy``), the responsible arm's
+        # decision was recorded against the synthetic
+        # ``__empty__{trial_id}`` key instead of a memory_id (there was
+        # no surviving memory). Pull it in here — keyed by the trial_id
+        # the caller reports — so the emptying arm is credited/penalized
+        # in the same equal-split pass as the real memory decisions.
+        # Popped (consume-once) exactly like memory-keyed decisions.
+        empty_trial_id = trial_metadata.get("trial_id")
+        if empty_trial_id is not None:
+            empty_key = self._empty_reward_key(empty_trial_id)
+            for decision in (
+                self._pending_reward_decisions.pop(empty_key, None) or []
+            ):
+                bandit_name, arm_index, context_vector = decision[:3]
+                decision_trial_id = (
+                    decision[3] if len(decision) > 3 else None
+                )
+                pending.append(
+                    (
+                        empty_key,
                         bandit_name,
                         arm_index,
                         context_vector,
