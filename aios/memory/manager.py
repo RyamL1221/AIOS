@@ -766,26 +766,6 @@ class MemoryManager:
             len(kept),
             len(search_results),
         )
-        # Empty-retrieval credit assignment (adaptive path ONLY). If the
-        # similarity gate dropped a non-empty input to zero AND the
-        # bootstrap fail-open did NOT rescue it (``kept`` is still
-        # empty), there is no surviving memory_id to attach a decision
-        # to, so the arm that emptied the set would otherwise receive NO
-        # reward attribution at all — it becomes invisible to the bandit
-        # and can never be penalized (this is exactly how the
-        # similarity arm converged to a retrieval-killing 0.95 in the
-        # real-scale run). Record the decision against a trial-scoped
-        # synthetic key so ``report_reward`` can replay it and the arm
-        # gets a real (typically low) reward signal for emptying the
-        # set. Requires a ``trial_id`` (the join key); without one there
-        # is nothing to key the reward against, so we skip (no worse
-        # than before).
-        if search_results and not kept and trial_id is not None:
-            self._record_decision(
-                self._empty_reward_key(trial_id),
-                ("similarity_threshold", sim_arm, sim_ctx, trial_id),
-            )
-
         # --- Gate 2: redundancy threshold ---
         red_threshold, red_arm, red_ctx = (
             self.policy.select_threshold(
@@ -804,35 +784,63 @@ class MemoryManager:
             len(deduped),
             len(kept),
         )
-        # Empty-retrieval credit assignment for the redundancy gate
-        # (adaptive path ONLY). If the redundancy gate collapsed a
-        # non-empty survivor set to zero, the redundancy arm that did so
-        # would otherwise be invisible to the reward loop (same failure
-        # mode as the similarity gate above; per the diagnosis, the
-        # redundancy arm at 0.1 is what emptied the agents'
-        # upsert-existence-check retrievals). Record the redundancy
-        # decision against the same trial-scoped synthetic key so it is
-        # penalized. ``kept`` non-empty guarantees the redundancy gate
-        # (not the similarity gate) is responsible for this emptying.
-        if kept and not deduped and trial_id is not None:
+        # --- Record ONE reward decision per arm per trial ---
+        # Both retrieve gates (similarity, redundancy) fired exactly
+        # once this trial, so each contributes exactly ONE decision —
+        # regardless of how many memories survived. Recording once per
+        # arm (rather than once per surviving memory, as the original
+        # code did) removes an equal-split *dilution asymmetry*: with
+        # per-memory recording, a trial that kept K memories logged 2*K
+        # decisions and report_reward's equal split gave each arm only
+        # reward/(2K), while an empty trial logged 1 decision and gave
+        # its arm the full reward — so an arm that EMPTIED retrieval
+        # earned MORE reward-per-update than an arm that kept memories,
+        # inverting the intended signal (surfaced in verification).
+        # One decision per arm makes reward-per-update independent of
+        # the surviving-memory count, so emptying vs. keeping is
+        # compared on equal footing.
+        #
+        # NOTE (paper limitations): the per-memory dilution this removes
+        # was a PRE-EXISTING property of equal-split attribution, not
+        # introduced by the empty-retrieval credit fix. Redesigning
+        # equal-split itself (e.g. content-weighted credit) is out of
+        # scope; this only de-duplicates decisions per arm.
+        #
+        # Choose ONE key for this trial's retrieve decisions:
+        #   - the trial-scoped synthetic key when a ``trial_id`` exists
+        #     (the harness always supplies one). This keys the empty and
+        #     non-empty cases IDENTICALLY, so ``report_reward`` finds the
+        #     decision via its trial_id replay regardless of whether any
+        #     memory survived — the symmetry that makes emptying vs.
+        #     keeping directly comparable.
+        #   - otherwise fall back to the first surviving memory_id, so a
+        #     caller that reports rewards purely via
+        #     ``memory_ids_involved`` (no trial_id) still gets the arm
+        #     credited (preserving the pre-revision reward path for
+        #     non-harness callers). If there is neither a trial_id nor a
+        #     survivor (empty retrieval with no trial_id) there is
+        #     nothing to key on, so skip — no worse than the pre-adaptive
+        #     baseline.
+        # Either way, record AT MOST ONE decision per arm per trial (see
+        # the dilution note above): the similarity and redundancy gates
+        # each fired exactly once, independent of the surviving-memory
+        # count. The add-path novelty decision is unaffected — it is
+        # still keyed by its real memory_id and replayed via
+        # ``memory_ids_involved``.
+        reward_key = None
+        if trial_id is not None:
+            reward_key = self._empty_reward_key(trial_id)
+        elif deduped:
+            first = deduped[0]
+            if isinstance(first, dict):
+                reward_key = first.get("memory_id") or first.get("id")
+        if reward_key is not None:
             self._record_decision(
-                self._empty_reward_key(trial_id),
-                ("redundancy_threshold", red_arm, red_ctx, trial_id),
-            )
-
-        # --- Record decisions for surviving memories ---
-        for r in deduped:
-            mem_id = None
-            if isinstance(r, dict):
-                mem_id = r.get("memory_id") or r.get("id")
-            if not mem_id:
-                continue
-            self._record_decision(
-                mem_id,
+                reward_key,
                 ("similarity_threshold", sim_arm, sim_ctx, trial_id),
             )
             self._record_decision(
-                mem_id,
+                reward_key,
                 ("redundancy_threshold", red_arm, red_ctx, trial_id),
             )
 

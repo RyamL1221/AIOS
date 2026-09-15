@@ -204,20 +204,40 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
                 for k in m._pending_reward_decisions)
         )
 
-    def test_survivors_still_recorded_by_memory_id(self):
-        """Sanity: when the gates keep results, decisions are recorded
-        per memory_id (unchanged behavior), NOT under the empty key."""
+    def test_survivors_recorded_once_per_arm_under_trial_key(self):
+        """When the gates keep results, decisions are now recorded ONCE
+        per arm per trial under the trial-scoped synthetic key (not once
+        per surviving memory, and not per memory_id) — the per-arm dedup
+        that removes the equal-split per-memory dilution asymmetry."""
         m = _make_adaptive_manager()
         sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.0)
         red_arm = m.policy.ACTION_SPACES["redundancy_threshold"].index(0.95)
         _pin(m, sim=0.0, sim_arm=sim_arm, red=0.95, red_arm=red_arm)
         m._pairwise_cosine = lambda a, b: 0.0  # nothing redundant
-        out = m._apply_retrieval_policy(_rows(2), _query())
-        self.assertEqual(len(out), 2)
-        self.assertIn("m0", m._pending_reward_decisions)
-        self.assertFalse(
-            any(str(k).startswith("__empty__")
-                for k in m._pending_reward_decisions)
+        out = m._apply_retrieval_policy(_rows(3), _query())
+        self.assertEqual(len(out), 3)  # all three kept
+        key = MemoryManager._empty_reward_key(TRIAL)
+        decs = m._pending_reward_decisions.get(key, [])
+        bandits = sorted(d[0] for d in decs)
+        # Exactly one similarity + one redundancy decision, regardless of
+        # the 3 surviving memories (previously this would be 3x2=6).
+        self.assertEqual(
+            bandits, ["redundancy_threshold", "similarity_threshold"]
+        )
+        # Decisions are NOT keyed by memory_id anymore.
+        self.assertNotIn("m0", m._pending_reward_decisions)
+
+        # And per-update reward no longer depends on survivor count:
+        # report_reward splits reward across exactly 2 decisions here.
+        sim_before = m.policy.arm_update_count(
+            "similarity_threshold", sim_arm
+        )
+        m.report_reward(
+            [r["memory_id"] for r in out], 5.0, {"trial_id": TRIAL}
+        )
+        self.assertGreater(
+            m.policy.arm_update_count("similarity_threshold", sim_arm),
+            sim_before,
         )
 
 

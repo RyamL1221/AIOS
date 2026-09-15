@@ -1,0 +1,145 @@
+"""Multi-trial bandit-convergence check for the empty-retrieval fix
+(post per-arm-dedup revision).
+
+Subtask 1 established that an empty-retrieval similarity/redundancy arm
+received NO reward attribution, so the bandit could converge to a
+retrieval-killing arm with no corrective signal. The first empty-credit
+fix recorded a decision for the emptying arm, but verification then
+found an *inversion*: because decisions were recorded once per surviving
+memory, a keeping trial (K memories) logged 2*K decisions and equal-split
+gave each arm reward/(2K), while an empty trial logged 1 decision and got
+the full reward — so the emptying arm learned a HIGHER per-update value.
+
+The per-arm-dedup revision records exactly ONE similarity + ONE
+redundancy decision per trial, so reward-per-update no longer depends on
+survivor count. This test asserts the corrected direction: after many
+trials with a synthetic reward where non-empty retrieval scores HIGH and
+empty scores LOW, the *keeping* arms' learned mean estimates end up
+HIGHER than the *emptying* arms' (signal no longer inverted).
+
+All results here are "verified in isolation / mocked" — no kernel, no
+network, no Azure. The judge reward is a deterministic synthetic
+function of retrieval outcome, standing in for the real judge.
+
+Run standalone (needs the cerebrum SDK from the venv):
+
+    .venv/bin/python tests/modules/memory/test_empty_retrieval_convergence.py
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from collections import OrderedDict
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE, "..", "..", ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from cerebrum.memory.apis import MemoryQuery
+
+from aios.memory.manager import MemoryManager
+from aios.memory.policy import PolicyManager, build_context_vector
+
+
+LLM = "gpt-4o"
+TASK = "profile"
+# Candidate rows whose query-similarity is ~0.55 (realistic per Subtask
+# 1/2). A similarity arm strictly ABOVE 0.55 drops them all (empty
+# retrieval); an arm <= 0.5 keeps them.
+ROW_SIM = 0.55
+REWARD_HIGH = 5.0   # retrieval returned context
+REWARD_LOW = 1.0    # retrieval emptied
+AS_SIM = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
+
+
+def _make_manager():
+    m = MemoryManager.__new__(MemoryManager)
+    m.log_mode = "console"
+    m._known_user_ids = OrderedDict()
+    m.provider = None
+    m._adaptive_enabled = True
+    m._static_thresholds_enabled = False
+    m._latest_llm_core = LLM
+    m._pending_reward_decisions = {}
+    m.policy_logger = None
+    m.policy = PolicyManager(alpha=1.0)
+    # Redundancy never drops anything (isolate the similarity gate).
+    m._pairwise_cosine = lambda a, b: 0.0
+    return m
+
+
+def _rows(n=3):
+    return [
+        {"memory_id": f"m{i}", "content": f"row {i}", "similarity": ROW_SIM}
+        for i in range(n)
+    ]
+
+
+def _query(trial_id):
+    return MemoryQuery(
+        operation_type="retrieve_memory",
+        params={
+            "content": "q", "k": 20, "user_id": "u1",
+            "memory_type": TASK, "trial_id": str(trial_id),
+        },
+    )
+
+
+def _run(n_trials=400):
+    m = _make_manager()
+    for t in range(n_trials):
+        out = m._apply_retrieval_policy(_rows(3), _query(t))
+        reward = REWARD_HIGH if out else REWARD_LOW
+        m.report_reward(
+            [r["memory_id"] for r in out], reward, {"trial_id": str(t)}
+        )
+    return m
+
+
+class EmptyRetrievalConvergenceTest(unittest.TestCase):
+
+    def test_keeping_arms_learn_higher_than_emptying_arms(self):
+        m = _run()
+        ctx = build_context_vector(LLM, TASK)
+        means = m.policy._get_bandit(
+            "similarity_threshold"
+        ).arm_mean_estimates(ctx)
+        by_val = dict(zip(AS_SIM, means))
+
+        # Keeping arms keep the rows (threshold <= ROW_SIM); emptying
+        # arms drop them all (threshold > ROW_SIM).
+        keeping = [by_val[v] for v in AS_SIM if v <= ROW_SIM]
+        emptying = [by_val[v] for v in AS_SIM if v > ROW_SIM]
+        keep_mean = sum(keeping) / len(keeping)
+        empty_mean = sum(emptying) / len(emptying)
+
+        print("\n[mocked] similarity per-arm mean estimates:")
+        for v in AS_SIM:
+            tag = "keep " if v <= ROW_SIM else "empty"
+            print(f"   {v:.2f} ({tag}) -> {by_val[v]:+.3f}")
+        print(
+            f"[mocked] keeping-arm mean={keep_mean:+.3f}  "
+            f"emptying-arm mean={empty_mean:+.3f}"
+        )
+
+        # Corrected direction: keeping arms are now learned as BETTER
+        # than emptying arms (the inversion is gone).
+        self.assertGreater(
+            keep_mean, empty_mean,
+            "keeping arms should learn a higher value than emptying "
+            "arms once per-arm dedup removes the equal-split dilution",
+        )
+        # The single best arm should be a keeping arm, not an emptying
+        # one.
+        best_val = max(by_val, key=by_val.get)
+        self.assertLessEqual(
+            best_val, ROW_SIM,
+            f"best similarity arm should be retrieval-preserving "
+            f"(<= {ROW_SIM}); got {best_val}",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
