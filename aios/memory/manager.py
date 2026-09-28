@@ -64,6 +64,32 @@ class MemoryManager:
     # path never does.
     BOOTSTRAP_MIN_UPDATES: int = 1
 
+    # --- Confidence-scaled reject reward (reject-reward-variance) ---
+    # Minimum prior rejects an arm must have before its percentile-rank
+    # reject reward is trusted over the fixed fallback. Chosen at the
+    # knee of a data-based stability check (design doc Subtask 3): rank
+    # std vs sample count was 0.36 (n=2), 0.29 (n=3), 0.18 (n=7), and
+    # first reached the ~0.15 "stable to within ~1.5 action-space
+    # buckets" bar at n=10. Below 10, a median reject's rank can swing
+    # +/-0.25-0.36 — worse than the neutral fixed value — so fall back.
+    RANK_MIN_SAMPLES: int = 10
+    # Bounded rolling per-arm reject-history window. A long-running
+    # kernel rejects ~most writes, so an unbounded per-arm list would
+    # grow without limit; 200 is ample for a stable percentile (10 arms
+    # x 200 floats ~= 16 KB) and keeps the percentile adaptive to recent
+    # content drift.
+    REJECT_HISTORY_CAP: int = 200
+    # Normalized reward band for a reject, centered on the old fixed
+    # value (2.0 raw / 0.4 normalized). Expressed on the judge 1--5 scale
+    # (PolicyManager.update normalizes by JUDGE_MAX_SCORE=5): a MARGINAL
+    # reject (low rank) -> LO (~0.2 normalized, near the admit floor);
+    # a DECISIVE reject (high rank) -> HI (~0.6 normalized), which stays
+    # BELOW a good admit (0.8-1.0) so a confident reject never out-scores
+    # a genuinely useful retrieved memory. Band midpoint (2.0) == the old
+    # fixed anchor, so the cross-gate reward scale is preserved.
+    REJECT_REWARD_LO: float = 1.0   # normalized 0.2
+    REJECT_REWARD_HI: float = 3.0   # normalized 0.6
+
     def __init__(
         self,
         log_mode: str = "console",
@@ -122,6 +148,17 @@ class MemoryManager:
         self._adaptive_enabled: bool = bool(
             adaptive_config.get("enabled", False)
         )
+        # Opt-in gate/decision/injection TRACE logging (Subtask 12).
+        # Purely additive diagnostic logging: when False (the default)
+        # NO trace line is emitted and every existing log line, return
+        # value, bandit update, and policy_trials record is byte-for-byte
+        # unchanged. Read once here from memory.gate_trace.enabled.
+        # getattr-safe for managers built via __new__ (tests).
+        self._gate_trace_enabled: bool = bool(
+            (memory_config.get("gate_trace", {}) or {}).get(
+                "enabled", False
+            )
+        )
         # The LLM model the agent is currently running. Populated by
         # sync_llm_from_query on chat flows; used only as the bandit
         # context when adaptive policy is enabled. Defaults to
@@ -141,6 +178,49 @@ class MemoryManager:
         # configured under memory.adaptive_policy.trial_log (so the
         # frozen baseline and unconfigured runs write nothing).
         self.policy_logger: Optional[Any] = None
+        # Fixed reward applied to a novelty-gate REJECT decision
+        # (Subtask 3 of novelty-reward-attribution). A reject has no
+        # future trial outcome to wait for, so it earns this fixed
+        # value INLINE at reject time (not via a deferred report_reward
+        # key — trial_id is None on the write path, so a deferred
+        # synthetic key would collapse all rejects together and never be
+        # looked up). Chosen 2.0 on the judge's 1--5 scale (normalized
+        # 0.4 by JUDGE_MAX_SCORE=5.0): ABOVE the judge floor (1.0 -> 0.2)
+        # so it does not teach "never reject", and BELOW a typical
+        # successful-admit reward (3--5 -> 0.6--1.0) so it does not teach
+        # "reject everything is as good as admitting useful content".
+        # Config-tunable so per-source/retuning is a config change, not
+        # a code change. Global (source-blind) for now per Subtask 2.
+        self._novelty_reject_reward = float(
+            adaptive_config.get("reject_reward", 2.0)
+        )
+        # Reject-update SUBSAMPLING rate (reject-reward-variance S4). The
+        # reject reward fires on ~every reject (~92% of writes), giving a
+        # ~11:1 reject:admit UPDATE ratio that swamps the admit signal
+        # (prior project S5). Confidence-scaling (S3) fixed the signal
+        # being non-discriminative; this fixes the VOLUME. Only a random
+        # fraction ``p`` of rejects produce a bandit update. Derivation
+        # of the default (from observed ~110 rejects : 10 admits):
+        # to hit the target effective reject:admit update ratio <= ~2:1,
+        # need reject updates <= 2*10 = 20 from 110 rejects => p <= 20/110
+        # = 0.18. p=0.15 => ~16.5 reject updates : 10 admits = ~1.65:1,
+        # comfortably inside the target with margin. Config-tunable.
+        self._reject_reward_sample_rate = float(
+            adaptive_config.get("reject_reward_sample_rate", 0.15)
+        )
+        # Dedicated RNG for subsampling (research reproducibility without
+        # touching global random state). Seeded from config if provided.
+        import random as _random
+        _seed = adaptive_config.get("reject_reward_sample_seed")
+        self._reject_sample_rng = _random.Random(_seed)
+        # Per-arm rolling reject max_sim history for the confidence-
+        # scaled (percentile-rank) reject reward. Keyed by novelty arm
+        # index; each a bounded deque (see REJECT_HISTORY_CAP). Lazily
+        # created per arm on first reject.
+        from collections import defaultdict, deque
+        self._reject_maxsim_history = defaultdict(
+            lambda: deque(maxlen=self.REJECT_HISTORY_CAP)
+        )
         if self._adaptive_enabled:
             from aios.memory.policy import PolicyManager
             from aios.memory.policy_log import PolicyTrialLogger
@@ -149,11 +229,19 @@ class MemoryManager:
             self.policy_logger = PolicyTrialLogger.from_config(
                 adaptive_config
             )
+            # Propagate the process-lifetime run marker generated by the
+            # PolicyManager to the logger so every policy_trials.jsonl
+            # line carries run_id (Subtask 14). Guarded: the logger is
+            # None when no trial_log path is configured.
+            if self.policy_logger is not None:
+                self.policy_logger.run_id = self.policy.run_id
             logger.info(
                 "Adaptive threshold policy ENABLED (alpha=%.3f, "
-                "trial_log=%s)",
+                "trial_log=%s, reject_reward=%.3f, run_id=%s)",
                 alpha,
                 getattr(self.policy_logger, "path", None),
+                self._novelty_reject_reward,
+                self.policy.run_id,
             )
 
         # Static (fixed/tuned) threshold gating. Fully independent of
@@ -437,6 +525,22 @@ class MemoryManager:
         return f"__empty__{trial_id}"
 
     @staticmethod
+    def _injector_reward_key(trial_id) -> str:
+        """Synthetic ``_pending_reward_decisions`` key for the
+        ContextInjector's retrieve-gate pass on a given trial.
+
+        Distinct from ``_empty_reward_key``: ``__empty__{tid}`` means
+        "the syscall gate emptied a non-empty set"; ``__injector__{tid}``
+        means "the injector's gate pass ran on the assistant's real
+        injected content this trial" — the sole reward-eligible retrieve
+        gate (Subtask 5/7). Keyed unconditionally (kept OR emptied) so an
+        over-aggressive injector arm that drops everything is still
+        penalized. ``report_reward`` looks it up from
+        ``trial_metadata["trial_id"]``.
+        """
+        return f"__injector__{trial_id}"
+
+    @staticmethod
     def _extract_trial_id(query) -> Optional[str]:
         """Read the benchmark trial id from a query's metadata.
 
@@ -484,11 +588,6 @@ class MemoryManager:
             "novelty_threshold", llm_core, task_type
         )
         trial_id = self._extract_trial_id(query)
-        if getattr(self, "policy_logger", None):
-            self.policy_logger.log_select(
-                trial_id, "novelty_threshold", "novelty",
-                threshold, arm_index, llm_core, task_type, context,
-            )
         max_sim, has_type = self._candidate_novelty_probe(
             memory_note.content, user_id, task_type
         )
@@ -504,8 +603,10 @@ class MemoryManager:
         # forever. The check is against real storage state, so once one
         # memory of this type exists it stops firing (see below).
         # The static/tuned and baseline paths never reach this branch.
+        forced = False
         if not admit and not has_type:
             admit = True
+            forced = True
             logger.info(
                 "novelty gate BOOTSTRAP FAIL-OPEN: task_type=%s "
                 "bootstrapping (0 existing memories of this type for "
@@ -524,10 +625,271 @@ class MemoryManager:
             max_sim,
             admit,
         )
+        # decisive := admitted by the arm's threshold decision (NOT
+        # forced by the bootstrap fail-open) AND max_sim inside the grid
+        # bounds so a different arm could have changed the outcome.
+        # Computed UNCONDITIONALLY (independent of gate_trace) so it can
+        # be recorded on the policy_trials.jsonl select/reward events
+        # (Subtask 14) as well as the opt-in WRITE_TRACE line below.
+        _acts = self.policy.ACTION_SPACES["novelty_threshold"]
+        decisive = (
+            (not forced)
+            and admit
+            and _acts[0] <= max_sim < _acts[-1]
+        )
+        # Novelty select event (Subtask 14: now carries forced/decisive,
+        # mirroring the WRITE_TRACE facts, so an analysis need not cross-
+        # reference kernel.log). Moved below the probe (was above) so
+        # those outcome facts are available; the RECORDED value is
+        # unchanged from before, only the emit point and two added
+        # fields differ.
+        if getattr(self, "policy_logger", None):
+            self.policy_logger.log_select(
+                trial_id, "novelty_threshold", "novelty",
+                threshold, arm_index, llm_core, task_type, context,
+                forced=forced, decisive=decisive,
+            )
+        # Opt-in write-side TRACE (Subtask 12; separate line so the
+        # existing "novelty gate:" line stays byte-identical when off).
+        if getattr(self, "_gate_trace_enabled", False):
+            logger.info(
+                "WRITE_TRACE novelty_gate user_id=%s memory_type=%s "
+                "arm=%d threshold=%.3f max_sim=%.4f admit=%s "
+                "forced=%s decisive=%s",
+                user_id, task_type, arm_index, threshold, max_sim,
+                admit, forced, decisive,
+            )
+        # The decision tuple carries max_sim + threshold (elems 4-5) so
+        # the reject-reward percentile-rank mapping can read them without
+        # a second probe, and now (Subtask 14) forced + decisive (elems
+        # 6-7) so the reward event can mirror those novelty facts.
+        # report_reward consumes only decision[:3] and decision[3], so
+        # all trailing elements are backward-compatible (slicing-safe).
         decision = (
-            "novelty_threshold", arm_index, context, trial_id
+            "novelty_threshold", arm_index, context, trial_id,
+            max_sim, threshold, forced, decisive,
         )
         return admit, decision
+
+    def _reward_novelty_reject(self, decision, task_type: str) -> None:
+        """Apply the fixed reject reward INLINE for a rejected novelty
+        decision (Subtask 3).
+
+        Rationale for inline (not deferred via a synthetic report_reward
+        key like the retrieve side's ``__empty__``/``__injector__``):
+        a reject has no downstream trial outcome to wait for, and
+        ``trial_id`` is ``None`` on the write path (writes do not carry
+        the chat request-envelope trial_id — routing-project Subtask 6/8
+        finding), so a deferred key would collapse every reject to a
+        single ``None`` key that ``report_reward`` never references. The
+        reject's reward is definitionally the fixed anchor, knowable now,
+        so we update the bandit immediately and log a reward record
+        (carrying ``task_type`` for the newly-closed provenance gap).
+
+        Coexists with the admit-and-later-rewarded path: this ONLY fires
+        on reject; admits still record under their memory_id and earn the
+        trial reward if later retrieved. No shared state.
+
+        REWARD VALUE (this project, reject-reward-variance): rather than a
+        flat fixed value (which Subtask 5 of the prior project proved
+        SWAMPS the admit signal by being zero-variance), the reject is
+        rewarded by the percentile rank of its ``max_sim`` within THIS
+        ARM's own reject history, mapped into a bounded band centered on
+        the old fixed value. Percentile-rank (not raw max_sim, not
+        ``max_sim - threshold``) is the ONLY mapping shown to decouple
+        from the threshold arm (corr +0.10 vs +0.92 / -0.91) — see the
+        reject-reward-variance design doc Subtasks 1-2. Cold-start:
+        arms with < RANK_MIN_SAMPLES prior rejects fall back to the fixed
+        value (a rank from < ~10 samples swings too much to trust — see
+        the design doc's data-based cold-start check).
+
+        ``decision`` is the tuple returned by ``_novelty_gate_admits``:
+        ``(bandit_name, arm_index, context_vector, trial_id, max_sim,
+        threshold, forced, decisive)`` (max_sim/threshold added earlier;
+        forced/decisive added in Subtask 14).
+        """
+        if self.policy is None or decision is None:
+            return
+        bandit_name, arm_index, context_vector = decision[:3]
+        trial_id = decision[3] if len(decision) > 3 else None
+        max_sim = decision[4] if len(decision) > 4 else None
+        threshold = decision[5] if len(decision) > 5 else None
+        dec_forced = decision[6] if len(decision) > 6 else None
+        dec_decisive = decision[7] if len(decision) > 7 else None
+        try:
+            # ORDERING (S4): ALWAYS record this reject in the per-arm
+            # max_sim history (it is a real observation of "how redundant
+            # was this", used to compute future percentile ranks), THEN
+            # decide via subsampling whether it also produces a bandit
+            # update. Subsampling controls UPDATE VOLUME, not distribution
+            # characterization — subsampling history too would make arms
+            # take ~1/p longer to reach the cold-start threshold, need-
+            # lessly delaying when confidence-scaling activates.
+            reward = self._confidence_scaled_reject_reward(
+                arm_index, max_sim
+            )  # appends max_sim to the arm's history as a side effect
+
+            # Reject-update subsampling: only a random fraction p of
+            # rejects produce a bandit update + reward record, to bring
+            # the reject:admit update ratio down from ~11:1 toward <=~2:1
+            # (see prior project S5 swamping). p=1.0 disables subsampling.
+            #
+            # The RNG draw is hoisted into ``_rolled`` so the opt-in
+            # WRITE_TRACE can observe the SAME draw without re-rolling
+            # (re-rolling would change the RNG sequence and break the
+            # byte-identical-when-off guarantee). ``_rolled`` is drawn
+            # ONLY when p < 1.0, exactly as before (short-circuit
+            # preserved), so the draw count is unchanged.
+            p = self._reject_reward_sample_rate
+            _rolled = (
+                self._reject_sample_rng.random() if p < 1.0 else None
+            )
+            _sampled_out = _rolled is not None and _rolled >= p
+            if _sampled_out:
+                logger.debug(
+                    "novelty reject subsampled OUT (p=%.3f): arm=%d "
+                    "max_sim=%s (history still updated, no bandit update)",
+                    p,
+                    arm_index,
+                    (f"{max_sim:.3f}" if max_sim is not None else "?"),
+                )
+                if getattr(self, "_gate_trace_enabled", False):
+                    logger.info(
+                        "WRITE_TRACE reject arm=%d max_sim=%s "
+                        "task_type=%s subsample_fired=OUT reward=None "
+                        "kind=none",
+                        arm_index,
+                        (f"{max_sim:.4f}" if max_sim is not None
+                         else "None"),
+                        task_type,
+                    )
+                return
+
+            # P2-C (Subtask 16): the novelty bandit learns only from
+            # ARM-DECISIVE updates. A reject decision is never decisive
+            # (``dec_decisive`` is False for a reject — it was not an
+            # arm-decided admit), so under P2-C's uniform "zero iff
+            # decisive is False" rule the reject reward applies 0 to the
+            # bandit. This is intentional and is the core of P2-C: the
+            # reject-reward stream was the quality-independent dominance
+            # driver (DESIGN_S15 §1.2a), so removing it from the bandit
+            # update is exactly the fix. Everything else on this path is
+            # preserved byte-for-byte: the percentile-rank computation and
+            # its max_sim-history append already ran above (so future
+            # ranks are unaffected), the subsample RNG draw is unchanged,
+            # and the reward is still LOGGED — but as the applied value
+            # (0.0) so policy_trials.jsonl matches bandit state. Guarded
+            # by ``dec_decisive is False`` (not a bare reject assumption)
+            # so if a decisive reject ever arises it applies the real
+            # value; today all rejects are non-decisive.
+            applied_reward = (
+                0.0 if dec_decisive is False else reward
+            )
+            self.policy.update(
+                bandit_name,
+                arm_index,
+                context_vector,
+                applied_reward,
+            )
+            if getattr(self, "policy_logger", None):
+                # memory_id is a synthetic marker (no memory was written);
+                # task_type closes the reward-record provenance gap so a
+                # future per-source scheme needs no re-architecture. Log
+                # the APPLIED reward (P2-C: 0.0 for the non-decisive
+                # reject) so the record matches what the bandit learned.
+                self.policy_logger.log_reward(
+                    trial_id,
+                    bandit_name,
+                    arm_index,
+                    applied_reward,
+                    "__novelty_reject__",
+                    task_type=task_type,
+                    forced=dec_forced,
+                    decisive=dec_decisive,
+                )
+            logger.info(
+                "novelty reject reward applied: arm=%d max_sim=%s "
+                "reward=%.3f applied=%.3f task_type=%s (inline; "
+                "percentile-scaled, sampled-in p=%.2f)",
+                arm_index,
+                (f"{max_sim:.3f}" if max_sim is not None else "?"),
+                reward,
+                applied_reward,
+                task_type,
+                p,
+            )
+            if getattr(self, "_gate_trace_enabled", False):
+                # kind: "fixed" when the cold-start fallback returned the
+                # configured reject_reward, else "percentile". Classified
+                # on the COMPUTED reward (the percentile logic), while
+                # ``reward=`` reports the APPLIED value (P2-C zeroing) so
+                # the trace matches bandit state.
+                kind = (
+                    "fixed"
+                    if abs(reward - self._novelty_reject_reward) < 1e-9
+                    else "percentile"
+                )
+                logger.info(
+                    "WRITE_TRACE reject arm=%d max_sim=%s task_type=%s "
+                    "subsample_fired=IN reward=%.4f kind=%s",
+                    arm_index,
+                    (f"{max_sim:.4f}" if max_sim is not None
+                     else "None"),
+                    task_type,
+                    applied_reward,
+                    kind,
+                )
+        except Exception as e:  # pragma: no cover - defensive
+            logger.warning(
+                "novelty reject reward failed (arm=%s): %s",
+                arm_index,
+                e,
+            )
+
+    def _confidence_scaled_reject_reward(
+        self, arm_index: int, max_sim: Optional[float]
+    ) -> float:
+        """Confidence-scaled reject reward (reject-reward-variance
+        project). Returns a reward on the judge 1--5 scale.
+
+        The reject's ``max_sim`` is ranked (percentile) within this
+        novelty arm's OWN rolling reject history, then mapped into a
+        bounded band ``[REJECT_REWARD_LO, REJECT_REWARD_HI]`` centered on
+        the old fixed value: a MARGINAL reject (low rank — barely
+        redundant, weak call) → low end; a DECISIVE reject (high rank —
+        very redundant among what this arm sees) → high end. The band
+        stays below a good admit so a confident reject never out-scores a
+        genuinely useful retrieved memory.
+
+        Percentile-rank is computed WITHIN the arm's own history, which is
+        why it decouples from the threshold (Subtask 2 data). Cold-start:
+        below ``RANK_MIN_SAMPLES`` prior rejects the rank is too unstable
+        to trust (design-doc check: rank std ~0.15 at n=10, >0.25 below
+        n=5), so return the fixed fallback. The current max_sim is added
+        to the arm's history AFTER computing the rank (so a reject is
+        ranked against its predecessors, not itself).
+
+        History is a bounded rolling window per arm (``deque(maxlen=
+        REJECT_HISTORY_CAP)``) — a long-running kernel rejects ~most
+        writes, so an unbounded per-arm list would grow without limit;
+        the window also keeps the percentile adaptive to recent content
+        drift.
+        """
+        fixed = self._novelty_reject_reward
+        if max_sim is None:
+            return fixed
+        hist = self._reject_maxsim_history[arm_index]
+        n = len(hist)
+        if n < self.RANK_MIN_SAMPLES:
+            # cold-start: not enough history for a trustworthy rank.
+            hist.append(float(max_sim))
+            return fixed
+        # percentile rank of max_sim among prior rejects at this arm:
+        # fraction of history <= max_sim, in [0, 1].
+        rank = sum(1 for x in hist if x <= max_sim) / n
+        hist.append(float(max_sim))
+        lo, hi = self.REJECT_REWARD_LO, self.REJECT_REWARD_HI
+        return lo + rank * (hi - lo)
 
     @staticmethod
     def _note_task_type(memory_note) -> str:
@@ -655,11 +1017,107 @@ class MemoryManager:
             cls._redundancy_model = model
         return model
 
+    @staticmethod
+    def _trace_result_id(r):
+        """memory_id/owner/type/similarity of a result dict, for trace."""
+        if not isinstance(r, dict):
+            return (None, None, None, None)
+        meta = r.get("metadata") or {}
+        mid = r.get("memory_id") or r.get("id")
+        owner = r.get("owner_agent") or meta.get("owner_agent")
+        mtype = r.get("memory_type") or meta.get("memory_type")
+        sim = r.get("similarity")
+        return (mid, owner, mtype, sim)
+
+    def _trace_gate_call(
+        self, query, decision_key_kind, trial_id, llm_core, task_type,
+        sim_arm, sim_threshold, red_arm, red_threshold,
+        search_results, kept, deduped,
+    ):
+        """Emit the opt-in gate-call trace (Subtask 12). Called ONLY when
+        ``_gate_trace_enabled``; must have NO effect on returned results
+        or bandit state. Recomputing pairwise cosine here is
+        side-effect-free (reads the cached redundancy model).
+        """
+        caller_kind = (
+            "injector" if decision_key_kind == "injector" else "syscall"
+        )
+        params = getattr(query, "params", {}) or {}
+        agent = params.get("agent_name")
+        user_id = params.get("user_id")
+        # per-(user_id) gate-call counter (trace-only state)
+        if not hasattr(self, "_gate_trace_counters"):
+            self._gate_trace_counters = {}
+        n = self._gate_trace_counters.get(user_id, 0) + 1
+        self._gate_trace_counters[user_id] = n
+        kept_ids = {id(r) for r in kept}
+        deduped_ids = {id(r) for r in deduped}
+        fail_open = bool(search_results) and (
+            len(kept) == len(search_results)
+        ) and (
+            # heuristic: full pass-through where the sim gate would drop
+            any(
+                isinstance(r, dict)
+                and r.get("similarity") is not None
+                and float(r.get("similarity")) < sim_threshold
+                for r in search_results
+            )
+        )
+        wipeout = bool(search_results) and not kept
+        logger.info(
+            "GATE_TRACE call#%d caller=%s agent=%s user_id=%s "
+            "trial_id=%s llm=%s task=%s sim_arm=%d sim_thr=%.3f "
+            "red_arm=%d red_thr=%.3f candidates=%d after_sim=%d "
+            "after_red=%d fail_open=%s wipeout=%s",
+            n, caller_kind, agent, user_id, trial_id, llm_core,
+            task_type, sim_arm, sim_threshold, red_arm, red_threshold,
+            len(search_results), len(kept), len(deduped),
+            fail_open, wipeout,
+        )
+        # per-candidate similarity keep/drop
+        for r in search_results:
+            mid, owner, mtype, sim = self._trace_result_id(r)
+            logger.info(
+                "GATE_TRACE call#%d sim_candidate id=%s owner=%s "
+                "type=%s similarity=%s kept=%s",
+                n, mid, owner, mtype,
+                (f"{float(sim):.4f}" if sim is not None else "None"),
+                id(r) in kept_ids,
+            )
+        # per-pair redundancy decisions (mirror _dedupe_by_redundancy)
+        survivors = []
+        for r in kept:
+            mid, _, _, _ = self._trace_result_id(r)
+            content = r.get("content", "") if isinstance(r, dict) else ""
+            dropped = False
+            for ex in survivors:
+                ex_r, ex_content = ex
+                ex_mid, _, _, _ = self._trace_result_id(ex_r)
+                if content and ex_content:
+                    cos = self._pairwise_cosine(content, ex_content)
+                    if cos > red_threshold:
+                        logger.info(
+                            "GATE_TRACE call#%d red_pair id=%s vs "
+                            "kept_id=%s cosine=%.4f drop=%s",
+                            n, mid, ex_mid, cos, True,
+                        )
+                        dropped = True
+                        break
+                    else:
+                        logger.info(
+                            "GATE_TRACE call#%d red_pair id=%s vs "
+                            "kept_id=%s cosine=%.4f drop=%s",
+                            n, mid, ex_mid, cos, False,
+                        )
+            if not dropped:
+                survivors.append((r, content))
+
     def _apply_retrieval_policy(
-        self, search_results: list, query
+        self, search_results: list, query, record_decisions: bool = True,
+        decision_key_kind: str = "syscall",
     ) -> list:
         """Filter retrieval results via the similarity + redundancy
-        bandits, and record per-memory decisions for reward.
+        bandits, and (optionally) record per-memory decisions for reward.
 
         Two sequential gates (only called when adaptive is enabled):
 
@@ -682,15 +1140,54 @@ class MemoryManager:
             search_results: The provider's result dicts (each may have
                 ``content``, ``memory_id``/``id``, ``similarity``).
             query: The MemoryQuery (for context + user scope).
+            record_decisions: When True, record the similarity/redundancy
+                arm choices in ``_pending_reward_decisions`` so a later
+                ``report_reward`` can attribute reward to them. When
+                False, the gate still SELECTS thresholds and FILTERS
+                results but records NOTHING. The syscall path
+                (``address_request``) now passes False unconditionally —
+                syscall-path retrievals are benchmark instrumentation and
+                are NOT reward-eligible (blast-radius check, Subtask 7).
+                The ContextInjector reward-eligible call passes True.
+            decision_key_kind: Closed set ``{"syscall", "injector"}``.
+                Selects the ``_pending_reward_decisions`` key namespace
+                when ``record_decisions`` is True:
+                - ``"syscall"`` (default): legacy keying — ``__empty__{tid}``
+                  when a trial_id is present, else the first survivor's
+                  memory_id. Keeps the syscall path byte-identical.
+                - ``"injector"``: record under ``__injector__{tid}``
+                  UNCONDITIONALLY when a trial_id is present (never the
+                  first-survivor fallback), so an emptied injector set is
+                  still penalized. The injector path uses this.
+                Ignored when ``record_decisions`` is False.
 
         Returns:
             The filtered list of result dicts (subset, same order).
         """
-        if not search_results:
+        if decision_key_kind not in ("syscall", "injector"):
+            raise ValueError(
+                f"invalid decision_key_kind: {decision_key_kind!r} "
+                "(must be 'syscall' or 'injector')"
+            )
+        trial_id = self._extract_trial_id(query)
+        # Empty-input short-circuit. Normally there is nothing to gate,
+        # so return immediately. EXCEPTION: the injector reward-eligible
+        # path (record_decisions + "injector" + a trial_id) must STILL
+        # record a decision on a zero-candidate trial, so the emptying/
+        # empty case is penalized like any other — this is the fix for
+        # the "empty retrieval records nothing" gap (Subtask 7). In that
+        # one case we fall through: the similarity/redundancy filters are
+        # no-ops on an empty list (empty stays empty), and the recording
+        # block at the end keys the decision under __injector__{tid}.
+        _injector_empty_record = (
+            record_decisions
+            and decision_key_kind == "injector"
+            and trial_id is not None
+        )
+        if not search_results and not _injector_empty_record:
             return search_results
 
         llm_core, task_type = self._retrieval_context(query)
-        trial_id = self._extract_trial_id(query)
 
         # --- Gate 1: similarity threshold ---
         sim_threshold, sim_arm, sim_ctx = (
@@ -698,11 +1195,20 @@ class MemoryManager:
                 "similarity_threshold", llm_core, task_type
             )
         )
-        if getattr(self, "policy_logger", None):
-            self.policy_logger.log_select(
-                trial_id, "similarity_threshold", "similarity",
-                sim_threshold, sim_arm, llm_core, task_type, sim_ctx,
+        # fail_open: read of existing state at SELECT time — whether the
+        # selected arm is still inside its bootstrap window (arm_updates
+        # < BOOTSTRAP_MIN_UPDATES), i.e. a total wipeout this trial would
+        # be KEPT rather than honored (Subtask 14). No new logic; mirrors
+        # the condition the fail-open below keys on. Computed here (pre-
+        # filter) so its meaning is unchanged; the select event itself is
+        # now EMITTED AFTER the fail-open branch (Subtask 18c) so it can
+        # additionally carry the OUTCOME ``wipeout_kept`` fact.
+        _sim_fail_open = (
+            self.policy.arm_update_count(
+                "similarity_threshold", sim_arm
             )
+            < self.BOOTSTRAP_MIN_UPDATES
+        )
         kept = self._filter_by_similarity(
             search_results, sim_threshold
         )
@@ -732,6 +1238,18 @@ class MemoryManager:
         # path never reaches this branch (it calls _filter_by_similarity
         # directly), so its deliberately-strict thresholds are honored
         # unchanged.
+        # P1-A V3 (Subtask 18c): whether the fail-open ACTUALLY fired
+        # this trial — i.e. the similarity gate would have dropped EVERY
+        # row (a total wipeout) but the set was KEPT because the selected
+        # arm is still bootstrapping. This is a real-outcome flag set
+        # ONLY in the kept-wipeout branch below; it is NOT the select-time
+        # bootstrap condition (an arm can be bootstrapping on a trial
+        # that keeps rows normally, which is NOT a fail-open). The V3
+        # guard keys credit-suppression on THIS flag, not on the arm's
+        # update count (see the recording block below and DESIGN_S15
+        # addendum). ``fail_open`` on the select event keeps its original
+        # select-time meaning; this is a distinct, additive signal.
+        sim_wipeout_kept = False
         if search_results and not kept:
             arm_updates = self.policy.arm_update_count(
                 "similarity_threshold", sim_arm
@@ -749,6 +1267,7 @@ class MemoryManager:
                     self.BOOTSTRAP_MIN_UPDATES,
                 )
                 kept = list(search_results)
+                sim_wipeout_kept = True
             else:
                 logger.info(
                     "retrieve gate: similarity_threshold=%.3f (arm %d) "
@@ -760,6 +1279,17 @@ class MemoryManager:
                     arm_updates,
                     self.BOOTSTRAP_MIN_UPDATES,
                 )
+        # Similarity select event, emitted AFTER the fail-open branch
+        # (Subtask 18c) so it carries both the select-time ``fail_open``
+        # (unchanged meaning) and the OUTCOME ``wipeout_kept`` fact. The
+        # selected (value, arm, ctx) are unchanged from selection time.
+        if getattr(self, "policy_logger", None):
+            self.policy_logger.log_select(
+                trial_id, "similarity_threshold", "similarity",
+                sim_threshold, sim_arm, llm_core, task_type, sim_ctx,
+                fail_open=_sim_fail_open,
+                wipeout_kept=sim_wipeout_kept,
+            )
         logger.info(
             "retrieve gate: similarity_threshold=%.3f kept %d/%d",
             sim_threshold,
@@ -773,9 +1303,23 @@ class MemoryManager:
             )
         )
         if getattr(self, "policy_logger", None):
+            # fail_open: same select-time state read as the similarity
+            # gate — whether the selected redundancy arm is still inside
+            # its bootstrap window (arm_updates < BOOTSTRAP_MIN_UPDATES)
+            # (Subtask 14). Recorded for schema symmetry; the redundancy
+            # gate itself has no wipeout fail-open branch, so this field
+            # is informational (a read of arm state), not a driver of
+            # behavior.
+            _red_fail_open = (
+                self.policy.arm_update_count(
+                    "redundancy_threshold", red_arm
+                )
+                < self.BOOTSTRAP_MIN_UPDATES
+            )
             self.policy_logger.log_select(
                 trial_id, "redundancy_threshold", "redundancy",
                 red_threshold, red_arm, llm_core, task_type, red_ctx,
+                fail_open=_red_fail_open,
             )
         deduped = self._dedupe_by_redundancy(kept, red_threshold)
         logger.info(
@@ -784,6 +1328,22 @@ class MemoryManager:
             len(deduped),
             len(kept),
         )
+        # --- Opt-in gate-call TRACE (Subtask 12; purely additive) ---
+        if getattr(self, "_gate_trace_enabled", False):
+            self._trace_gate_call(
+                query=query,
+                decision_key_kind=decision_key_kind,
+                trial_id=trial_id,
+                llm_core=llm_core,
+                task_type=task_type,
+                sim_arm=sim_arm,
+                sim_threshold=sim_threshold,
+                red_arm=red_arm,
+                red_threshold=red_threshold,
+                search_results=search_results,
+                kept=kept,
+                deduped=deduped,
+            )
         # --- Record ONE reward decision per arm per trial ---
         # Both retrieve gates (similarity, redundancy) fired exactly
         # once this trial, so each contributes exactly ONE decision —
@@ -827,22 +1387,83 @@ class MemoryManager:
         # count. The add-path novelty decision is unaffected — it is
         # still keyed by its real memory_id and replayed via
         # ``memory_ids_involved``.
-        reward_key = None
-        if trial_id is not None:
-            reward_key = self._empty_reward_key(trial_id)
-        elif deduped:
-            first = deduped[0]
-            if isinstance(first, dict):
-                reward_key = first.get("memory_id") or first.get("id")
-        if reward_key is not None:
-            self._record_decision(
-                reward_key,
-                ("similarity_threshold", sim_arm, sim_ctx, trial_id),
-            )
-            self._record_decision(
-                reward_key,
-                ("redundancy_threshold", red_arm, red_ctx, trial_id),
-            )
+        # Filter-only callers select and filter but must NOT become
+        # reward-eligible: skip all recording. Key namespace is chosen by
+        # ``decision_key_kind``:
+        #   - "syscall": legacy keying (__empty__{tid} or first-survivor).
+        #   - "injector": __injector__{tid} UNCONDITIONALLY when trial_id
+        #     is present, so an emptied injector set is still penalized
+        #     (the injector-side analog of __empty__). No first-survivor
+        #     fallback — a live chat turn with no trial_id records nothing.
+        if record_decisions:
+            reward_key = None
+            if decision_key_kind == "injector":
+                if trial_id is not None:
+                    reward_key = self._injector_reward_key(trial_id)
+            else:  # "syscall" (legacy keying, byte-identical)
+                if trial_id is not None:
+                    reward_key = self._empty_reward_key(trial_id)
+                elif deduped:
+                    first = deduped[0]
+                    if isinstance(first, dict):
+                        reward_key = (
+                            first.get("memory_id") or first.get("id")
+                        )
+            if reward_key is not None:
+                # P1-A V3 (Subtask 18c) — supersedes the S16 shipped
+                # guard. The S16 guard SUPPRESSED the similarity decision
+                # whenever the selected arm was still bootstrapping
+                # (select-time ``arm_update_count < BOOTSTRAP_MIN_UPDATES``).
+                # That was broader than intended (it fired on every
+                # bootstrapping-arm trial, wipeout or not) and created a
+                # total cold-start DEADLOCK: a cold similarity arm's
+                # decision was suppressed on every trial, so it never
+                # reached its first update and the bandit pinned to arm 0
+                # (S18a/S18b: V1 histogram {0:400}, 0 updates).
+                #
+                # V3 instead ALWAYS records the similarity decision, but
+                # marks the kept-wipeout case as a COUNTERFACTUAL. A
+                # kept-wipeout (``sim_wipeout_kept`` — the fail-open
+                # actually fired: this arm's own choice was to empty the
+                # set, overridden only to avoid starving the loop) is
+                # recorded with a 5th tuple element ``True``;
+                # ``report_reward`` Pass 2 then applies reward 0.0 to it
+                # (the arm earns nothing for a filter that never ran) —
+                # the mis-attribution the guard exists to prevent, without
+                # suppressing the record. A non-wipeout trial records with
+                # the marker ``False`` and is replayed with the real split
+                # reward. The credit is NEVER applied inline; it is always
+                # deferred to ``report_reward`` (so no report_reward for a
+                # trial ⇒ no bandit change; audit/record_decisions=False
+                # ⇒ no record at all). The marker is the 5th element, so
+                # ``report_reward``'s slicing invariant is preserved:
+                # decisions are read via ``[:3]`` and ``[3]``; novelty
+                # decisions carry max_sim/threshold/forced/decisive at
+                # [4..7]; similarity/redundancy decisions carry the
+                # counterfactual bool at [4] (redundancy always False).
+                # The REDUNDANCY decision is unchanged (never a
+                # counterfactual — redundancy has no fail-open branch,
+                # DESIGN_S15 §1.1); it is recorded with marker False.
+                self._record_decision(
+                    reward_key,
+                    (
+                        "similarity_threshold",
+                        sim_arm,
+                        sim_ctx,
+                        trial_id,
+                        bool(sim_wipeout_kept),
+                    ),
+                )
+                self._record_decision(
+                    reward_key,
+                    (
+                        "redundancy_threshold",
+                        red_arm,
+                        red_ctx,
+                        trial_id,
+                        False,
+                    ),
+                )
 
         return deduped
 
@@ -1077,6 +1698,18 @@ class MemoryManager:
                     # this write's seq_no is not stranded. Return a
                     # success response with no memory_id (nothing was
                     # persisted).
+                    #
+                    # Reward the reject decision INLINE with the fixed
+                    # reject reward (Subtask 3): a reject has no future
+                    # trial outcome and no memory_id to defer against, so
+                    # the bandit learns from its most common outcome
+                    # immediately. This is ADDITIVE to the admit path —
+                    # admits still record under their memory_id and earn
+                    # the trial reward if later retrieved.
+                    self._reward_novelty_reject(
+                        novelty_decision,
+                        self._note_task_type(memory_note),
+                    )
                     self.barrier.release(
                         barrier_user_id, barrier_seq, success=True
                     )
@@ -1147,6 +1780,37 @@ class MemoryManager:
                             mem_id,
                             novelty_decision,
                         )
+                        # Opt-in write-side TRACE (Subtask 12).
+                        # forced recomputed from the decision tuple:
+                        # admitted despite max_sim >= threshold means the
+                        # bootstrap fail-open forced it (the arm's
+                        # threshold would have rejected).
+                        if getattr(
+                            self, "_gate_trace_enabled", False
+                        ):
+                            _ms = (
+                                novelty_decision[4]
+                                if len(novelty_decision) > 4
+                                else None
+                            )
+                            _thr = (
+                                novelty_decision[5]
+                                if len(novelty_decision) > 5
+                                else None
+                            )
+                            _forced = (
+                                _ms is not None
+                                and _thr is not None
+                                and _ms >= _thr
+                            )
+                            logger.info(
+                                "WRITE_TRACE recorded memory_id=%s "
+                                "memory_type=%s arm=%d forced=%s",
+                                mem_id,
+                                self._note_task_type(memory_note),
+                                novelty_decision[1],
+                                _forced,
+                            )
                 return resp
             finally:
                 # ``finally`` guarantees waiters are notified even
@@ -1220,8 +1884,15 @@ class MemoryManager:
                 and getattr(resp, "success", False)
                 and getattr(resp, "search_results", None)
             ):
+                # Syscall-path retrievals are benchmark instrumentation
+                # (audit probe + SDK-agent search_memories) whose output
+                # never reaches the assistant's judged content — so they
+                # are NOT reward-eligible (blast-radius check, Subtask 7):
+                # the sole reward-eligible retrieve gate is the
+                # ContextInjector, which bypasses address_request. The
+                # gate still FILTERS here; it just records nothing.
                 resp.search_results = self._apply_retrieval_policy(
-                    resp.search_results, query
+                    resp.search_results, query, record_decisions=False
                 )
             # Static (fixed/tuned) retrieve gates — the non-learning
             # variant. Checked only when adaptive is OFF (adaptive wins
@@ -1398,19 +2069,58 @@ class MemoryManager:
         # (each decision gets reward_value / N). This is Option A from
         # the design: it uses only data already present in the decision
         # tuples and needs no per-memory relevance signal.
-        pending: list = []  # (memory_id, bandit, arm, ctx, trial_id)
+        # pending element: (key, bandit, arm, ctx, trial_id, forced,
+        # decisive, counterfactual). forced/decisive are the novelty
+        # decision facts (elems 6/7 of a novelty decision tuple; None for
+        # similarity/redundancy and legacy short tuples), threaded so the
+        # reward event can mirror them (Subtask 14). counterfactual
+        # (Subtask 18c) is the similarity/redundancy V3 kept-wipeout
+        # marker (elem 4 of a sim/red decision tuple; None for novelty
+        # and legacy 4-tuples), threaded so Pass 2 can force the reward
+        # to 0.0 and the reward event can mirror it.
+        pending: list = []
+        _trace = getattr(self, "_gate_trace_enabled", False)
+
+        def _dec_counterfactual(decision, bandit_name):
+            # The counterfactual marker lives at index 4 ONLY on
+            # similarity/redundancy decisions (novelty's index 4 is
+            # max_sim, a float). Guard by bandit name so a novelty
+            # decision is never misread. Legacy 4-tuples → None.
+            if bandit_name in (
+                "similarity_threshold", "redundancy_threshold"
+            ) and len(decision) > 4:
+                return bool(decision[4])
+            return None
+
         for memory_id in memory_ids_involved or []:
             decisions = self._pending_reward_decisions.pop(
                 memory_id, None
             )
             if not decisions:
+                if _trace:
+                    logger.info(
+                        "REWARD_TRACE unmatched id=%s (no stored "
+                        "decision for this memory_id)",
+                        memory_id,
+                    )
                 continue
             for decision in decisions:
-                # Decisions are 4-tuples
-                # (bandit_name, arm_index, context_vector, trial_id).
+                # Decisions are at least 4-tuples
+                # (bandit_name, arm_index, context_vector, trial_id);
+                # novelty decisions carry forced/decisive at elems 6/7;
+                # sim/red decisions carry counterfactual at elem 4.
                 bandit_name, arm_index, context_vector = decision[:3]
                 decision_trial_id = (
                     decision[3] if len(decision) > 3 else None
+                )
+                dec_forced = (
+                    decision[6] if len(decision) > 6 else None
+                )
+                dec_decisive = (
+                    decision[7] if len(decision) > 7 else None
+                )
+                dec_counterfactual = _dec_counterfactual(
+                    decision, bandit_name
                 )
                 pending.append(
                     (
@@ -1419,6 +2129,9 @@ class MemoryManager:
                         arm_index,
                         context_vector,
                         decision_trial_id,
+                        dec_forced,
+                        dec_decisive,
+                        dec_counterfactual,
                     )
                 )
 
@@ -1441,6 +2154,10 @@ class MemoryManager:
                 decision_trial_id = (
                     decision[3] if len(decision) > 3 else None
                 )
+                # empty-key decisions are similarity/redundancy only —
+                # forced/decisive do not apply (None); counterfactual
+                # (V3 kept-wipeout marker, elem 4) IS threaded (Subtask
+                # 18c).
                 pending.append(
                     (
                         empty_key,
@@ -1448,6 +2165,46 @@ class MemoryManager:
                         arm_index,
                         context_vector,
                         decision_trial_id,
+                        None,
+                        None,
+                        _dec_counterfactual(decision, bandit_name),
+                    )
+                )
+
+        # Also replay the ContextInjector's retrieve-gate decisions for
+        # this trial. The injector — the SOLE reward-eligible retrieve
+        # gate (Subtask 5/7) — records under ``__injector__{trial_id}``
+        # (kept OR emptied). Keyed off the SAME ``trial_metadata["trial_id"]``
+        # the harness already sends, so no report-side harness change is
+        # needed. Parallel to the empty-key block: pop-once, feeds the
+        # same equal-split.
+        injector_trial_id = trial_metadata.get("trial_id")
+        if injector_trial_id is not None:
+            injector_key = self._injector_reward_key(injector_trial_id)
+            for decision in (
+                self._pending_reward_decisions.pop(injector_key, None)
+                or []
+            ):
+                bandit_name, arm_index, context_vector = decision[:3]
+                decision_trial_id = (
+                    decision[3] if len(decision) > 3 else None
+                )
+                # injector-key decisions are similarity/redundancy only —
+                # forced/decisive do not apply (None); counterfactual
+                # (V3 kept-wipeout marker, elem 4) IS threaded (Subtask
+                # 18c). This is the primary V3 path: a kept-wipeout
+                # similarity decision arrives here marked True and is
+                # replayed at reward 0.0 in Pass 2.
+                pending.append(
+                    (
+                        injector_key,
+                        bandit_name,
+                        arm_index,
+                        context_vector,
+                        decision_trial_id,
+                        None,
+                        None,
+                        _dec_counterfactual(decision, bandit_name),
                     )
                 )
 
@@ -1471,26 +2228,83 @@ class MemoryManager:
             arm_index,
             context_vector,
             decision_trial_id,
+            dec_forced,
+            dec_decisive,
+            dec_counterfactual,
         ) in pending:
             try:
+                # P2-C (Subtask 16): the novelty bandit only learns from
+                # ARM-DECISIVE updates. When a novelty decision is not
+                # decisive (dec_decisive is False — a forced/bootstrap
+                # admit, an empty-store admit, or an all-arm reject/admit
+                # where max_sim is outside the action-space bounds so no
+                # arm choice could change the outcome), the arm did not
+                # actually decide, so a nonzero reward would teach the
+                # bandit about a decision it did not make. Apply 0 in that
+                # case. Zeroing (not down-weighting) is the deliberate
+                # clean first implementation (DESIGN_S15 §3/§5). This is
+                # novelty-only: similarity/redundancy decisions carry
+                # dec_decisive is None (not False), so they are never
+                # zeroed by the novelty rule.
+                #
+                # P1-A V3 (Subtask 18c): a SIMILARITY decision marked as a
+                # kept-wipeout counterfactual (dec_counterfactual is True)
+                # is replayed at reward 0.0 — the arm's own choice (empty
+                # the set) never actually ran (the fail-open overrode it),
+                # so it earns nothing, but it IS still updated (so a cold
+                # arm leaves the bootstrap window and the deadlock is
+                # broken; S18a/S18b). This is applied HERE at report_reward
+                # time (deferred), never inline — so a trial with no
+                # report_reward leaves the bandit untouched. redundancy
+                # decisions carry dec_counterfactual False, novelty carries
+                # None; neither is zeroed by this rule.
+                applied_reward = split_reward
+                if (
+                    bandit_name == "novelty_threshold"
+                    and dec_decisive is False
+                ):
+                    applied_reward = 0.0
+                elif dec_counterfactual is True:
+                    applied_reward = 0.0
                 self.policy.update(
                     bandit_name,
                     arm_index,
                     context_vector,
-                    split_reward,
+                    applied_reward,
                 )
+                if _trace:
+                    from aios.memory.policy import JUDGE_MAX_SCORE
+                    logger.info(
+                        "REWARD_TRACE bandit=%s arm=%d key=%s "
+                        "split=%.4f normalized=%.4f",
+                        bandit_name, arm_index, memory_id,
+                        applied_reward,
+                        applied_reward / JUDGE_MAX_SCORE,
+                    )
                 updates += 1
                 touched_bandits.add(bandit_name)
                 if memory_id not in touched_memory_ids:
                     touched_memory_ids.append(memory_id)
                 if getattr(self, "policy_logger", None):
+                    # Log the reward ACTUALLY applied to the bandit
+                    # (P2-C: 0.0 on a non-decisive novelty decision), so
+                    # policy_trials.jsonl and bandit state stay
+                    # consistent — the record reflects what the bandit
+                    # learned, not the pre-zeroing split value.
                     self.policy_logger.log_reward(
                         decision_trial_id
                         or (trial_metadata or {}).get("trial_id"),
                         bandit_name,
                         arm_index,
-                        split_reward,
+                        applied_reward,
                         memory_id,
+                        forced=dec_forced,
+                        decisive=dec_decisive,
+                        counterfactual=(
+                            dec_counterfactual
+                            if dec_counterfactual
+                            else None
+                        ),
                     )
             except Exception as e:  # pragma: no cover
                 logger.warning(

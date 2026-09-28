@@ -51,19 +51,29 @@ class FakeProvider:
     admit/reject decision is deterministic.
     """
 
-    def __init__(self, probe_similarities=None):
+    def __init__(self, probe_similarities=None, probe_memory_type=None):
         self.added = []          # list of (content, memory_id)
         self.probe_similarities = list(probe_similarities or [])
+        # When set, every probe result carries this ``memory_type`` in
+        # its metadata so the novelty gate sees ``has_type=True`` and
+        # does NOT bootstrap-force-admit the first-of-type write. Needed
+        # (post-S1–S4) to exercise the threshold-driven REJECT path —
+        # see the FlagOnTest rewrite note. When None, probe results carry
+        # no memory_type (has_type=False), which force-admits the first
+        # write of a type (the bootstrap fail-open).
+        self.probe_memory_type = probe_memory_type
 
     def add_memory(self, memory_note):
         self.added.append((memory_note.content, memory_note.id))
         return MemoryResponse(success=True, memory_id=memory_note.id)
 
     def retrieve_memory(self, query):
-        results = [
-            {"content": f"existing-{i}", "similarity": s}
-            for i, s in enumerate(self.probe_similarities)
-        ]
+        results = []
+        for i, s in enumerate(self.probe_similarities):
+            r = {"content": f"existing-{i}", "similarity": s}
+            if self.probe_memory_type is not None:
+                r["metadata"] = {"memory_type": self.probe_memory_type}
+            results.append(r)
         return MemoryResponse(success=True, search_results=results)
 
     # Unused by these tests but part of the interface.
@@ -85,6 +95,18 @@ def _make_manager(adaptive_enabled, provider, alpha=1.0):
     if adaptive_enabled:
         from aios.memory.policy import PolicyManager
         m.policy = PolicyManager(alpha=alpha)
+        # Wire the inline reject-reward attributes (set by __init__,
+        # skipped under __new__) so the reject path runs cleanly rather
+        # than relying on its defensive except. Added in Subtask 17 for
+        # the rewritten reject-path test.
+        import random
+        from collections import defaultdict, deque
+        m._novelty_reject_reward = 2.0
+        m._reject_reward_sample_rate = 1.0
+        m._reject_sample_rng = random.Random(0)
+        m._reject_maxsim_history = defaultdict(
+            lambda: deque(maxlen=MemoryManager.REJECT_HISTORY_CAP)
+        )
     return m
 
 
@@ -169,7 +191,18 @@ class FlagOnTest(unittest.TestCase):
 
     def test_bandit_consulted_and_threshold_used_reject(self) -> None:
         # max_sim (0.9) >= threshold (0.6) -> NOT novel -> reject.
-        provider = FakeProvider(probe_similarities=[0.9, 0.4])
+        # REWRITTEN in Subtask 17 for the post-S1–S4 contract. The OLD
+        # test used a probe with NO memory_type, so the per-task-type
+        # bootstrap fail-open force-admitted the first-of-type write and
+        # the reject assertion failed (the write WAS stored). To exercise
+        # the genuine threshold-driven reject the probe must show an
+        # existing memory of the SAME type (has_type=True), disabling the
+        # bootstrap fail-open. This is a correct-contract fix, not a
+        # weakening — the old expectation ("reject => nothing written")
+        # only holds once the type already has a stored memory.
+        provider = FakeProvider(
+            probe_similarities=[0.9, 0.4], probe_memory_type="profile"
+        )
         m = _make_manager(adaptive_enabled=True, provider=provider)
         calls = self._spy_policy(m, forced_threshold=0.6)
 
@@ -200,8 +233,16 @@ class FlagOnTest(unittest.TestCase):
         # Same candidate similarity (0.5); flipping the threshold across
         # it flips the decision — proving the bandit's VALUE (not a
         # static constant) is what's compared.
+        # REWRITTEN in Subtask 17: both probes now carry a same-type
+        # memory (probe_memory_type="profile") so the bootstrap fail-open
+        # does NOT force-admit the reject case. The OLD test omitted the
+        # type, so the threshold-0.4 case was force-admitted (written)
+        # instead of rejected, breaking the "flip flips the decision"
+        # assertion. With has_type=True the threshold alone decides.
         # threshold 0.4 < sim 0.5 -> reject
-        p1 = FakeProvider(probe_similarities=[0.5])
+        p1 = FakeProvider(
+            probe_similarities=[0.5], probe_memory_type="profile"
+        )
         m1 = _make_manager(adaptive_enabled=True, provider=p1)
         self._spy_policy(m1, forced_threshold=0.4)
         r1 = m1.address_request(_add_syscall("c", "m1"))
@@ -209,7 +250,9 @@ class FlagOnTest(unittest.TestCase):
         self.assertEqual(p1.added, [])
 
         # threshold 0.6 > sim 0.5 -> admit
-        p2 = FakeProvider(probe_similarities=[0.5])
+        p2 = FakeProvider(
+            probe_similarities=[0.5], probe_memory_type="profile"
+        )
         m2 = _make_manager(adaptive_enabled=True, provider=p2)
         self._spy_policy(m2, forced_threshold=0.6)
         r2 = m2.address_request(_add_syscall("c", "m2"))
@@ -236,10 +279,22 @@ class FlagOnTest(unittest.TestCase):
         self.assertEqual(ctx.shape[0], m.policy.context_dim)
 
     def test_rejected_not_tracked(self) -> None:
-        provider = FakeProvider(probe_similarities=[0.95])
+        # REWRITTEN in Subtask 17: the probe now carries a same-type
+        # memory so max_sim 0.95 >= threshold 0.5 genuinely REJECTS
+        # (rather than being force-admitted by the bootstrap fail-open
+        # and thus recorded). The OLD test expected an empty pending map
+        # but the first-of-type candidate was correctly force-admitted
+        # and recorded, so the map was non-empty — the exact staleness
+        # DESIGN_S15 §6 risk 1 called out. A genuine reject records
+        # nothing under a memory_id (the inline reject-reward path does
+        # not populate _pending_reward_decisions).
+        provider = FakeProvider(
+            probe_similarities=[0.95], probe_memory_type="profile"
+        )
         m = _make_manager(adaptive_enabled=True, provider=provider)
         self._spy_policy(m, forced_threshold=0.5)
-        m.address_request(_add_syscall("dup", "m9"))
+        resp = m.address_request(_add_syscall("dup", "m9"))
+        self.assertIsNone(resp.memory_id)  # genuinely rejected
         self.assertEqual(m._pending_reward_decisions, {})
 
 

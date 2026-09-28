@@ -160,7 +160,16 @@ class NoveltyBootstrapFailOpenTest(unittest.TestCase):
         self.assertIn("task_type=task_context", failopen_lines[0])
         # Same decision bookkeeping shape as a normal admit.
         self.assertEqual(decision[0], "novelty_threshold")
-        self.assertEqual(len(decision), 4)
+        # REWRITTEN in Subtask 17: the novelty decision tuple was widened
+        # from 4 to 8 elements in S14 (adding max_sim, threshold, forced,
+        # decisive at indices 4–7) — the same stale-length class as the
+        # FlagOnTest/ReportRewardLoopTest rewrites. The OLD assertion
+        # expected len == 4. report_reward still only reads decision[:3]
+        # and [3], so the trailing elements are slicing-safe; here we
+        # pin the current shape and the two fail-open facts.
+        self.assertEqual(len(decision), 8)
+        self.assertIs(decision[6], True)    # forced (bootstrap admit)
+        self.assertIs(decision[7], False)   # decisive False (forced)
 
     def test_second_write_of_type_is_gated_normally(self):
         """has_type True + max_sim >= threshold -> REJECT (fail-open

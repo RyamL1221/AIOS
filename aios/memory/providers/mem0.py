@@ -1157,6 +1157,28 @@ class Mem0Provider(MemoryProvider):
                 sim_by_id[doc_id] = distance_to_similarity(
                     distance, space
                 )
+            # Opt-in gate TRACE (Subtask 12; purely additive). Reads the
+            # memory.gate_trace.enabled flag; emits nothing when off, and
+            # never alters the returned map.
+            try:
+                from aios.config.config_manager import (
+                    config as _gc,
+                )
+                if (
+                    (_gc.get_memory_config() or {})
+                    .get("gate_trace", {})
+                    .get("enabled", False)
+                    and sim_by_id
+                ):
+                    vals = list(sim_by_id.values())
+                    logger.info(
+                        "GATE_TRACE raw_similarity user_id=%s space=%s "
+                        "n=%d sim_min=%.4f sim_mean=%.4f sim_max=%.4f",
+                        user_id, space, len(vals), min(vals),
+                        sum(vals) / len(vals), max(vals),
+                    )
+            except Exception:  # pragma: no cover - trace must never break
+                pass
             return sim_by_id
         except Exception as e:  # pragma: no cover - defensive
             logger.warning(

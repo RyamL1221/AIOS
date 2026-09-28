@@ -58,6 +58,7 @@ config, or the scheduler — it is importable and testable in isolation.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -471,6 +472,19 @@ class PolicyManager:
         """
         self.alpha = float(alpha)
         self.context_dim = CONTEXT_DIM
+        # Run marker: a fresh UUID4 hex generated ONCE per PolicyManager
+        # construction (i.e. once per kernel process, since the manager
+        # is a process-lifetime singleton). Chosen UUID4 over a
+        # timestamp id deliberately: policy_trials.jsonl is append-only
+        # and never reset (Subtask 12-13 found events from different
+        # sessions/model-runs colliding on trial_id and inflating any
+        # unwindowed count). A run_id lets a future analysis filter by
+        # run instead of by fragile wall-clock windows. UUID4 is
+        # collision-free even if two runs start in the same second (a
+        # timestamp id is not), and carries no spurious ordering
+        # semantics. Stamped on every policy_trials.jsonl line via the
+        # PolicyTrialLogger (wired by MemoryManager after construction).
+        self.run_id: str = uuid.uuid4().hex
         self._bandits: Dict[str, LinUCBBandit] = {
             name: LinUCBBandit(
                 actions=actions,
@@ -481,10 +495,11 @@ class PolicyManager:
         }
         logger.info(
             "PolicyManager initialized: bandits=%s, context_dim=%d, "
-            "alpha=%.3f",
+            "alpha=%.3f, run_id=%s",
             list(self._bandits.keys()),
             self.context_dim,
             self.alpha,
+            self.run_id,
         )
 
     @property

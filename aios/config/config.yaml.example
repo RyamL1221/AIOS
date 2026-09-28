@@ -90,10 +90,35 @@ memory:
   adaptive_policy:
     enabled: false       # master switch; false = frozen baseline
     alpha: 1.0           # LinUCB exploration parameter
+    # Novelty-gate REJECT reward (confidence-scaled percentile-rank of
+    # the reject's max_sim within the arm's own reject history, mapped to
+    # judge [1.0, 3.0]). This is the fallback/cold-start anchor value.
+    reject_reward: 2.0
+    # Fraction of rejects that produce a bandit UPDATE (subsampling).
+    # Rejects fire on ~92% of writes (~11:1 reject:admit); without this
+    # the constant-volume reject signal swamps the admit signal (prior
+    # project S5). p=0.15 brings ~110 rejects:10 admits to ~1.6:1,
+    # inside the <=~2:1 target. 1.0 disables subsampling. History is
+    # still updated on every reject regardless of this rate.
+    reject_reward_sample_rate: 0.15
     # Optional per-trial JSONL log of policy decisions + rewards,
     # joinable to the benchmark's per-trial JSON by trial_id. Unset =
     # no logging. Only active when enabled: true.
     trial_log: "logs/policy_trials.jsonl"
+
+  # Opt-in gate/decision/injection TRACE logging (diagnostic only).
+  # When enabled: true, the memory gates emit extra DEBUG/INFO trace
+  # lines — per gated retrieve call (caller kind, arms, per-candidate
+  # keep/drop with similarity, per-pair redundancy cosine), per injector
+  # call (per-stage candidate counts + the exact injected id list with
+  # type/owner/similarity), per write decision (forced vs decisive), per
+  # reject (whether subsampling fired), and per report_reward decision.
+  # PURELY ADDITIVE: with enabled: false (the default) NO trace line is
+  # emitted and every existing log line, return value, bandit update, and
+  # policy_trials record is byte-for-byte unchanged. Meant for offline
+  # analysis of a run, not production.
+  gate_trace:
+    enabled: false
 
   # Static threshold gating (fixed thresholds; no learning). This is an
   # independent variant of the OFF-of-adaptive path: when enabled, the

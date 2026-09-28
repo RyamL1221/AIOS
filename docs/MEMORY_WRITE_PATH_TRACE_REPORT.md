@@ -1,5 +1,18 @@
 # Memory Write-Path Trace — Sparse-Retrieval Investigation (Subtask 1)
 
+> **PARTIALLY SUPERSEDED (injector-gated-retrieval Subtask 8).** Path (B),
+> the ConversationExtractor write, NO LONGER calls
+> `self.memory_manager.provider.add_memory(...)` directly. It now routes
+> through `MemoryManager.address_request`'s `add_memory` branch (Route B),
+> so conversational writes pass through the **novelty gate** (they may be
+> rejected → `success=True, memory_id=None`, logged "gated out"). The
+> "Both terminate in `Mem0Provider.add_memory`" claim below is only true
+> for path (A) unconditionally; path (B) reaches `Mem0Provider.add_memory`
+> only when the novelty gate admits. See
+> `.kiro/steering/memory-providers.md` → ConversationExtractor, and
+> `.kiro/specs/injector-gated-retrieval/design.md` Subtask 8. The rest of
+> this historical trace (scope/collection, per-user client) is unchanged.
+
 AIOS-kernel-side trace of the memory write path during a benchmark
 trial. Read-and-trace only — **no kernel code was modified**. This
 establishes whether writes happen, whether they succeed, and (since they

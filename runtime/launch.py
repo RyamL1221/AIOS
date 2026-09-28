@@ -166,6 +166,10 @@ class QueryRequest(BaseModel):
     # global latest_user_id, preventing cross-user contamination
     # in multi-user scenarios.
     user_id: Optional[str] = None
+    # Optional per-request trial identifier (benchmark harness only).
+    # Threaded to the ContextInjector so the retrieve gate can key
+    # reward decisions to the trial. None in live chat. Mirrors user_id.
+    trial_id: Optional[str] = None
 
     @model_validator(mode='before')
     def convert_query_data(cls, data: Any) -> Any:
@@ -188,6 +192,17 @@ class QueryRequest(BaseModel):
                 and query_data.get('user_id')
             ):
                 data['user_id'] = query_data['user_id']
+
+            # Same promotion for trial_id: the SDK's LLMQuery.model_dump()
+            # nests trial_id inside query_data. The kernel's LLMQuery
+            # reconstruction (below) drops unknown fields, so promote it
+            # to the top level here, exactly as user_id is handled.
+            if (
+                isinstance(query_data, dict)
+                and not data.get('trial_id')
+                and query_data.get('trial_id')
+            ):
+                data['trial_id'] = query_data['trial_id']
 
             type_mapping = {
                 'llm': LLMQuery,
@@ -828,6 +843,17 @@ async def handle_query(request: QueryRequest):
                 logger.debug(
                     "LLM query request_user_id=%s",
                     request.user_id,
+                )
+            # Attach per-request trial_id (benchmark harness) so the
+            # ContextInjector can thread it onto its retrieve query,
+            # letting the retrieve gate key decisions to the trial.
+            # Private attr avoids modifying the Cerebrum SDK's kernel-
+            # side LLMQuery reconstruction. Mirrors _request_user_id.
+            if request.trial_id:
+                query._request_trial_id = request.trial_id
+                logger.debug(
+                    "LLM query request_trial_id=%s",
+                    request.trial_id,
                 )
             result_dict = await asyncio.to_thread(
                 execute_request, # The method to call

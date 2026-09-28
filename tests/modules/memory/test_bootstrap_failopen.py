@@ -113,7 +113,23 @@ class BootstrapFailOpenTest(unittest.TestCase):
         return thr
 
     def test_bootstrap_fails_open_when_no_updates(self):
-        """update_count == 0: total wipeout -> keep full set."""
+        """update_count == 0: total wipeout -> keep full set (FILTERING),
+        and the similarity decision IS recorded, marked as a V3
+        counterfactual.
+
+        REWRITTEN in Subtask 18c for the P1-A V3 contract (supersedes the
+        S17 rewrite). History of this assertion:
+          - PRE-P1-A: recorded the similarity decision and rewarded it
+            with the trial reward (the mis-attribution bug).
+          - S16/S17 (V1 suppression): asserted the similarity decision was
+            NOT recorded on any bootstrapping-arm trial — which caused the
+            cold-start deadlock (S18a/S18b).
+          - S18c (V3): the similarity decision IS recorded again, but a
+            KEPT-WIPEOUT is marked counterfactual (5th tuple element True)
+            and replayed at reward 0.0. Filtering is unchanged (rows
+            kept); the arm still gets an update (escapes the deadlock) but
+            earns nothing for the filter that never ran. Redundancy is
+            recorded normally (counterfactual False)."""
         m = _make_adaptive_manager()
         self.assertEqual(
             m.policy.update_count("similarity_threshold"), 0
@@ -122,24 +138,46 @@ class BootstrapFailOpenTest(unittest.TestCase):
         rows = _rows_all_below(thr)  # sims below the selected arm
         # Isolate the SIMILARITY fail-open (the behavior under test):
         # neutralize the redundancy gate so it can't independently drop
-        # rows. Since redundancy now floors at 0.1, a fresh bandit can
-        # select a low redundancy arm and collapse these two distinct
-        # rows as "near-duplicates" (pairwise > 0.1) — that's the
-        # redundancy gate working, not a similarity-fail-open failure.
-        # Stub pairwise sim to 0.0 so nothing is redundant here.
+        # rows. Stub pairwise sim to 0.0 so nothing is redundant here.
         m._pairwise_cosine = lambda a, b: 0.0
-        out = m._apply_retrieval_policy(rows, _query())
-        # Fail-open: all rows survive the similarity gate.
+        # Reward-eligible injector pass (record_decisions=True). A
+        # trial_id is required for the injector key (__injector__{tid}).
+        q = _query()
+        q.params["trial_id"] = "fo1"
+        out = m._apply_retrieval_policy(
+            rows, q, record_decisions=True,
+            decision_key_kind="injector",
+        )
+        # FILTERING is unchanged: fail-open keeps the full set.
         self.assertEqual(len(out), len(rows))
         surviving_ids = {r["memory_id"] for r in out}
         self.assertEqual(surviving_ids, {"a", "b"})
-        # And a similarity decision was recorded so reward can flow.
-        self.assertTrue(
-            any(
-                any(d[0] == "similarity_threshold" for d in decs)
-                for decs in m._pending_reward_decisions.values()
-            )
-        )
+        key = MemoryManager._injector_reward_key("fo1")
+        decs = m._pending_reward_decisions.get(key, [])
+        # V3: the similarity decision IS recorded (NEW vs S17), marked
+        # counterfactual (kept-wipeout), alongside redundancy.
+        sim_decs = [d for d in decs if d[0] == "similarity_threshold"]
+        red_decs = [d for d in decs if d[0] == "redundancy_threshold"]
+        self.assertEqual(len(sim_decs), 1)
+        self.assertEqual(len(red_decs), 1)
+        self.assertIs(sim_decs[0][4], True,   # counterfactual marker
+                      "kept-wipeout similarity decision must be marked "
+                      "counterfactual under V3")
+        self.assertIs(red_decs[0][4], False,  # redundancy never counterf.
+                      "redundancy decision is never a counterfactual")
+        # And the cold arm ESCAPES the bootstrap window on reward, but at
+        # reward 0.0 (counterfactual): update happens, b-vector unchanged.
+        import numpy as _np
+        sim_arm = sim_decs[0][1]
+        b = m.policy._get_bandit("similarity_threshold")
+        b_before = float(_np.sum(b._b[sim_arm]))
+        m.report_reward([], 5.0, {"trial_id": "fo1"})
+        self.assertEqual(
+            m.policy.arm_update_count("similarity_threshold", sim_arm), 1,
+            "V3 breaks the deadlock: the cold arm gets its first update")
+        self.assertAlmostEqual(
+            float(_np.sum(b._b[sim_arm])), b_before,
+            msg="counterfactual reward is 0.0 -> b-vector unchanged")
 
     def test_converged_high_arm_rejects_everything(self):
         """update_count >= BOOTSTRAP_MIN_UPDATES: total wipeout ->

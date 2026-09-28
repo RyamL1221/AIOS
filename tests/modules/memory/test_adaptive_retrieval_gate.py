@@ -251,23 +251,66 @@ class ReportRewardLoopTest(unittest.TestCase):
     def test_retrieve_then_report_reward_updates_and_cleans_up(
         self,
     ) -> None:
+        # REWRITTEN in Subtask 17 for the current contract. The OLD test
+        # drove ``address_request`` (the SYSCALL retrieve path) and
+        # expected: (a) decisions recorded per surviving memory_id
+        # ("a" and "b" each with 2 decisions), and (b) 4 updates each at
+        # the FULL reward 1.0 (naive per-memory equal-credit). All three
+        # assumptions are now stale:
+        #   - S5/S7: the syscall retrieve path records NOTHING
+        #     (record_decisions=False); only the ContextInjector pass is
+        #     reward-eligible. So the reward loop is now driven through
+        #     the injector pass with an __injector__{trial_id} key.
+        #   - S1–S4 per-arm dedup: decisions are recorded ONCE per arm
+        #     per trial (one similarity + one redundancy), NOT once per
+        #     surviving memory — so 2 decisions total, not 4.
+        #   - Equal-SPLIT (not full) reward: the trial reward is split
+        #     across the decisions credited, so each update gets
+        #     reward / n_decisions.
+        #   - P1-A: the similarity decision is recorded only if its arm
+        #     is past the bootstrap window, so we validate that arm first
+        #     (this test is about the reward LOOP, not fail-open; the
+        #     suppression itself is covered elsewhere).
+        from aios.memory.policy import build_context_vector
         results = [
             {"memory_id": "a", "content": "alpha", "similarity": 0.9},
             {"memory_id": "b", "content": "beta", "similarity": 0.8},
         ]
         m = _make_manager(True, FakeProvider(results))
-        _force_thresholds(m, sim=0.0, red=0.99)  # keep both
+        sim_arm = 5
+        calls = _force_thresholds(
+            m, sim=0.0, red=0.99, sim_arm=sim_arm
+        )  # keep both
         m._pairwise_cosine = lambda a, b: 0.0
+        # Validate the similarity arm so P1-A records its decision.
+        ctx = build_context_vector(m._latest_llm_core, "")
+        m.policy.update("similarity_threshold", sim_arm, ctx, 1.0)
 
-        resp = m.address_request(_retrieve_syscall())
-        kept = [r["memory_id"] for r in resp.search_results]
-        self.assertEqual(kept, ["a", "b"])
+        # Drive the reward-eligible INJECTOR pass (not the syscall path).
+        q = MemoryQuery(
+            operation_type="retrieve_memory",
+            params={"content": "q", "k": 10, "user_id": "alex",
+                    "trial_id": "t1"},
+        )
+        kept_rows = m._apply_retrieval_policy(
+            [dict(r) for r in results], q, record_decisions=True,
+            decision_key_kind="injector",
+        )
+        kept = [r["memory_id"] for r in kept_rows]
+        self.assertEqual(kept, ["a", "b"])  # both kept (sim 0.0)
 
-        # Each surviving memory recorded 2 decisions (similarity +
-        # redundancy).
-        for mid in ("a", "b"):
-            self.assertIn(mid, m._pending_reward_decisions)
-            self.assertEqual(len(m._pending_reward_decisions[mid]), 2)
+        # Per-arm dedup: exactly ONE similarity + ONE redundancy decision
+        # recorded under the injector key (NOT per-memory, NOT per mid).
+        key = MemoryManager._injector_reward_key("t1")
+        self.assertIn(key, m._pending_reward_decisions)
+        decs = m._pending_reward_decisions[key]
+        self.assertEqual(
+            sorted(d[0] for d in decs),
+            ["redundancy_threshold", "similarity_threshold"],
+        )
+        # Decisions are NOT keyed by memory_id.
+        self.assertNotIn("a", m._pending_reward_decisions)
+        self.assertNotIn("b", m._pending_reward_decisions)
 
         # Spy on policy.update to verify the reward loop.
         updates = []
@@ -279,20 +322,20 @@ class ReportRewardLoopTest(unittest.TestCase):
 
         m.policy.update = update_spy
 
-        m.report_reward(["a", "b"], 1.0, {"trial": "t1"})
+        m.report_reward(["a", "b"], 1.0, {"trial_id": "t1"})
 
-        # 2 memories x 2 bandit decisions each = 4 updates, all with
-        # the full reward (naive equal-credit, not split).
-        self.assertEqual(len(updates), 4)
+        # 2 decisions (one per arm) -> 2 updates, each at the SPLIT
+        # reward 1.0 / 2 = 0.5 (equal-split, not the full 1.0).
+        self.assertEqual(len(updates), 2)
         for _, _, reward in updates:
-            self.assertEqual(reward, 1.0)
+            self.assertAlmostEqual(reward, 0.5)
         bandits_updated = {u[0] for u in updates}
         self.assertEqual(
             bandits_updated,
             {"similarity_threshold", "redundancy_threshold"},
         )
 
-        # Cleanup: consumed entries removed.
+        # Cleanup: consumed injector-key entry removed.
         self.assertEqual(m._pending_reward_decisions, {})
 
     def test_report_reward_unknown_memory_id_noop(self) -> None:

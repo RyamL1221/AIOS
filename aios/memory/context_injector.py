@@ -59,6 +59,7 @@ class ContextInjector:
         agent_name: str,
         query: LLMQuery,
         user_id: Optional[str] = None,
+        trial_id: Optional[str] = None,
     ) -> "tuple[LLMQuery, dict]":
         """Retrieve relevant memories and prepend as a system
         message, returning diagnostics alongside the query.
@@ -163,14 +164,24 @@ class ContextInjector:
 
             # Retrieve memories scoped to the resolved
             # end-user (or agent_name as fallback).
+            mem_query_params = {
+                "content": user_text,
+                "k": self.max_memories,
+                "agent_name": agent_name,
+                "user_id": own_query_user_id,
+            }
+            # Thread the per-request trial_id (benchmark harness only)
+            # onto the retrieve query so MemoryManager._extract_trial_id
+            # can read it. Used by the retrieve gate to key reward
+            # decisions to the trial (Subtask 7 flips the gate call to
+            # record under __injector__{trial_id}). None in live chat,
+            # in which case the key is simply absent. Subtask 6 = plumbing
+            # only; the gate call below is still record_decisions=False.
+            if trial_id is not None:
+                mem_query_params["trial_id"] = trial_id
             mem_query = MemoryQuery(
                 operation_type="retrieve_memory",
-                params={
-                    "content": user_text,
-                    "k": self.max_memories,
-                    "agent_name": agent_name,
-                    "user_id": own_query_user_id,
-                },
+                params=mem_query_params,
             )
             # Wait for any pending writes scoped to
             # own_query_user_id to drain before retrieval.
@@ -256,7 +267,8 @@ class ContextInjector:
                         "outcome": shared_wait_outcome.name,
                     })
                 shared = self._retrieve_shared_memories(
-                    user_text, derived_user_id, agent_name
+                    user_text, derived_user_id, agent_name,
+                    trial_id=trial_id
                 )
                 if shared:
                     results = self._merge_and_deduplicate(
@@ -286,6 +298,28 @@ class ContextInjector:
                     agent_name,
                     derived_user_id,
                 )
+                # EMPTY-RETRIEVAL REWARD FIX (Subtask 7): even with zero
+                # candidates, the adaptive injector gate must still record
+                # a decision under __injector__{tid} so the emptying/empty
+                # case is penalized (this was the historical "empty
+                # retrieval records nothing" gap). The gate call is a
+                # no-op filter on an empty list but records the arm.
+                # Static path records nothing by design, so skip it here.
+                mm = self.memory_manager
+                if (
+                    getattr(mm, "_adaptive_enabled", False)
+                    and trial_id is not None
+                ):
+                    mm._apply_retrieval_policy(
+                        [], mem_query,
+                        record_decisions=True,
+                        decision_key_kind="injector",
+                    )
+                    logger.info(
+                        "Injector gate (empty retrieval): recorded "
+                        "decision under trial_id=%s for agent=%s",
+                        trial_id, agent_name,
+                    )
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
@@ -293,6 +327,9 @@ class ContextInjector:
 
             # candidate_count = merged set before filtering
             diagnostics["candidate_count"] = len(results)
+            # Opt-in injector TRACE stage-count capture (Subtask 12).
+            # Trace-only dict; never affects behavior or return values.
+            _gt_stages = {"candidates": len(results)}
 
             logger.info(
                 "Injection pipeline for agent=%s: "
@@ -303,6 +340,57 @@ class ContextInjector:
                 len(own_results),
                 len(results),
             )
+
+            # === Retrieve-time gate (adaptive / static) ===
+            # Run the similarity + redundancy gate on the MERGED
+            # own+shared set BEFORE the injector's fixed filters, so the
+            # gate causally affects what the assistant is injected with
+            # (Subtasks 1-2 design; this closes the gate-bypass on the
+            # injection path). Guarded with the SAME flag pattern the
+            # syscall path uses (address_request), so when both flags are
+            # off this block is skipped and injection is byte-for-byte
+            # unchanged. ``_apply_retrieval_policy`` does NOT check the
+            # flags itself — the caller must, exactly as address_request
+            # does.
+            #
+            # The injector is the SOLE reward-eligible retrieve gate
+            # (Subtask 5/7): the adaptive call passes record_decisions=True
+            # + decision_key_kind="injector", so its similarity/redundancy
+            # arm choices are recorded under __injector__{trial_id} and
+            # later credited via report_reward. (No trial_id -> the gate
+            # records nothing; live chat has no reward loop.) The syscall
+            # path (address_request) is now record_decisions=False, so the
+            # injector does not double-count with the audit/SDK-agent
+            # retrievals. The static path records nothing by design.
+            logger.info(
+                "Injector gate call site: agent=%s trial_id=%s "
+                "(on mem_query.params=%s)",
+                agent_name,
+                trial_id,
+                mem_query.params.get("trial_id"),
+            )
+            mm = self.memory_manager
+            if (
+                getattr(mm, "_adaptive_enabled", False)
+                or getattr(mm, "_static_thresholds_enabled", False)
+            ) and results:
+                if getattr(mm, "_adaptive_enabled", False):
+                    results = mm._apply_retrieval_policy(
+                        results, mem_query,
+                        record_decisions=True,
+                        decision_key_kind="injector",
+                    )
+                else:
+                    results = mm._apply_static_retrieval_policy(
+                        results, mem_query
+                    )
+                logger.info(
+                    "Injection gate for agent=%s: after_gate=%d "
+                    "(from %d candidates)",
+                    agent_name,
+                    len(results),
+                    diagnostics["candidate_count"],
+                )
 
             # Filter by relevance threshold
             filtered = []
@@ -330,6 +418,7 @@ class ContextInjector:
                 self.relevance_threshold,
                 self.max_memories,
             )
+            _gt_stages["after_relevance"] = len(filtered)
 
             if not filtered:
                 logger.info(
@@ -339,6 +428,14 @@ class ContextInjector:
                     agent_name,
                     derived_user_id,
                 )
+                # Opt-in injector TRACE (Subtask 12/13); preceding
+                # statement — the return below is UNCHANGED.
+                if getattr(
+                    self.memory_manager, "_gate_trace_enabled", False
+                ):
+                    self._trace_injector(
+                        agent_name, resolved_user_id, _gt_stages, [],
+                    )
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
@@ -376,6 +473,8 @@ class ContextInjector:
                     user_partition_id,
                 )
 
+            _gt_stages["after_user_filter"] = len(filtered)
+
             if not filtered:
                 logger.info(
                     "All memories excluded by user-partition "
@@ -384,6 +483,14 @@ class ContextInjector:
                     agent_name,
                     derived_user_id,
                 )
+                # Opt-in injector TRACE (Subtask 12/13); preceding
+                # statement — the return below is UNCHANGED.
+                if getattr(
+                    self.memory_manager, "_gate_trace_enabled", False
+                ):
+                    self._trace_injector(
+                        agent_name, resolved_user_id, _gt_stages, [],
+                    )
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
@@ -406,6 +513,8 @@ class ContextInjector:
                 )
             ]
 
+            _gt_stages["after_sharing"] = len(filtered)
+
             if not filtered:
                 logger.info(
                     "All memories excluded by sharing "
@@ -414,6 +523,14 @@ class ContextInjector:
                     agent_name,
                     derived_user_id,
                 )
+                # Opt-in injector TRACE (Subtask 12/13); preceding
+                # statement — the return below is UNCHANGED.
+                if getattr(
+                    self.memory_manager, "_gate_trace_enabled", False
+                ):
+                    self._trace_injector(
+                        agent_name, resolved_user_id, _gt_stages, [],
+                    )
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
@@ -443,12 +560,21 @@ class ContextInjector:
                 formatted_memories.append(formatted)
             filtered = formatted_memories
 
+            _gt_stages["after_max_memories"] = len(filtered)
+
             # Truncate by token budget
             filtered = self._truncate_by_token_budget(
                 filtered
             )
+            _gt_stages["after_token_budget"] = len(filtered)
 
             if not filtered:
+                if getattr(
+                    self.memory_manager, "_gate_trace_enabled", False
+                ):
+                    self._trace_injector(
+                        agent_name, resolved_user_id, _gt_stages, [],
+                    )
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
@@ -506,6 +632,14 @@ class ContextInjector:
                 agent_name,
                 derived_user_id,
             )
+            # Opt-in injector TRACE (Subtask 12; purely additive).
+            if getattr(
+                self.memory_manager, "_gate_trace_enabled", False
+            ):
+                injected_list = self._trace_injector(
+                    agent_name, resolved_user_id, _gt_stages, filtered,
+                )
+                diagnostics["injected_memories"] = injected_list
             return (query, diagnostics)
 
         except Exception:
@@ -524,6 +658,49 @@ class ContextInjector:
                     diagnostics["prompt_tokens_before"]
                 )
             return (query, diagnostics)
+
+    def _trace_injector(self, agent_name, resolved_user_id, stages,
+                        injected):
+        """Emit the opt-in injector trace (Subtask 12) and return the
+        structured injected-memory list. Called ONLY when
+        ``memory_manager._gate_trace_enabled``; has no effect on
+        behavior or return values (the caller decides whether to attach
+        the returned list to diagnostics).
+        """
+        logger.info(
+            "INJECTOR_TRACE agent=%s resolved_user_id=%s candidates=%d "
+            "after_relevance=%d after_user_filter=%d after_sharing=%d "
+            "after_max_memories=%d after_token_budget=%d",
+            agent_name, resolved_user_id,
+            stages.get("candidates", 0),
+            stages.get("after_relevance", 0),
+            stages.get("after_user_filter", 0),
+            stages.get("after_sharing", 0),
+            stages.get("after_max_memories", 0),
+            stages.get("after_token_budget", 0),
+        )
+        injected_list = []
+        for m in injected:
+            meta = m.get("metadata") or {}
+            mid = m.get("memory_id") or m.get("id")
+            owner = meta.get("owner_agent", "")
+            own_or_shared = "own" if owner == agent_name else "shared"
+            mtype = meta.get("memory_type", "")
+            sim = m.get("score")
+            logger.info(
+                "INJECTOR_TRACE injected id=%s %s type=%s source=%s "
+                "similarity=%s",
+                mid, own_or_shared, mtype, owner,
+                (f"{float(sim):.4f}" if sim is not None else "None"),
+            )
+            injected_list.append({
+                "memory_id": mid,
+                "own_or_shared": own_or_shared,
+                "memory_type": mtype,
+                "source_agent": owner,
+                "similarity": (float(sim) if sim is not None else None),
+            })
+        return injected_list
 
     # ------------------------------------------------------------------
     # Cross-agent helpers
@@ -605,6 +782,7 @@ class ContextInjector:
         user_text: str,
         user_id: str,
         agent_name: str | None = None,
+        trial_id: str | None = None,
     ) -> list:
         """Issue a second retrieval for shared memories from
         other agents that belong to *user_id*.
@@ -633,6 +811,11 @@ class ContextInjector:
             }
             if agent_name is not None:
                 params["agent_name"] = agent_name
+            # Thread trial_id onto the shared query too, for symmetry
+            # with the own-path query (Subtask 6 plumbing). None in live
+            # chat → key absent.
+            if trial_id is not None:
+                params["trial_id"] = trial_id
             shared_query = MemoryQuery(
                 operation_type="retrieve_memory",
                 params=params,

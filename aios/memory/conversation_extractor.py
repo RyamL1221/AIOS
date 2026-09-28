@@ -95,44 +95,113 @@ class ConversationExtractor:
         assistant_message: str,
         user_id: str | None = None,
     ) -> None:
-        """Synchronous storage called from the background thread."""
+        """Synchronous storage called from the background thread.
+
+        Routes the write through ``MemoryManager.address_request``'s
+        ``add_memory`` branch (Route B, Subtask 8) rather than calling
+        ``provider.add_memory`` directly, so the novelty gate evaluates
+        real conversational writes for the first time. Route B reuses
+        the add branch's full behavior (user_id fallback,
+        ``_register_user_id``, barrier release, and — on admit — the
+        ``_record_decision`` reward bookkeeping keyed by the written
+        memory_id).
+
+        Context available on this daemon thread: ``agent_name`` and
+        ``user_id`` (passed in); ``memory_type="conversation"`` set in
+        metadata (flows to ``_note_task_type`` → the novelty gate's
+        task_type). There is NO trial_id here — the extractor is a
+        fire-and-forget follow-up outside the chat request envelope, and
+        the novelty (add) gate keys its decision by the written
+        memory_id, not by trial_id (trial_id is only the RETRIEVE gate's
+        key), so none is needed.
+
+        Rejection handling (Subtask 3 approved design = log-and-drop):
+        ``address_request`` returns ``MemoryResponse(success=True,
+        memory_id=None)`` when the novelty gate rejects. We log that
+        distinctly from the stored-success line so gated-out writes are
+        inspectable, and do nothing else (no retry — the rejection is a
+        deterministic gate decision, not a transient failure).
+        """
         try:
-            from aios.memory.note import MemoryNote
+            from aios.syscall.memory import MemorySyscall
+            from cerebrum.memory.apis import MemoryQuery
 
             content = self._build_conversation_content(
                 user_message, assistant_message,
             )
 
-            # Use the resolved user_id when available so
-            # the conversation memory lands in the same
-            # Mem0 scope as profile/task memories written
-            # by other agents for this user.  Fall back to
-            # agent_name for backward compatibility.
+            # Use the resolved user_id when available so the
+            # conversation memory lands in the same Mem0 scope as
+            # profile/task memories written by other agents for this
+            # user. Fall back to agent_name for backward compatibility.
             effective_user_id = user_id or agent_name
 
-            memory_note = MemoryNote(
-                content=content,
-                context="conversation",
-                category="conversation",
+            # Build an add_memory MemoryQuery whose params carry the
+            # content + metadata. ``address_request`` builds the
+            # MemoryNote itself via ``_analyze_query_to_memory`` (which
+            # reads ``content``, ``context``, ``category``, and the
+            # ``metadata`` dict), so the memory_type="conversation"
+            # signal reaches the gate through metadata.
+            add_query = MemoryQuery(
+                operation_type="add_memory",
+                params={
+                    "content": content,
+                    "context": "conversation",
+                    "category": "conversation",
+                    "metadata": {
+                        "user_id": effective_user_id,
+                        "owner_agent": agent_name,
+                        "memory_type": "conversation",
+                        "sharing_policy": "private",
+                    },
+                },
             )
-            memory_note.metadata = {
-                "user_id": effective_user_id,
-                "owner_agent": agent_name,
-                "memory_type": "conversation",
-                "sharing_policy": "private",
-            }
+            # MemorySyscall subclasses Thread but is used here purely as
+            # a data carrier — NOT started. ``address_request`` reads
+            # ``.query`` / ``.agent_name`` and ``getattr(.., barrier_seq,
+            # 0)`` (sentinel 0 → barrier release is a no-op, so the
+            # conversational write is NOT barrier-tracked, matching the
+            # prior direct-provider behavior; Subtask 3 Q7). This mirrors
+            # how create_memory syscalls carry data into address_request.
+            syscall = MemorySyscall(agent_name, add_query)
+            result = self.memory_manager.address_request(syscall)
 
-            result = self.memory_manager.provider.add_memory(
-                memory_note
-            )
-
-            logger.info(
-                "Stored conversation memory for "
-                "user_id=%s (agent=%s): %s",
-                effective_user_id,
-                agent_name,
-                content[:80],
-            )
+            # address_request's add branch has THREE non-exception
+            # outcomes (Subtask 9 audit of its return contract) —
+            # distinguish all three so a provider error is not
+            # mislabeled as a gate rejection:
+            #   1. gate rejected  -> success=True,  memory_id=None
+            #   2. provider error -> success=False (memory_id None/absent)
+            #   3. stored         -> success=True,  memory_id="<id>"
+            # (A raised exception is a 4th case, handled by the outer
+            # except below as "Conversation extraction failed".)
+            success = getattr(result, "success", False)
+            mem_id = getattr(result, "memory_id", None)
+            if not success:
+                logger.warning(
+                    "Conversation memory write FAILED (provider error, "
+                    "not a gate rejection) for user_id=%s (agent=%s): "
+                    "error=%s",
+                    effective_user_id,
+                    agent_name,
+                    getattr(result, "error", None),
+                )
+            elif mem_id is None:
+                logger.info(
+                    "Conversation memory gated out by novelty gate for "
+                    "user_id=%s (agent=%s): %s",
+                    effective_user_id,
+                    agent_name,
+                    content[:80],
+                )
+            else:
+                logger.info(
+                    "Stored conversation memory for "
+                    "user_id=%s (agent=%s): %s",
+                    effective_user_id,
+                    agent_name,
+                    content[:80],
+                )
         except Exception as e:
             logger.warning(
                 "Conversation extraction failed for "

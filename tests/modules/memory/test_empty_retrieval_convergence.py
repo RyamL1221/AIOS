@@ -88,9 +88,24 @@ def _query(trial_id):
 
 
 def _run(n_trials=400):
+    """Drive the reward-eligible injector loop from a COLD start.
+
+    REWRITTEN in Subtask 18c: the S17 version pre-seeded every similarity
+    arm (`_seed_similarity_arms`) because the V1 guard suppressed a cold
+    arm's credit and it could never reach its first update (the deadlock).
+    Under V3 the seeding is REMOVED — a cold similarity bandit learns
+    directly through the loop: kept (non-wipeout) trials record and earn
+    real reward, and kept-wipeout trials record a counterfactual replayed
+    at 0.0 (so even wipeout-selecting arms escape the bootstrap window).
+    No arm is pinned at 0 updates. The syscall path records nothing
+    (S5/S7), so the loop uses the injector key.
+    """
     m = _make_manager()
     for t in range(n_trials):
-        out = m._apply_retrieval_policy(_rows(3), _query(t))
+        out = m._apply_retrieval_policy(
+            _rows(3), _query(t), record_decisions=True,
+            decision_key_kind="injector",
+        )
         reward = REWARD_HIGH if out else REWARD_LOW
         m.report_reward(
             [r["memory_id"] for r in out], reward, {"trial_id": str(t)}
@@ -101,6 +116,16 @@ def _run(n_trials=400):
 class EmptyRetrievalConvergenceTest(unittest.TestCase):
 
     def test_keeping_arms_learn_higher_than_emptying_arms(self):
+        # REWRITTEN in Subtask 17 for the P1-A contract. The OLD test
+        # ran the reward loop through the syscall path and assumed the
+        # REWRITTEN in Subtask 18c for the P1-A V3 contract. The S17
+        # version had to pre-SEED every similarity arm because the V1
+        # guard suppressed a cold arm's credit (deadlock). Under V3 the
+        # loop learns from a COLD start directly (``_run`` no longer
+        # seeds): keeping arms earn real reward, emptying/kept-wipeout
+        # arms are updated at the counterfactual 0.0. This asserts the
+        # convergence DIRECTION (keeping arms learn higher than emptying
+        # arms) from a cold start, which V3 makes reachable.
         m = _run()
         ctx = build_context_vector(LLM, TASK)
         means = m.policy._get_bandit(
@@ -140,6 +165,44 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
             f"(<= {ROW_SIM}); got {best_val}",
         )
 
+    def test_cold_start_similarity_escapes_deadlock_under_v3(self):
+        """REWRITTEN in Subtask 18c — this test INVERTS its S17 assertion.
+
+        The S17 version (``..._earns_no_credit_under_p1a``) asserted the
+        DEADLOCK: from a cold start under the V1 guard, every similarity
+        arm stayed at 0 updates forever (the similarity decision was
+        suppressed on every bootstrapping-arm trial). That was the bug.
+
+        Under V3 the cold start ESCAPES: over the same cold loop the
+        similarity bandit accumulates real updates across MANY arms (not
+        pinned at one arm with 0 updates), because kept trials record and
+        earn, and kept-wipeout trials record a counterfactual replayed at
+        0.0 (still an update). We assert the escape directly: a healthy
+        spread of arm updates and no all-zero pin."""
+        m = _run()  # cold start, no seeding
+        counts = m.policy._get_bandit(
+            "similarity_threshold"
+        )._arm_update_counts
+        total = sum(counts)
+        n_arms_touched = sum(1 for c in counts if c > 0)
+        # Escaped: the bandit learned across the loop (not 0 updates) ...
+        self.assertGreater(
+            total, 0,
+            "V3 must let a cold-start similarity bandit accumulate "
+            "updates (S18a/S18b deadlock is broken)",
+        )
+        # ... and did NOT pin to a single 0-update arm: many arms were
+        # updated (the V1 deadlock touched exactly ZERO).
+        self.assertGreaterEqual(
+            n_arms_touched, 2,
+            f"expected the cold loop to update multiple similarity arms; "
+            f"got counts={list(counts)}",
+        )
+        # Redundancy also learns (unchanged).
+        self.assertGreater(
+            m.policy.update_count("redundancy_threshold"), 0,
+        )
+
     def test_bonus_recovers_from_pathological_converged_start(self):
         """BONUS (strongest evidence, not required): seed the similarity
         bandit toward the real run's pathological 0.95 arm (as if it had
@@ -151,6 +214,13 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
         Labeled explicitly as a bonus combined-effect check, separate
         from the required per-fix verification above.
         """
+        # REWRITTEN in Subtask 18c for the V3 contract. The S17 version
+        # pre-seeded EVERY arm (so the V1 guard would not suppress the
+        # keeping arms). Under V3 no all-arm seeding is needed — the cold
+        # loop learns directly. We ONLY heavy-seed the 0.95 arm to
+        # simulate the run's pathological converged state, then run the
+        # cold V3 loop and confirm RECOVERY (the over-seeded 0.95 arm
+        # erodes as its wipeouts are replayed at the counterfactual 0.0).
         m = _make_manager()
         ctx = build_context_vector(LLM, TASK)
         sim_arm_095 = AS_SIM.index(0.95)
@@ -162,9 +232,13 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
             "similarity_threshold"
         ).arm_mean_estimates(ctx)[sim_arm_095]
 
-        # Now run the corrected loop (empty -> low reward, per-arm dedup).
+        # Now run the corrected loop (empty -> low reward, per-arm dedup)
+        # through the injector pass.
         for t in range(400):
-            out = m._apply_retrieval_policy(_rows(3), _query(f"b{t}"))
+            out = m._apply_retrieval_policy(
+                _rows(3), _query(f"b{t}"), record_decisions=True,
+                decision_key_kind="injector",
+            )
             reward = REWARD_HIGH if out else REWARD_LOW
             m.report_reward(
                 [r["memory_id"] for r in out], reward,

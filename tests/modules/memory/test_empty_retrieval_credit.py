@@ -205,18 +205,30 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         )
 
     def test_survivors_recorded_once_per_arm_under_trial_key(self):
-        """When the gates keep results, decisions are now recorded ONCE
-        per arm per trial under the trial-scoped synthetic key (not once
-        per surviving memory, and not per memory_id) — the per-arm dedup
-        that removes the equal-split per-memory dilution asymmetry."""
+        """When the gates keep results, decisions are recorded ONCE per
+        arm per trial under the trial-scoped synthetic key (one sim + one
+        red, not per surviving memory).
+
+        REWRITTEN in Subtask 18c for the P1-A V3 contract. Under S17 (V1)
+        this test had to VALIDATE the similarity arm first, because an
+        unvalidated arm's similarity decision was suppressed. Under V3
+        the similarity decision is recorded regardless of arm state (a
+        NON-wipeout trial is not a counterfactual), so the seeding is
+        removed — a cold arm on a kept (non-wipeout) trial records and
+        earns normally. This isolates the per-arm dedup property (one
+        decision per arm, not per memory). Driven through the reward-
+        eligible INJECTOR pass (syscall path records nothing, S5/S7)."""
         m = _make_adaptive_manager()
         sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.0)
         red_arm = m.policy.ACTION_SPACES["redundancy_threshold"].index(0.95)
         _pin(m, sim=0.0, sim_arm=sim_arm, red=0.95, red_arm=red_arm)
         m._pairwise_cosine = lambda a, b: 0.0  # nothing redundant
-        out = m._apply_retrieval_policy(_rows(3), _query())
-        self.assertEqual(len(out), 3)  # all three kept
-        key = MemoryManager._empty_reward_key(TRIAL)
+        out = m._apply_retrieval_policy(
+            _rows(3), _query(), record_decisions=True,
+            decision_key_kind="injector",
+        )
+        self.assertEqual(len(out), 3)  # all three kept (no wipeout)
+        key = MemoryManager._injector_reward_key(TRIAL)
         decs = m._pending_reward_decisions.get(key, [])
         bandits = sorted(d[0] for d in decs)
         # Exactly one similarity + one redundancy decision, regardless of
@@ -224,11 +236,14 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         self.assertEqual(
             bandits, ["redundancy_threshold", "similarity_threshold"]
         )
+        # Non-wipeout => the similarity decision is NOT a counterfactual.
+        sim_dec = [d for d in decs if d[0] == "similarity_threshold"][0]
+        self.assertIs(sim_dec[4], False)
         # Decisions are NOT keyed by memory_id anymore.
         self.assertNotIn("m0", m._pending_reward_decisions)
 
-        # And per-update reward no longer depends on survivor count:
-        # report_reward splits reward across exactly 2 decisions here.
+        # A cold arm records AND earns normally on a non-wipeout trial
+        # (no seeding needed under V3): the split reward is applied.
         sim_before = m.policy.arm_update_count(
             "similarity_threshold", sim_arm
         )
@@ -238,6 +253,47 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         self.assertGreater(
             m.policy.arm_update_count("similarity_threshold", sim_arm),
             sim_before,
+        )
+
+    def test_cold_arm_kept_wipeout_records_counterfactual(self):
+        """Companion (REWRITTEN in Subtask 18c from the S17 suppression
+        companion). The S17 version asserted that an unvalidated arm's
+        similarity decision was SUPPRESSED (bandits == ["redundancy"]) —
+        the V1 behavior that caused the deadlock. Under V3, a cold-arm
+        KEPT-WIPEOUT instead RECORDS the similarity decision marked
+        counterfactual (and redundancy normally); on reward the cold arm
+        gets an update at 0.0 (escapes the bootstrap window without
+        earning credit for the overridden filter)."""
+        m = _make_adaptive_manager()
+        # High sim arm 0.95 on rows at 0.5 => total wipeout; cold arm =>
+        # fail-open keeps them => kept-wipeout.
+        sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.95)
+        red_arm = m.policy.ACTION_SPACES["redundancy_threshold"].index(0.95)
+        _pin(m, sim=0.95, sim_arm=sim_arm, red=0.99, red_arm=red_arm)
+        self.assertEqual(
+            m.policy.arm_update_count("similarity_threshold", sim_arm), 0
+        )
+        m._pairwise_cosine = lambda a, b: 0.0
+        out = m._apply_retrieval_policy(
+            [{"memory_id": f"m{i}", "content": f"r{i}", "similarity": 0.5}
+             for i in range(3)],
+            _query(), record_decisions=True,
+            decision_key_kind="injector",
+        )
+        self.assertEqual(len(out), 3)  # fail-open KEEPS the wipeout rows
+        key = MemoryManager._injector_reward_key(TRIAL)
+        decs = m._pending_reward_decisions.get(key, [])
+        bandits = sorted(d[0] for d in decs)
+        # V3: BOTH recorded (S17 would have had only redundancy).
+        self.assertEqual(
+            bandits, ["redundancy_threshold", "similarity_threshold"]
+        )
+        sim_dec = [d for d in decs if d[0] == "similarity_threshold"][0]
+        self.assertIs(sim_dec[4], True)  # counterfactual (kept-wipeout)
+        m.report_reward([], 5.0, {"trial_id": TRIAL})
+        # Cold arm escapes the bootstrap window (update happens) ...
+        self.assertEqual(
+            m.policy.arm_update_count("similarity_threshold", sim_arm), 1
         )
 
 
