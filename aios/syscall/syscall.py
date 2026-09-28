@@ -760,10 +760,17 @@ class SyscallExecutor:
                     request_user_id = getattr(
                         query, "_request_user_id", None
                     )
+                    # Per-request trial_id (benchmark harness only;
+                    # None in live chat). Threaded to inject() so the
+                    # retrieve gate can key decisions to the trial.
+                    request_trial_id = getattr(
+                        query, "_request_trial_id", None
+                    )
                     query, injection_diag = (
                         self.context_injector.inject(
                             agent_name, query,
                             user_id=request_user_id,
+                            trial_id=request_trial_id,
                         )
                     )
                     logger.debug(
@@ -797,6 +804,56 @@ class SyscallExecutor:
                             str(assistant_msg),
                             user_id=resolved_uid,
                         )
+
+                # Surface kernel injection diagnostics on the response
+                # envelope as a top-level sibling (Option D, DESIGN_S19
+                # §4), mirroring the ``token_usage`` sibling pattern
+                # (execute_llm_syscall) so it reaches the HTTP body
+                # WITHOUT editing the external Cerebrum LLMResponse type.
+                #
+                # Translation happens HERE, at the repo boundary: the
+                # kernel-internal diagnostics dict (built by
+                # ContextInjector._trace_injector) uses source_agent /
+                # similarity / own_or_shared; the Cerebrum harness's
+                # InjectedMemoryEntry model reads owner_agent /
+                # match_score / memory_id. We remap to the harness names
+                # so the kernel keeps its native vocabulary (that dict is
+                # also consumed by the INJECTOR_TRACE log and the gate-
+                # trace tooling) and the envelope owns the translation.
+                #
+                # GUARD: the per-entry ``injected_memories`` list is only
+                # populated when gate_trace is enabled (context_injector
+                # attaches it solely under _gate_trace_enabled). Without
+                # it, injected_count>0 but no entries — emitting that
+                # would make the harness's effective_memory_counts() fire
+                # its diagnostics branch on an EMPTY list and return zero,
+                # a REGRESSION below the audit fallback. So we attach the
+                # sibling ONLY when a real per-entry list exists; when it
+                # is absent the harness correctly falls through to its
+                # audit path (unchanged behavior).
+                if self.context_injector and isinstance(
+                    injection_diag, dict
+                ):
+                    _raw_entries = injection_diag.get(
+                        "injected_memories"
+                    )
+                    if _raw_entries:
+                        _mapped = [
+                            {
+                                "owner_agent": e.get("source_agent", ""),
+                                "memory_type": e.get("memory_type", ""),
+                                "match_score": e.get("similarity"),
+                                "memory_id": e.get("memory_id"),
+                            }
+                            for e in _raw_entries
+                        ]
+                        if isinstance(llm_response, dict):
+                            llm_response["injection_diagnostics"] = {
+                                "injected_count": injection_diag.get(
+                                    "injected_count", len(_mapped)
+                                ),
+                                "injected_memories": _mapped,
+                            }
 
                 return llm_response
 
