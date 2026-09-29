@@ -231,3 +231,171 @@ Ollama). Options for the `mem0_native` baseline:
 Recommendation deferred to the benchmark owner; the diagnosis (§2) shows
 all three are viable on 2.0.0 (qwen and gpt-4o both extract cleanly), so
 this is a comparability choice, not a feasibility one.
+
+---
+
+## Follow-up
+
+Record-only analyses plus one fix to Subtask 3's own token-capture code.
+
+### 1. `infer=False` comment vs Mem0 pin dates
+
+| Event | Commit | Date |
+|---|---|---|
+| `infer=False` first introduced in `providers/mem0.py` | `3ceea6c` ("bypass mem0 search scoring with user-scoped get_all retrieval") | **2026-06-28** |
+| `mem0ai` unpinned → `>=1.0.11` | `b0a5a6b` | 2026-04-06 |
+| `>=1.0.11` → `>=2.0.0` | `4a90dcc` | **2026-04-25** |
+| `>=2.0.0` → `==2.0.0` | `61fbfa6` | 2026-09-28 |
+
+**Correction to §2's framing.** `infer=False` (2026-06-28) was
+introduced **after** the `>=2.0.0` pin (2026-04-25) — so the installed
+Mem0 was already **2.0.0-family** when `infer=False` landed, and the
+commit message is about **search scoring** ("bypass mem0 search scoring
+with user-scoped get_all retrieval"), i.e. the *retrieval* path, not a
+write-side extraction failure. So the earlier "old two-pass flow" story
+in §2 is not supported by the write-side commit history: the operative,
+documented reason `infer=False` exists is the **retrieval** score
+problem (Mem0's `search()` fused/clamped score was unusable for the
+kernel gates), and storing raw content via `infer=False` was the
+companion write-side choice. The §1.4/§2 "designed 2.0.0 behavior"
+conclusion stands (infer=True works on 2.0.0); the "pre-2.0.0" attribution
+is withdrawn.
+
+### 2. Accumulating-scenario reproduction (5× `add(infer=True)`)
+
+Scenario: 5 successive adds for one scratch user — 3 near-duplicate
+profile variants (small changes), then 2 conversation turns that restate
+known facts and add one new fact each. Per-call stored count:
+
+**qwen2.5:7b** (Ollama):
+
+| call | events | new stored | total |
+|---|---|---|---|
+| 1 (base profile) | 2×ADD | Python, concise | 2 |
+| 2 (near-dup +VS Code) | 2×ADD | VS Code, concise(dup) | 4 |
+| 3 (near-dup +dark mode) | 3×ADD | name, concise(dup), dark mode | 7 |
+| 4 (restate + Friday) | 3×ADD | Friday, dark mode(dup), Python+concise(dup) | 10 |
+| 5 (restate + pytest) | 1×ADD | pytest | 11 |
+
+**gpt-4o** (Azure):
+
+| call | events | new stored | total |
+|---|---|---|---|
+| 1 (base profile) | 3×ADD | name, Python, concise | 3 |
+| 2 (near-dup +VS Code) | **0** | — (all already known) | 3 |
+| 3 (near-dup +dark mode) | 1×ADD | VS Code + dark mode | 4 |
+| 4 (restate + Friday) | 1×ADD | Friday deadline | 5 |
+| 5 (restate + pytest) | 1×ADD | pytest | 6 |
+
+**Classification:**
+- **qwen2.5:7b — no decline; hash-dedup-only.** It re-extracts known
+  facts as paraphrases every call, and the md5 hash dedup only catches
+  byte-identical repeats, so paraphrase-duplicates accumulate (store
+  reaches 11). This is neither a failure (all new facts *are* stored)
+  nor "declining known facts" — it is Mem0's ADD-only pipeline plus a
+  weak local extractor that does not use the existing-memories context
+  to suppress re-statements.
+- **gpt-4o — designed behavior (LLM declines already-known facts).**
+  Given the existing-memories block in `ADDITIVE_EXTRACTION_PROMPT`,
+  gpt-4o emits **0** memories on call 2 (everything already stored) and
+  only the genuinely-new facts on calls 3–5. Store grows to 6.
+- **Neither reproduces the original "0 records silently" drop.**
+  gpt-4o's call-2 zero-extraction is a **correct decline** (the facts
+  were already stored), not a lost write. Across both models, **no valid
+  NEW fact was ever dropped.** So the historical drop is not reproducible
+  on the installed 2.0.0 with either extraction model — consistent with
+  §2's conclusion, now also under the accumulating condition.
+- **Implication:** with a weak local extractor (qwen) native mode
+  accumulates paraphrase-duplicates; with a strong extractor (gpt-4o) it
+  self-limits. This is relevant to open decision (h) — the extraction
+  model materially changes native-mode store growth.
+
+### 3. Skipped-test-file regression check (current vs `a75176e`)
+
+Ran all four files on the current commit and on `a75176e` (pre-Subtask-3,
+via a `git worktree` with the current `config.yaml` copied in). Per-file
+outcome, identical on both commits:
+
+| File | Result (both commits) | Cause |
+|---|---|---|
+| `test_mem0_provider.py` | 7 ERRORS | `fixture 'manager' not found` — a broken/missing pytest fixture in that file; **live-Mem0** test, unrelated to Subtask 3 |
+| `test_mem0_cross_agent_retrieval.py` | 8 PASS on current | (see note) |
+| `test_user_id_scoping_integration.py` | 1 FAIL (`test_conversation_stored_under_correct_user_id`) | `MockMemoryManager` has no `address_request` — the mock predates the ConversationExtractor Route B rewiring (a pre-a75176e subtask) |
+| `test_user_id_scoping_preservation.py` | 1 FAIL (`test_p4_extractor_stores_under_effective_user_id`) | same `MockMemoryManager` cause |
+
+**No regression from Subtask 3.** Every test that passes on `a75176e`
+still passes on the current commit. The two `test_user_id_scoping_*`
+failures and the seven `test_mem0_provider` errors are **identical on
+both commits** (pre-existing; mock/fixture issues, not caused by Subtask
+3). Note: two `test_mem0_cross_agent_retrieval` tests *appeared* to fail
+on the `a75176e` worktree only because it ran the OLD injector code
+against the CURRENT `adaptive_policy.enabled: true` config (the adaptive
+gate emptied injection); they PASS on the current commit and PASS in
+isolation, so they are not a regression. No fix was needed. (`live`
+services: `test_mem0_provider.py` needs a working Mem0 add pipeline / the
+missing fixture; it was not runnable regardless of commit.)
+
+### 4. Token accounting
+
+**Ollama estimate method.** When the provider surfaces no usable token
+count, `mem0_extraction_tokens._estimate_tokens` uses a tokenizer-free
+approximation: `max(1, len(text) // 4)` (≈4 characters per token), summed
+over the prompt messages' concatenated content and the completion string,
+and the resulting call is flagged `estimated: True`. No model tokenizer
+is loaded for the estimate (kept dependency-free).
+
+**Fix to Subtask 3's wrapper (exact usage now captured).** The original
+Subtask-3 wrapper wrapped `LLM.generate_response`, but Mem0's LLM classes
+return only the **completion string** from that method and discard the
+raw provider response (which carries `usage`) — so exact usage was never
+found and EVERY native add was flagged `estimated=True` (verified: a
+gpt-4o Azure add reported `prompt=8471 ... ESTIMATED=True`). Fixed by
+wrapping **one level deeper** — the underlying provider client's
+completion call, which does carry usage:
+- OpenAI / Azure: `llm.client.chat.completions.create` → `response.usage`
+  (`prompt_tokens` / `completion_tokens`).
+- Ollama: `llm.client.chat` → `prompt_eval_count` / `eval_count`.
+The `generate_response` wrapper is kept as an **estimate fallback** that
+only fires when the deeper wrapper recorded nothing for that call (so an
+unrecognized provider still yields a flagged estimate). After the fix, a
+gpt-4o Azure native add reports **`ESTIMATED=False`** with exact usage.
+
+**gpt-4o Azure exact-usage confirmation** (`estimated=False`):
+
+| add | store before | exact prompt | completion | total | estimated |
+|---|---|---|---|---|---|
+| 1 | 0 | 7678 | 47 | 7725 | **False** |
+| 2 | 1 | 7735 | 146 | 7881 | **False** |
+| 3 | 6 | 7852 | 46 | 7898 | **False** |
+
+**Prompt-token breakdown (~7.6–7.9K per add; tiktoken cl100k_base):**
+
+| component | tokens | scales with |
+|---|---|---|
+| fixed `ADDITIVE_EXTRACTION_PROMPT` (system) | **7606** (constant) | nothing — dominant fixed cost |
+| new input messages | ~10–30 | input size |
+| existing-memories context + scaffolding (user prompt) | ~51 → ~88 → ~217 | **store size** (0 → 1 → 6 memories) |
+
+So ~**96–99%** of the extraction prompt is the fixed 7.6K system prompt;
+the existing-memories context is the only part that grows with the store
+(≈51 tokens at empty, ≈217 at 6 memories — roughly linear in memory
+count). The earlier `estimated=True` value (≈8471) over-counted the fixed
+prompt because `chars//4` overestimates it; the exact count (7606 fixed)
+is ~10% lower. **Embedding calls remain out of scope** (Mem0 also embeds
+each extracted fact; not tokenized here — `embedding_call_count` is
+reserved but unpopulated).
+
+### 5. Deferral: `trial_id=None` on extraction usage
+
+All native-mode extraction usage is currently recorded with
+`trial_id=None`. The profile/task writes come from the SDK agents and the
+conversation writes from the `ConversationExtractor` daemon thread —
+neither threads the benchmark `trial_id` onto the write path (the write
+path has no request envelope; consistent with the novelty-gate write
+path, which also has no trial_id). The capture plumbing already accepts a
+`trial_id` (unit-tested: an add whose metadata carries `trial_id` is
+attributed correctly), so this is a wiring gap, not a capture gap.
+**Per-trial attribution of extraction tokens is deferred to the
+write-request-context subtask** (which threads a request/trial context
+onto writes); until then, native-mode extraction usage is captured and
+logged per add (`MEM0_EXTRACTION_USAGE`) but keyed `trial_id=None`.
