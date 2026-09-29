@@ -450,10 +450,28 @@ not here.
    (§3.2). The plan implies the reward loop may be unfinished; it is
    closed (closure verified; learning-quality is still open per the
    steering doc).
-6. **Judge and tuned-search runner are Cerebrum-side and absent locally**
-   (§6, §7) — cannot be read/verified from this repo.
+6. **Judge and tuned-search runner are Cerebrum-side** (§6, §7). At the
+   time of the main report the Cerebrum checkout had not been located;
+   the **addendum (§10.3) found it** at
+   `~/Library/Mobile Documents/.../VSCode/Cerebrum` and read both — so
+   this item is now RESOLVED (see §10.3), superseding the original
+   "absent locally" note.
 7. **Novelty similarity is against at most 5 existing memories** (the k=5
    probe), not the whole store (§2.1).
+8. **(addendum §10.1) The static injector `relevance_threshold` is
+   currently inert** — it compares `score` (always `None` on the Mem0
+   `get_all` path), so it never filters. Even against `similarity` it
+   could not: normalized embeddings force the `l2→1/(1+d)` similarity
+   floor to ~0.333 > 0.3.
+9. **(addendum §10.3) `mem0_default` is NOT a raw-Mem0-native baseline.**
+   It runs the same kernel 3-agent pipeline as `kernel_shared` with
+   `share_memory=False` (private memories) — same `infer=False` store
+   path — so it isolates *sharing*, not "Mem0's native intelligence."
+10. **(addendum §10.3) The tuned coordinate search DID run and its
+    results are recorded** (`results/threshold_search_full/`, 45 dirs =
+    3 models × 3 gates × 5 grid values), on exactly the planned grid
+    `{0.5,0.6,0.7,0.8,0.9}`. The plan's decision (d) framed this as
+    possibly-absent; it exists.
 
 ---
 
@@ -527,3 +545,193 @@ condition so the config schema (`static_thresholds`) already supports it.
   request field L173 / attach L853.
 - `aios/config/config.yaml`: `gate_trace` ~L91; `adaptive_policy`
   ~L114-131; `static_thresholds` ~L160-170.
+
+---
+
+## §10 Addendum
+
+Still read-only. This addendum resolves three items the main report left
+partial: the live Chroma distance metric and embedding normalization
+(and what they imply for `relevance_threshold`), the exact behavior of
+the three fixed injector filters with log evidence, and the Cerebrum
+harness (judge, `mem0_default` call path, tuned search runner + grid),
+which was located after the main report was written. It updates §8 and
+§9 accordingly.
+
+### 10.1 Chroma distance metric, embedding normalization, similarity range
+
+Live probe of the on-disk store `.mem0/chroma` (`chromadb.PersistentClient`),
+76 collections; the largest per-user collections hold 17 records.
+
+- **Distance metric = `l2`.** Every collection reports
+  `hnsw:space == "l2"` (read via `collection._model.configuration_json
+  ["hnsw"]["space"]`). This matches the provider's defensive default in
+  `Mem0Provider._collection_space` and `distance_to_similarity`'s `l2`
+  branch (`sim = 1/(1+distance)`).
+- **Embeddings are L2-normalized.** `nomic-embed-text`, dim **768**;
+  every sampled embedding has L2 norm **exactly 1.0000**. So the vectors
+  live on the unit sphere.
+- **Observed similarity range on real stored memories** (query each of
+  the 17 stored embeddings against the collection, drop the self-match):
+  cross-memory `similarity` **min 0.5482, max 0.9784, mean 0.8906**;
+  self-match = 1.0. Raw `l2` distances between distinct memories cluster
+  around **0.71–0.82** (self = 0.0).
+- **Consequence — the similarity scale is a high, narrow band.** With
+  unit-norm vectors, `l2² = 2(1−cos)`, so `l2 ∈ [0, 2]` and the code's
+  `sim = 1/(1+l2) ∈ [0.333, 1.0]`. The **minimum achievable similarity
+  is ≈0.333**, and in practice distinct memories sit ≈0.55–0.98. This is
+  why the adaptive/static thresholds calibrate high and why the action
+  spaces were extended (see steering doc); it also means the redundancy
+  gate's separately-embedded MiniLM cosine is on a *different, lower*
+  scale (calibration caveat in the steering doc).
+- **Can `relevance_threshold: 0.3` ever filter? No — twice over.**
+  (1) The injector relevance filter compares `mem.get("score")`
+  (`context_injector.py:398-401`), and `score` is **`None`** on the Mem0
+  `get_all` path (§1.3), so the `score is None → keep` branch always
+  fires and nothing is dropped. (2) Even if it compared `similarity`
+  instead, the floor is ≈0.333 > 0.3, so a 0.3 threshold still could not
+  drop anything. `relevance_threshold: 0.3` is therefore **inert** in the
+  current configuration.
+
+### 10.2 Fixed injector filters — file:line, order, compared score, evidence
+
+All in `aios/memory/context_injector.py`. Config values from
+`config.yaml` (`max_injected_memories: 10`, `relevance_threshold: 0.3`,
+`max_memory_tokens: 2000`).
+
+| Filter | Config read | Applied at | Compares | Order vs reward-eligible gate |
+|---|---|---|---|---|
+| `max_injected_memories` | L45-48 | as `k` at retrieval (L169), no late slice | n/a (retrieval `k`) | **before** the gate (bounds candidate set) |
+| `relevance_threshold` | L48-51 | L397-411 | `mem.get("score")` (None→keep, else `score >= 0.3`) | **after** the gate (gate at L374-388) |
+| `max_memory_tokens` | L51 | `_truncate_by_token_budget` L957-972 | token estimate of the formatted block (`words*1.3`) vs 2000 | **after** the gate, **last** filter |
+
+- **Ordering (single pass in `inject()`):** merged own+shared set →
+  **reward-eligible gate** (`_apply_retrieval_policy`, L374-388) →
+  relevance (L397) → user-partition (L~455) → sharing-policy (L~490) →
+  sort-by-score → format → **token budget (L566, last)**. The
+  `_gt_stages` counters record `candidates` (pre-gate) then
+  `after_relevance`/`after_user_filter`/`after_sharing`/
+  `after_max_memories`/`after_token_budget`.
+- **`max_injected_memories` is not a late cut.** There is no explicit
+  slice to `max_memories` after filtering; it acts only as the retrieval
+  `k`. `_gt_stages["after_max_memories"]` (L563) is set after formatting
+  and equals `after_sharing` in practice.
+- **GATE_TRACE log evidence (`kernel.log`, 184 `INJECTOR_TRACE` lines):**
+  - `candidates → after_relevance` **does** shrink (e.g. `3→1`, `4→0`,
+    `11→4`). But because `score` is `None`, the relevance filter keeps
+    everything — so **that shrink is the gate's work**, not relevance.
+    The gate runs just before and mutates `results`, and `after_relevance`
+    is measured after both. **Caveat for anyone reading these traces:**
+    `after_relevance` conflates the (active) gate with the (inert)
+    relevance filter.
+  - In **every** observed row `after_relevance == after_user_filter ==
+    after_sharing == after_max_memories` — so the user-partition and
+    sharing filters removed **no** post-gate rows in this sample.
+  - `after_token_budget` cut rows in exactly **one** observed trial
+    (`candidates=11 … after_relevance=4 … after_token_budget=3`).
+  - **Net:** of the three fixed injector filters, `relevance_threshold`
+    removed nothing (structurally inert, §10.1), user/sharing removed
+    nothing post-gate in the sample, and `max_memory_tokens` removed a
+    single row once. The reward-eligible gate is doing essentially all
+    of the post-retrieval pruning.
+
+### 10.3 Cerebrum harness (judge, mem0_default, tuned search)
+
+Cerebrum checkout located at
+`~/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/Cerebrum`;
+benchmark under `benchmarks/shared_memory/`.
+
+**Judge** (`benchmarks/shared_memory/judge.py`, class `LLMJudge`):
+- **Prompt location:** `_build_judge_prompt_v1` (holistic) and
+  `_build_judge_prompt_v2` (decomposed), dispatched by `rubric_version`.
+  v1 asks for a single 1–5 per dimension (Profile Usage, Task Usage,
+  Integration). v2 decomposes each dimension into **5 binary criteria**;
+  the dimension score is the **sum** (0–5), recomputed from the criteria
+  in `_parse_v2_scores` (the model's reported `score` is not trusted over
+  the criteria sum).
+- **Judge model:** resolved from config by default; the threshold search
+  pins `DEFAULT_SEARCH_JUDGE_MODEL = "gpt-5.4:azure"` (the "GPT-5.4"
+  judge).
+- **Output schema** (`_build_response_format`): v1 flat 6-key
+  (`profile_usage_score`, `task_usage_score`, `integration_score` +
+  three `*_reasoning`); v2 nested per-dimension
+  `{criteria{"1".."5"}, score, justification}`. Parsed into
+  `JudgeScores` (`models.py`): the three dimension scores +
+  `rubric_version` + `criteria_breakdown` + `token_usage`.
+- **No missing-facts field yet** — the schema has criteria/justification
+  but nothing enumerating memory facts the response omitted. **This is
+  what Subtask 7 extends.**
+
+**Reward derivation** (`run_evaluation.py:544-551`):
+```
+reward_scores = [s for s in (profile_usage_score, task_usage_score,
+                             integration_score) if s is not None]
+reward_value  = sum(reward_scores) / len(reward_scores)   # 0.0 if none
+```
+So the scalar reward sent to the kernel's `report_reward` is the **mean
+of the three judge dimensions** (1–5 for v1, 0–5 for v2). `trial_metadata`
+carries the three individual scores + `condition` + `method`;
+`memory_ids_involved = retrieval_log.injected_memory_ids`. Note this
+reward is a mean (≤5), while the kernel's `JUDGE_MAX_SCORE = 5.0`
+normalization divides by 5 — consistent (the mean of 1–5 values is itself
+on the 1–5 scale).
+
+**`mem0_default` call path** (`pipeline.py:748-772`,
+`_run_mem0_default`): runs the **same `AgentPipeline` as `kernel_shared`,
+through the kernel**, but with **`share_memory=False`** (ProfileAgent/
+TaskAgent write with `sharing_policy="private"`, so the kernel's
+`auto_inject` never surfaces them cross-agent to AssistantAgent). The
+benchmark code imports Mem0 **nowhere** (no `from mem0`, no `.add(`, no
+`infer=` in `benchmarks/shared_memory/*.py`). **Evidence-backed
+conclusion:** `mem0_default` therefore uses the kernel provider with the
+same **`infer=False`** store path as every other condition — it is
+**not** a raw-Mem0-with-native-intelligence baseline. The only variable
+between `kernel_shared` and `mem0_default` is shared-vs-private memory.
+
+**Tuned search runner** (`benchmarks/shared_memory/threshold_search.py`,
+driven by `_full_search_driver.py`):
+- **Grid:** `DEFAULT_CANDIDATE_GRID = (0.5, 0.6, 0.7, 0.8, 0.9)` —
+  **exactly** the grid the plan assumed. Coordinate search, three steps
+  per model (novelty → similarity → redundancy), first-best tie-break to
+  the lower grid value.
+- **Mechanics:** each candidate = a wildcard-on-`llm_core` override; the
+  runner surgically edits `config.yaml`, requires
+  `static_thresholds.enabled=true` **and** `adaptive_policy.enabled=false`,
+  does a **full kernel process restart** per candidate (`POST /core/refresh`
+  does not apply `static_thresholds` changes), and verifies via
+  `GET /memory/gating_status`.
+- **Results ARE recorded:** `results/threshold_search_full/` contains
+  **45 directories** = 3 models (`gpt-4o`, `llama3.1_8b`, `qwen2.5_7b`)
+  × 3 gates × 5 grid values, each with a
+  `results_kernel_shared_tuned.json`; plus per-model tuned reports under
+  `results/tuned_report_v2/{gpt4o,qwen25_7b,llama31_8b}/`. **All winners
+  baked into `config.yaml` `static_thresholds` (0.5–0.9) fall on the
+  grid.**
+
+### 10.4 Updates to §8 and §9
+
+- **§8 drift:** items 6, 8, 9, 10 added/updated (judge+tuned-search now
+  resolved via §10.3; `relevance_threshold` inert; `mem0_default` is
+  kernel-store-only private, not raw Mem0; tuned search ran and is
+  recorded).
+- **§9(b) Mem0 version:** unchanged recommendation (pin `2.0.0`),
+  **reinforced**: `mem0_default` uses the same `infer=False` kernel path
+  (§10.3), so the Mem0 version has essentially no behavioral leverage on
+  any condition. No re-run needed for version reasons.
+- **§9(d) Relative cutoff (δ) initialization:** the addendum makes
+  option (i) clearly the right call. The tuned absolute thresholds exist
+  (config winners on the `{0.5..0.9}` grid, §10.3) **and** the live
+  similarity distribution is now measured (≈0.55–0.98, floor ≈0.333,
+  §10.1) — both inputs needed to derive δ's start are in hand locally,
+  with no dependence on re-running the external search.
+- **§9(e) Static all-mechanisms variant:** the offline search runner and
+  its grid are present and runnable locally (§10.3), so the earlier
+  "defer — depends on an absent external runner" caveat is **relaxed**:
+  an all-mechanisms static search is now feasible in-repo; the decision
+  becomes a scoping choice, not a blocked one.
+- **§9(a)/(c):** unchanged.
+- **New note for Subtask 7 (judge):** the judge schema (v1/v2) has no
+  facts-omitted field today (§10.3); adding a "missing-facts" field is a
+  Cerebrum-side change to `judge.py` (`_build_judge_prompt_v*`,
+  `_build_response_format`, `_parse_v2_scores`) and `models.py`
+  (`JudgeScores`), not a kernel change.
