@@ -1,0 +1,293 @@
+[
+  {
+    "fixture": "empty",
+    "flag_state": "both_off",
+    "injected_count": 0,
+    "memory_types": [],
+    "messages": [
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": []
+  },
+  {
+    "fixture": "empty",
+    "flag_state": "static_on",
+    "injected_count": 0,
+    "memory_types": [],
+    "messages": [
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": []
+  },
+  {
+    "fixture": "empty",
+    "flag_state": "adaptive_on",
+    "injected_count": 0,
+    "memory_types": [],
+    "messages": [
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": []
+  },
+  {
+    "fixture": "single",
+    "flag_state": "both_off",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] User prefers Python and dark mode.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "single",
+    "flag_state": "static_on",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] User prefers Python and dark mode.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "single",
+    "flag_state": "adaptive_on",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] User prefers Python and dark mode.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "near_duplicate_pair",
+    "flag_state": "both_off",
+    "injected_count": 2,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] The user prefers Python for all backend work.\n- [t0] The user prefers Python for all backend work.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "near_duplicate_pair",
+    "flag_state": "static_on",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] The user prefers Python for all backend work.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "near_duplicate_pair",
+    "flag_state": "adaptive_on",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] The user prefers Python for all backend work.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "token_budget_overflow",
+    "flag_state": "both_off",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha \n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "token_budget_overflow",
+    "flag_state": "static_on",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha \n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "token_budget_overflow",
+    "flag_state": "adaptive_on",
+    "injected_count": 1,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha \n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "mixed_similarities",
+    "flag_state": "both_off",
+    "injected_count": 3,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] User works on the AIOS kernel scheduler.\n- [t0] User's deadline is Friday for the memory module.\n- [t0] User likes concise answers.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "mixed_similarities",
+    "flag_state": "static_on",
+    "injected_count": 3,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] User works on the AIOS kernel scheduler.\n- [t0] User's deadline is Friday for the memory module.\n- [t0] User likes concise answers.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  },
+  {
+    "fixture": "mixed_similarities",
+    "flag_state": "adaptive_on",
+    "injected_count": 3,
+    "memory_types": [
+      "profile"
+    ],
+    "messages": [
+      {
+        "content": "===== MEMORY CONTEXT =====\nThe following are relevant memories from prior interactions with this user. Use them to personalize your response:\n\n- [t0] User works on the AIOS kernel scheduler.\n- [t0] User's deadline is Friday for the memory module.\n- [t0] User likes concise answers.\n\n===== END MEMORY CONTEXT =====",
+        "role": "system"
+      },
+      {
+        "content": "What should I do next?",
+        "role": "user"
+      }
+    ],
+    "source_agents": [
+      "assistant_agent"
+    ]
+  }
+]
