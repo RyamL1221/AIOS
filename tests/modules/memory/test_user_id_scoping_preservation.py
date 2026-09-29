@@ -107,6 +107,34 @@ class MockMemoryManager:
         self.known_user_ids = known_user_ids or set()
         self.barrier = MemoryWriteBarrier(config={})
 
+    def _register_user_id(self, user_id: str) -> None:
+        self.known_user_ids.add(user_id)
+
+    def address_request(self, memory_syscall):
+        """Minimal Route B stand-in for the add_memory path.
+
+        ConversationExtractor routes writes through
+        ``MemoryManager.address_request`` (Route B, Subtask 8). This mock
+        reproduces the add_memory branch: build a MemoryNote from the
+        query params (preserving the full metadata dict) and delegate to
+        the provider. Gates are not modeled.
+        """
+        from aios.memory.note import MemoryNote
+
+        query = memory_syscall.query
+        params = query.params or {}
+        metadata = params.get("metadata", {}) or {}
+        note = MemoryNote(
+            content=params.get("content", ""),
+            context=params.get("context", "General"),
+            category=params.get("category", "Uncategorized"),
+        )
+        note.metadata = metadata
+        uid = metadata.get("user_id")
+        if uid and uid != memory_syscall.agent_name:
+            self._register_user_id(uid)
+        return self.provider.add_memory(note)
+
 
 # ------------------------------------------------------------------
 # Strategies

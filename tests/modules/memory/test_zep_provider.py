@@ -19,6 +19,23 @@ import os
 import time
 import uuid
 
+import pytest as _pytest
+
+# Standalone live-service script (not pytest tests): chained
+# test_*(manager, ...) helpers driven by main(), requiring the Zep Cloud
+# provider + a valid API key. SKIPPED under pytest with an explicit
+# reason so ``pytest tests/modules/memory/`` collects it cleanly instead
+# of erroring on the missing ``manager`` fixture. Run directly:
+#     python tests/modules/memory/test_zep_provider.py
+pytestmark = _pytest.mark.skip(
+    reason=(
+        "standalone live-service script (not pytest tests): chained "
+        "test_*(manager, ...) helpers driven by main(); requires the Zep "
+        "Cloud provider + a valid API key in config.yaml. Run directly: "
+        "python tests/modules/memory/test_zep_provider.py"
+    ),
+)
+
 # Project root (3 levels up from tests/modules/memory/)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 

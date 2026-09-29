@@ -193,6 +193,37 @@ class MockMemoryManager:
         self._known_user_ids[user_id] = time.monotonic()
         self._known_user_ids.move_to_end(user_id)
 
+    def address_request(self, memory_syscall):
+        """Minimal Route B stand-in for the add_memory path.
+
+        ConversationExtractor now routes writes through
+        ``MemoryManager.address_request`` (Route B, Subtask 8) rather
+        than calling ``provider.add_memory`` directly. This mock
+        reproduces just the add_memory branch the extractor exercises:
+        build a MemoryNote from the query params (preserving the full
+        metadata dict, incl. user_id / trial_id / llm_core / memory_type)
+        and delegate to the provider, returning its MemoryResponse.
+        Gates are not modeled (this mock has no policy); the extractor
+        only asserts what the provider was called with.
+        """
+        from aios.memory.note import MemoryNote
+        from cerebrum.memory.apis import MemoryResponse
+
+        query = memory_syscall.query
+        params = query.params or {}
+        metadata = params.get("metadata", {}) or {}
+        note = MemoryNote(
+            content=params.get("content", ""),
+            context=params.get("context", "General"),
+            category=params.get("category", "Uncategorized"),
+        )
+        note.metadata = metadata
+        uid = metadata.get("user_id")
+        if uid and uid != memory_syscall.agent_name:
+            self._register_user_id(uid)
+        resp = self.provider.add_memory(note)
+        return resp
+
 
 # ------------------------------------------------------------------
 # Integration Tests

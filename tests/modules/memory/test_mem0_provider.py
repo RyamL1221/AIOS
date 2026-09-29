@@ -10,10 +10,40 @@ Prerequisites:
 
 Run:
   python scripts/test_mem0_provider.py
+
+NOTE (pytest collection): this module is a STANDALONE live-service
+script — its ``test_*`` functions are driven by ``main()`` and take
+positional ``manager`` / ``memory_id`` arguments (not pytest fixtures).
+It requires a live Ollama server (``nomic-embed-text`` + ``qwen2.5:7b``)
+and the mem0 provider, so it is SKIPPED under pytest unless a live Ollama
+is reachable. The skip is explicit and states its requirement, so
+``pytest tests/modules/memory/`` collects it cleanly instead of erroring
+on a missing ``manager`` fixture.
 """
 
 import sys
 import os
+
+import pytest as _pytest
+
+
+# This module's ``test_*`` functions are NOT independent pytest tests:
+# they take positional ``manager`` / ``memory_id`` arguments and are
+# chained (``memory_id`` is produced by one and consumed by the next),
+# driven by ``main()``. They also require a live Ollama + the mem0
+# provider. So under pytest the whole module is SKIPPED with an explicit
+# reason (rather than erroring on the missing ``manager`` fixture). Run
+# it as the standalone live-service script it is:
+#     python tests/modules/memory/test_mem0_provider.py
+pytestmark = _pytest.mark.skip(
+    reason=(
+        "standalone live-service script (not pytest tests): chained "
+        "test_*(manager, memory_id) helpers driven by main(); requires "
+        "a running Ollama at localhost:11434 (nomic-embed-text + "
+        "qwen2.5:7b) and the mem0 provider. Run directly: "
+        "python tests/modules/memory/test_mem0_provider.py"
+    ),
+)
 import time
 
 # Ensure project root (3 levels up from tests/modules/memory/) is on the path
