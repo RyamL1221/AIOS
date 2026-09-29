@@ -392,6 +392,24 @@ class ContextInjector:
                     diagnostics["candidate_count"],
                 )
 
+            # ``after_gate`` trace stage (Subtask 2): the memory set that
+            # SURVIVED the reward-eligible retrieve gate, recorded BEFORE
+            # any fixed injector filter runs. This makes gate removals
+            # (candidates -> after_gate) distinguishable from
+            # fixed-filter removals (after_gate -> after_relevance/...),
+            # which the old trace conflated. When neither gate flag is
+            # on, the block above is skipped and ``after_gate`` equals
+            # ``candidates`` (no gate ran) — the honest value.
+            _gt_stages["after_gate"] = len(results)
+            # Snapshot the post-gate memory ids so the fixed filters
+            # below can WARN if they ever drop something the gate KEPT.
+            # These filters are expected to be inert on the current
+            # provider (relevance compares ``score`` which is None;
+            # token budget rarely trips); the WARNING is a tripwire that
+            # fires immediately if a provider change makes them active
+            # and lets a fixed filter override a gate decision.
+            _post_gate_ids = self._memory_id_set(results)
+
             # Filter by relevance threshold
             filtered = []
             for mem in results:
@@ -401,6 +419,22 @@ class ContextInjector:
                 elif score >= self.relevance_threshold:
                     filtered.append(mem)
                 else:
+                    # A post-gate memory being dropped by the relevance
+                    # filter means a FIXED filter is overriding a gate
+                    # decision — surface it loudly (tripwire). Inert
+                    # today (score is None on the Mem0 get_all path), so
+                    # this never fires in the current configuration.
+                    if self._is_post_gate(mem, _post_gate_ids):
+                        logger.warning(
+                            "FIXED FILTER OVERRODE GATE: relevance "
+                            "filter dropped a gate-passed memory "
+                            "(id=%s, score=%.3f < threshold=%.3f, "
+                            "stage=after_relevance, agent=%s)",
+                            self._memory_id_of(mem),
+                            score,
+                            self.relevance_threshold,
+                            agent_name,
+                        )
                     logger.debug(
                         "Excluded memory (score=%.3f < "
                         "threshold=%.3f): %s",
@@ -562,9 +596,16 @@ class ContextInjector:
 
             _gt_stages["after_max_memories"] = len(filtered)
 
-            # Truncate by token budget
+            # Truncate by token budget. Snapshot ids before/after so we
+            # can WARN when the token trim drops a memory that PASSED the
+            # gate (a fixed filter overriding a gate decision). The trim
+            # itself is unchanged — it still drops lowest-ranked first.
+            _pre_trim = list(filtered)
             filtered = self._truncate_by_token_budget(
                 filtered
+            )
+            self._warn_token_budget_dropped_gate_memories(
+                _pre_trim, filtered, _post_gate_ids, agent_name
             )
             _gt_stages["after_token_budget"] = len(filtered)
 
@@ -667,12 +708,23 @@ class ContextInjector:
         behavior or return values (the caller decides whether to attach
         the returned list to diagnostics).
         """
+        # ``after_gate`` (Subtask 2) is emitted between ``candidates``
+        # and ``after_relevance`` — the count that survived the
+        # reward-eligible retrieve gate, before any fixed filter. This
+        # separates gate removals from fixed-filter removals. It defaults
+        # to ``candidates`` when no gate ran (both flags off). The field
+        # is a KEY=VALUE token like the others, so a tolerant key/value
+        # parser is unaffected; a strict positional parser must be
+        # updated (Cerebrum's parser is key-based — see the routing
+        # verification report).
         logger.info(
             "INJECTOR_TRACE agent=%s resolved_user_id=%s candidates=%d "
+            "after_gate=%d "
             "after_relevance=%d after_user_filter=%d after_sharing=%d "
             "after_max_memories=%d after_token_budget=%d",
             agent_name, resolved_user_id,
             stages.get("candidates", 0),
+            stages.get("after_gate", stages.get("candidates", 0)),
             stages.get("after_relevance", 0),
             stages.get("after_user_filter", 0),
             stages.get("after_sharing", 0),
@@ -907,6 +959,70 @@ class ContextInjector:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Fixed-filter tripwire helpers (Subtask 2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _memory_id_of(mem: dict) -> Optional[str]:
+        """Return a memory's id (``memory_id`` or ``id``), or None."""
+        if not isinstance(mem, dict):
+            return None
+        return mem.get("memory_id") or mem.get("id")
+
+    @classmethod
+    def _memory_id_set(cls, memories: list) -> set:
+        """Set of non-None memory ids in *memories* (post-gate snapshot)."""
+        ids = set()
+        for m in memories or []:
+            mid = cls._memory_id_of(m)
+            if mid is not None:
+                ids.add(mid)
+        return ids
+
+    @classmethod
+    def _is_post_gate(cls, mem: dict, post_gate_ids: set) -> bool:
+        """Whether *mem* was in the set that survived the retrieve gate.
+
+        A memory with no id cannot be matched against the snapshot, so it
+        is treated as NOT-post-gate (the WARNING is a tripwire; a
+        false-negative on an id-less memory is preferable to a spurious
+        warning). Today all provider results carry a ``memory_id``.
+        """
+        mid = cls._memory_id_of(mem)
+        return mid is not None and mid in post_gate_ids
+
+    @classmethod
+    def _warn_token_budget_dropped_gate_memories(
+        cls,
+        pre_trim: list,
+        post_trim: list,
+        post_gate_ids: set,
+        agent_name: str,
+    ) -> None:
+        """WARN for each gate-passed memory dropped by the token budget.
+
+        Compares the pre- and post-trim lists; any dropped memory whose
+        id was in the post-gate snapshot means a FIXED filter (the token
+        budget) overrode a gate decision. Purely diagnostic — it does not
+        change what the trim dropped (lowest-ranked first, unchanged).
+        """
+        kept_ids = cls._memory_id_set(post_trim)
+        for mem in pre_trim:
+            mid = cls._memory_id_of(mem)
+            if (
+                mid is not None
+                and mid not in kept_ids
+                and mid in post_gate_ids
+            ):
+                logger.warning(
+                    "FIXED FILTER OVERRODE GATE: token budget dropped "
+                    "a gate-passed memory (id=%s, "
+                    "stage=after_token_budget, agent=%s)",
+                    mid,
+                    agent_name,
+                )
 
     @staticmethod
     def _extract_latest_user_message(

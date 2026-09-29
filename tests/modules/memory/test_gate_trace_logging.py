@@ -333,6 +333,35 @@ class InjectorEmptyPathTraceTest(unittest.TestCase):
         self.assertFalse(any("INJECTOR_TRACE" in m for m in off))
         self.assertTrue(any("after_token_budget=0" in m for m in on))
 
+    def test_injector_trace_includes_after_gate_stage(self):
+        # The INJECTOR_TRACE stage line must now carry an ``after_gate``
+        # token (Subtask 2). With no gate flags on the manager double,
+        # the gate is a no-op pass-through, so after_gate == candidates.
+        res = [{"content": "c", "score": 0.9, "memory_id": "x",
+                "metadata": {"user_id": "alex", "owner_agent":
+                             "assistant_agent", "memory_type": "profile",
+                             "sharing_policy": "shared"}}]
+        _diag_on, on = self._run(res, gate_trace=True)
+        stage_lines = [
+            m for m in on
+            if "INJECTOR_TRACE agent=" in m and "candidates=" in m
+        ]
+        self.assertTrue(stage_lines, "no INJECTOR_TRACE stage line emitted")
+        self.assertTrue(
+            all("after_gate=" in m for m in stage_lines),
+            "INJECTOR_TRACE stage line missing after_gate token",
+        )
+        # after_gate sits between candidates and after_relevance.
+        line = stage_lines[0]
+        self.assertLess(
+            line.index("candidates="), line.index("after_gate="),
+            "after_gate must appear after candidates",
+        )
+        self.assertLess(
+            line.index("after_gate="), line.index("after_relevance="),
+            "after_gate must appear before after_relevance",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
