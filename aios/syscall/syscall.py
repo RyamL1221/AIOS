@@ -806,11 +806,33 @@ class SyscallExecutor:
                             if self.context_injector
                             else None
                         )
+                        # Thread the originating request's trial_id and
+                        # the run's model into the extractor (Subtask 4).
+                        # ContextVars do NOT cross into the extractor's
+                        # daemon thread, so these must be passed as
+                        # explicit args. trial_id comes from the chat
+                        # request envelope; llm_core is the primary model
+                        # of this chat query (the run's model-under-test).
+                        request_trial_id = getattr(
+                            query, "_request_trial_id", None
+                        )
+                        llms = getattr(query, "llms", None)
+                        _model = None
+                        if llms:
+                            primary = (
+                                llms[0] if isinstance(llms, list) else None
+                            )
+                            _model = (
+                                (primary or {}).get("name")
+                                if primary else None
+                            )
                         self.conversation_extractor.extract_async(
                             agent_name,
                             user_msg,
                             str(assistant_msg),
                             user_id=resolved_uid,
+                            trial_id=request_trial_id,
+                            llm_core=_model,
                         )
 
                 # Surface kernel injection diagnostics on the response

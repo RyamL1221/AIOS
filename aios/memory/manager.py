@@ -164,6 +164,10 @@ class MemoryManager:
         # context when adaptive policy is enabled. Defaults to
         # "unknown" (a valid one-hot "other" bucket in the policy).
         self._latest_llm_core: str = "unknown"
+        # Users for which the "no llm_core resolvable, defaulting to
+        # unknown" WARNING has already been logged, so it fires at most
+        # once per user_id (Subtask 4). Set of user_id strings.
+        self._llm_core_warned_users: Set[str] = set()
         # Records adaptive decisions pending a reward, keyed by
         # memory_id. Each value is a LIST of
         # ``(bandit_name, arm_index, context_vector)`` tuples: a single
@@ -630,7 +634,11 @@ class MemoryManager:
             attribution.
         """
         task_type = self._note_task_type(memory_note)
-        llm_core = self._latest_llm_core
+        # Resolve the run's model from the write request (Subtask 4):
+        # request param → synced chat model → unknown. This is what lets
+        # profile/task writes (which never trigger sync_llm_from_query)
+        # key on the real model instead of "unknown".
+        llm_core = self._resolve_llm_core(query)
         threshold, arm_index, context = self.policy.select_threshold(
             "novelty_threshold", llm_core, task_type
         )
@@ -961,7 +969,7 @@ class MemoryManager:
         return max_sim < threshold
 
     def _static_novelty_gate_admits(
-        self, memory_note, user_id: Optional[str]
+        self, memory_note, user_id: Optional[str], query=None
     ) -> bool:
         """Static-path novelty gate: admit iff novel enough.
 
@@ -980,7 +988,10 @@ class MemoryManager:
         from aios.memory.static_thresholds import resolve_threshold
 
         task_type = self._note_task_type(memory_note)
-        llm_core = self._latest_llm_core
+        # Resolve the run's model from the write request (Subtask 4);
+        # query is None only on legacy/direct callers, in which case
+        # _resolve_llm_core falls back to the synced model / unknown.
+        llm_core = self._resolve_llm_core(query)
         threshold = resolve_threshold(
             self._static_thresholds_config["novelty_threshold"],
             llm_core,
@@ -1001,16 +1012,59 @@ class MemoryManager:
         )
         return admit
 
+    def _resolve_llm_core(self, query) -> str:
+        """Resolve the run's model for gate context (Subtask 4).
+
+        Resolution order:
+          1. ``query.params["llm_core"]`` (or ``params["metadata"]
+             ["llm_core"]``) — the run's model-under-test carried on the
+             write/retrieve request. This is what lets profile/task
+             writes (which never trigger ``sync_llm_from_query``) resolve
+             the real model instead of ``"unknown"``.
+          2. ``self._latest_llm_core`` — the last model synced from a
+             chat ``LLMQuery`` (today's behavior; still authoritative for
+             the assistant chat + conversation-extract path).
+          3. ``"unknown"`` — with a WARNING logged AT MOST ONCE PER
+             user_id, so a run missing the identifier is visible without
+             log spam.
+
+        Never raises. Pure lookup; does not mutate gate state (only the
+        one-time warn set).
+        """
+        params = getattr(query, "params", {}) or {}
+        meta = params.get("metadata", {}) or {}
+        # 1. explicit request param (top-level or in metadata)
+        req = params.get("llm_core") or meta.get("llm_core")
+        if req:
+            return str(req)
+        # 2. synced chat model
+        synced = getattr(self, "_latest_llm_core", "unknown")
+        if synced and synced != "unknown":
+            return str(synced)
+        # 3. unknown — warn once per user
+        uid = params.get("user_id") or meta.get("user_id") or "<none>"
+        warned = getattr(self, "_llm_core_warned_users", None)
+        if warned is not None and uid not in warned:
+            warned.add(uid)
+            logger.warning(
+                "No llm_core resolvable for a gated memory op "
+                "(user_id=%s); defaulting to 'unknown'. Per-model "
+                "thresholds will NOT apply to this op. Pass llm_core in "
+                "the request params to fix.",
+                uid,
+            )
+        return "unknown"
+
     def _retrieval_context(self, query) -> "tuple[str, str]":
         """Return the ``(llm_core, task_type)`` context for a
         retrieval decision.
 
-        ``llm_core`` is the last model synced via
-        ``sync_llm_from_query`` (defaulting to ``"unknown"``).
-        ``task_type`` is taken from ``query.params`` metadata's
+        ``llm_core`` is resolved via ``_resolve_llm_core`` (request
+        param → synced chat model → ``"unknown"`` with a once-per-user
+        WARNING). ``task_type`` is taken from ``query.params`` metadata's
         ``memory_type`` when present, else "".
         """
-        llm_core = getattr(self, "_latest_llm_core", "unknown")
+        llm_core = self._resolve_llm_core(query)
         params = getattr(query, "params", {}) or {}
         meta = params.get("metadata", {}) or {}
         task_type = (
@@ -1778,7 +1832,7 @@ class MemoryManager:
             # bandit reward loop).
             elif self._static_gate_active():
                 if not self._static_novelty_gate_admits(
-                    memory_note, barrier_user_id
+                    memory_note, barrier_user_id, query
                 ):
                     self.barrier.release(
                         barrier_user_id, barrier_seq, success=True

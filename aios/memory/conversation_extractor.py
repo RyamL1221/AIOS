@@ -46,6 +46,8 @@ class ConversationExtractor:
         user_message: str,
         assistant_message: str,
         user_id: str | None = None,
+        trial_id: str | None = None,
+        llm_core: str | None = None,
     ) -> None:
         """Store a conversation pair in a background daemon thread.
 
@@ -62,6 +64,15 @@ class ConversationExtractor:
                 user_id instead of the agent name, keeping
                 it in the same Mem0 scope as profile/task
                 memories written by other agents.
+            trial_id: Originating chat request's trial_id (benchmark
+                harness only; None in live chat). Passed EXPLICITLY —
+                ContextVars do not cross into this daemon thread — so the
+                write carries the trial for per-model threshold context
+                and native extraction-token attribution (Subtask 4).
+            llm_core: The run's model-under-test (primary model of the
+                originating chat query). Also passed explicitly for the
+                same reason; lets the conversation write's novelty gate
+                resolve the real model instead of "unknown".
         """
         if not self.enabled:
             return
@@ -74,6 +85,8 @@ class ConversationExtractor:
                     user_message,
                     assistant_message,
                     user_id,
+                    trial_id,
+                    llm_core,
                 ),
                 daemon=True,
             )
@@ -94,6 +107,8 @@ class ConversationExtractor:
         user_message: str,
         assistant_message: str,
         user_id: str | None = None,
+        trial_id: str | None = None,
+        llm_core: str | None = None,
     ) -> None:
         """Synchronous storage called from the background thread.
 
@@ -148,6 +163,15 @@ class ConversationExtractor:
                 "memory_type": "conversation",
                 "sharing_policy": "private",
             }
+            # Carry the originating trial_id + run model on the write
+            # (Subtask 4) so the novelty gate resolves the real model
+            # (not "unknown") and native extraction tokens attribute to
+            # the trial. Put on metadata (read by _resolve_llm_core /
+            # _extract_trial_id, which check params["metadata"] too).
+            if trial_id is not None:
+                metadata["trial_id"] = trial_id
+            if llm_core:
+                metadata["llm_core"] = llm_core
             # Native mode: Mem0 is normally fed a role-tagged message
             # LIST (user + assistant turns), not a single joined string,
             # so its extraction LLM sees the conversation structure. Pass
