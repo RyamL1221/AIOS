@@ -11,6 +11,7 @@ import time
 import re
 import os
 from aios.config.config_manager import config
+from aios.llm_core.ollama_context import get_ollama_num_ctx
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -216,6 +217,26 @@ class LLMAdapter:
             logger.error("No LLMs were successfully initialized. LLMAdapter may not function.")
         else:
             logger.info(f"Total successfully initialized LLMs: {len(self.llms)}")
+
+        # Log the effective Ollama context window once at startup so the
+        # applied num_ctx is visible in the kernel log (Subtask 5).
+        ollama_names = [
+            c.name for c in self.llm_configs if c.backend == "ollama"
+        ]
+        if ollama_names:
+            num_ctx = get_ollama_num_ctx()
+            if num_ctx:
+                logger.info(
+                    "Ollama context window num_ctx=%d applied to: %s",
+                    num_ctx,
+                    ", ".join(ollama_names),
+                )
+            else:
+                logger.info(
+                    "Ollama context window not set (llms.context_window "
+                    "disabled); using Ollama default for: %s",
+                    ", ".join(ollama_names),
+                )
 
     def _initialize_single_llm(self, config: LLMConfig) -> Optional[Union[str, HfLocalBackend, OpenAI]]:
         """
@@ -898,6 +919,19 @@ class LLMAdapter:
                 if api_base and isinstance(model, str):
                     completion_kwargs["api_base"] = api_base
                     logger.debug(f"[{model_name}] Using api_base: {api_base}")
+
+                # Explicit Ollama context window (num_ctx). Ollama silently
+                # defaults num_ctx to 2048 and TRUNCATES longer prompts without
+                # error. LiteLLM forwards a top-level num_ctx kwarg into the
+                # Ollama request options, so set it for ollama/* models only.
+                # Non-Ollama backends ignore this and carry their own limits.
+                if isinstance(model, str) and model.startswith("ollama/"):
+                    num_ctx = get_ollama_num_ctx()
+                    if num_ctx:
+                        completion_kwargs["num_ctx"] = num_ctx
+                        logger.debug(
+                            f"[{model_name}] Using Ollama num_ctx={num_ctx}"
+                        )
 
 
                 # --- Execute Call Based on Model Type ---

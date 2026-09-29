@@ -61,6 +61,18 @@ llms:
   log_mode: "console" # choose from [console, file]
   use_context_manager: false
 
+  # Explicit context window (num_ctx) for LOCAL Ollama models only.
+  # Ollama silently defaults to num_ctx=2048 and TRUNCATES longer prompts
+  # (assistant chat, native Mem0 fact-extraction, embeddings) without error.
+  # Setting this explicitly propagates num_ctx to every local-model call:
+  #   - LiteLLM assistant chat  (ollama/* models)
+  #   - Mem0 native extraction  (client.chat)
+  #   - Mem0 embedder           (client.embed, capped at the embed model max)
+  # 16384 covers the ~8K native-extraction prompt with headroom and stays
+  # within qwen2.5:7b (32768) and llama3.1:8b (131072) limits. Ignored for
+  # non-Ollama backends (OpenAI/Azure/etc. carry their own context limits).
+  context_window: 16384
+
 memory:
   log_mode: "console" # choose from [console, file]
   provider: "in-house"  # Options: in-house, mem0, zep

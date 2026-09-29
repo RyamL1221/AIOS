@@ -212,6 +212,11 @@ class Mem0Provider(MemoryProvider):
             else:
                 # Use default configuration
                 self.client = Memory()
+
+            # Inject the configured Ollama context window into this client's
+            # extraction-LLM and embedder calls (Subtask 5). No-op for
+            # non-Ollama backends and when num_ctx is disabled.
+            self._wrap_client_num_ctx(self.client)
                 
         except Exception as e:
             from . import ProviderInitializationError
@@ -219,7 +224,26 @@ class Mem0Provider(MemoryProvider):
                 "mem0",
                 f"Failed to initialize Mem0 client: {str(e)}"
             )
-    
+
+    def _wrap_client_num_ctx(self, client) -> None:
+        """Inject the configured Ollama num_ctx into a Mem0 client.
+
+        Delegates to the shared ``wrap_mem0_client_num_ctx`` helper, which
+        wraps the client's Ollama chat (extraction) and embed calls to set
+        ``options.num_ctx``. Idempotent, inert for non-Ollama backends, and
+        defensive: any failure is logged and swallowed so client creation is
+        never broken by the context-window injection.
+        """
+        try:
+            from aios.llm_core.ollama_context import (
+                wrap_mem0_client_num_ctx,
+            )
+            wrap_mem0_client_num_ctx(client)
+        except Exception as e:  # pragma: no cover - defensive
+            logger.warning(
+                "Failed to apply Ollama num_ctx to Mem0 client: %s", e
+            )
+
     def _resolve_provider_api_keys(
         self, mem0_config: Dict[str, Any]
     ) -> None:
@@ -509,6 +533,12 @@ class Mem0Provider(MemoryProvider):
             # Create the per-user Memory instance.
             client = Memory.from_config(user_config)
 
+            # Inject the configured Ollama context window into this per-user
+            # client's extraction-LLM and embedder calls (Subtask 5). Applies
+            # in both kernel and native mode (kernel mode still embeds via
+            # Ollama). No-op for non-Ollama backends / disabled num_ctx.
+            self._wrap_client_num_ctx(client)
+
             # Native mode: wrap the client's extraction LLM so
             # infer=True fact-extraction token usage is captured and
             # attributed to the active trial (see mem0_extraction_tokens).
@@ -684,6 +714,11 @@ class Mem0Provider(MemoryProvider):
                 mem0_provider, llm_config
             )
             self.client.llm = new_llm
+            # The swapped-in LLM has a fresh underlying Ollama client that is
+            # not yet num_ctx-wrapped; re-apply so the synced model also
+            # honors the configured context window (Subtask 5). Idempotent on
+            # the embedder (unchanged), targets the new llm.client.
+            self._wrap_client_num_ctx(self.client)
             logger.info(
                 "Mem0 LLM synced to %s/%s",
                 mem0_provider,
