@@ -72,11 +72,22 @@ Ollama, not truncated.)
 
 ### (B) Native Mem0 extraction — AFFECTED (diagnostic runs only)
 The 20 truncation events (§1) all fall in the Subtask 3/4 native-mode
-diagnostic window. The large rotated `server-2.log` (pre-Sep-26, covering
-the paper/benchmark runs) has **zero** truncation events — because kernel
-mode stores raw text with `infer=False` and never runs LLM extraction.
-So the ~75% extraction-prompt loss touched only native-mode diagnostics,
-never any benchmark/paper data.
+diagnostic window.
+
+**Log coverage caveat (evidence honesty).** The surviving Ollama server
+logs cover only **2026-08-24 → 2026-09-29** (`server-2.log` starts
+2026-08-24; `server.log` runs 2026-09-26 → 2026-09-29). Within that
+window, `server-2.log` has **zero** truncation events. The
+prior-paper/benchmark runs (**May–July 2026**) predate every surviving
+Ollama log, so there is **no direct log evidence** for them either way.
+Those runs are judged **unaffected by inference, not by direct evidence**:
+they ran in kernel mode (`infer=False`), which stores raw text and never
+invokes the extraction LLM, and their kernel-side Ollama prompts are
+comparable in size to the Aug–Sep kernel-mode prompts measured in (A)
+(mean ~200 tok, max 440), all far below the 2048 cap. So the ~75%
+extraction-prompt loss is confined to the Aug–Sep native-mode
+diagnostics; the May–July benchmark data is inferred-clean, not
+log-proven-clean.
 
 ### (C) Embeddings — NOT affected
 Across **685** stored memories (`.mem0/chroma`), the `data` field:
@@ -144,6 +155,13 @@ Feasibility on this 16 GB machine (`ollama ps`):
   conversation produced **0** truncation events after a fresh log marker,
   and `n_ctx_slot = 16384` appears for the extraction chat (the
   `n_ctx_slot = 2048` entries are the nomic embedder, correctly capped).
+- **Native extraction token report (post-fix):** a fresh native qwen add
+  logged `MEM0_EXTRACTION_USAGE trial_id=s5tok prompt=10405 completion=164
+  total=10569 calls=1 estimated=False` — the reported prompt tokens now
+  match the FULL prompt (here ~10.4K for a deliberately large input; a
+  typical single-turn extraction prompt is ~7.7K), exact (not estimated),
+  instead of the flat **2050** seen before the fix. This is the direct
+  before/after token-count confirmation the surviving logs were missing.
 - **Embedder:** `client.embed(model="nomic-embed-text", input=<>2048
   tokens>, options={"num_ctx": 2048})` returned a valid 768-dim embedding
   with no truncation warning.
@@ -178,10 +196,14 @@ truncation hiding existing memories from the extraction prompt.
   — local models now receive full prompts. Native-mode dedup improves
   markedly (§7); assistant chat and embeddings are unchanged in practice
   because their inputs were already under 2048 tokens (§3).
-- **It does NOT retroactively invalidate prior benchmark/paper numbers.**
-  Those runs used kernel mode (`infer=False`, no extraction) and their
-  Ollama prompts were within the 2048 cap; the only truncation on record
-  was in native-mode diagnostics that never fed results.
+- **It does NOT retroactively invalidate prior benchmark/paper numbers**,
+  but note the evidence basis (§3B): the May–July 2026 runs predate every
+  surviving Ollama log, so they are judged unaffected **by inference**
+  (kernel mode = `infer=False`, no extraction; their kernel-mode Ollama
+  prompts are comparable in size to the Aug–Sep prompts measured at mean
+  ~200 / max 440 tokens, all under 2048), **not by direct log evidence**.
+  The only truncation actually on record was in Aug–Sep native-mode
+  diagnostics that never fed results.
 - The fix is still correct and necessary: native mode is a supported mode,
   and any future longer prompt or longer stored memory would otherwise be
   silently truncated.
@@ -190,7 +212,7 @@ truncation hiding existing memories from the extraction prompt.
 
 The Cerebrum SDK is installed as a plain (non-editable) copy from the
 sibling `../Cerebrum` checkout, so checkout edits do not propagate until
-reinstall. `tests/env/test_cerebrum_sdk_consistency.py` hashes every
+reinstall. `tests/environment/test_cerebrum_sdk_consistency.py` hashes every
 installed `cerebrum` `.py` against its checkout counterpart and fails with
 
 ```
