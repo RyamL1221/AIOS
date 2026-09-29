@@ -46,6 +46,11 @@ class ExtractionUsage:
     call_count: int = 0          # extraction LLM calls captured
     embedding_call_count: int = 0  # noted only; not tokenized (out of scope)
     estimated: bool = False       # True if ANY call used a tokenizer estimate
+    # Transient per-call flag: set True by the deep provider-client
+    # wrapper when it recorded EXACT usage for the current generate call,
+    # so the generate_response fallback wrapper knows not to double-count
+    # with an estimate. Not part of as_dict().
+    _exact_this_call: bool = field(default=False, repr=False)
 
     def add_call(
         self,
@@ -143,53 +148,136 @@ def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
-def wrap_client_llm(client: Any) -> None:
-    """Wrap a Mem0 client's LLM `generate_response` for token capture.
+def _usage_from_ollama_response(resp: Any) -> Optional[tuple]:
+    """(prompt, completion) tokens from an Ollama chat response.
 
-    Idempotent: a client is wrapped at most once (guarded by a marker
-    attribute). Safe no-op if the client has no `.llm` or the LLM has no
-    `generate_response`. The wrapper only accumulates when a
-    `capture_extraction_usage` scope is active on the current context, so
-    it is inert in kernel mode and in normal (non-extraction) use.
+    Ollama returns ``prompt_eval_count`` / ``eval_count`` (dict-style or
+    attribute-style depending on the client version). Returns None when
+    neither is present.
+    """
+    def _get(obj, key):
+        if isinstance(obj, dict):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    pt = _get(resp, "prompt_eval_count")
+    ct = _get(resp, "eval_count")
+    if pt is None and ct is None:
+        return None
+    return int(pt or 0), int(ct or 0)
+
+
+def wrap_client_llm(client: Any) -> None:
+    """Wrap a Mem0 client's LLM for extraction-token capture.
+
+    Mem0's ``LLM.generate_response`` returns only the completion STRING —
+    it discards the raw provider response (and its ``usage``) internally.
+    So to capture EXACT token counts we must wrap one level deeper: the
+    underlying provider client's completion call, which does carry usage:
+
+    - OpenAI / Azure: ``llm.client.chat.completions.create`` returns a
+      response with ``.usage`` (prompt_tokens / completion_tokens).
+    - Ollama: ``llm.client.chat`` returns ``prompt_eval_count`` /
+      ``eval_count``.
+
+    We wrap whichever underlying call exists (exact usage), and ALSO wrap
+    ``generate_response`` as a **fallback** that records a tokenizer-free
+    ESTIMATE only if no exact usage was captured for that call (so a
+    provider we don't recognize still yields a flagged estimate rather
+    than nothing).
+
+    Idempotent (guarded by a marker attribute per wrapped object). Safe
+    no-op if the client has no ``.llm``. The wrappers only accumulate
+    when a ``capture_extraction_usage`` scope is active, so they are
+    inert in kernel mode and in normal use.
     """
     llm = getattr(client, "llm", None)
     if llm is None:
         return
+
+    # --- 1. Wrap the underlying provider client for EXACT usage. ---
+    provider_client = getattr(llm, "client", None)
+    if provider_client is not None:
+        # OpenAI / Azure: chat.completions.create
+        chat = getattr(provider_client, "chat", None)
+        completions = getattr(chat, "completions", None) if chat else None
+        create = getattr(completions, "create", None) if completions else None
+        if create is not None and not getattr(
+            completions, "_aios_usage_wrapped", False
+        ):
+            def wrapped_create(*args, **kwargs):
+                resp = create(*args, **kwargs)
+                acc = _current_usage.get()
+                if acc is not None:
+                    parsed = _extract_usage_from_response(resp)
+                    if parsed is not None:
+                        pt, ct = parsed
+                        acc.add_call(pt, ct, estimated=False)
+                        acc._exact_this_call = True
+                return resp
+            try:
+                completions.create = wrapped_create
+                completions._aios_usage_wrapped = True
+            except Exception as e:  # pragma: no cover
+                logger.warning(
+                    "Failed to wrap OpenAI/Azure completions.create: %s", e
+                )
+        # Ollama: client.chat (only if it wasn't the OpenAI shape above)
+        elif callable(getattr(provider_client, "chat", None)) and not (
+            getattr(provider_client, "_aios_usage_wrapped", False)
+        ):
+            ollama_chat = provider_client.chat
+
+            def wrapped_ollama_chat(*args, **kwargs):
+                resp = ollama_chat(*args, **kwargs)
+                acc = _current_usage.get()
+                if acc is not None:
+                    parsed = _usage_from_ollama_response(resp)
+                    if parsed is not None:
+                        pt, ct = parsed
+                        acc.add_call(pt, ct, estimated=False)
+                        acc._exact_this_call = True
+                return resp
+            try:
+                provider_client.chat = wrapped_ollama_chat
+                provider_client._aios_usage_wrapped = True
+            except Exception as e:  # pragma: no cover
+                logger.warning("Failed to wrap Ollama client.chat: %s", e)
+
+    # --- 2. Wrap generate_response as an ESTIMATE fallback. ---
     orig = getattr(llm, "generate_response", None)
     if orig is None or getattr(llm, "_aios_usage_wrapped", False):
         return
 
-    def wrapped(*args, **kwargs):
+    def wrapped_generate(*args, **kwargs):
+        acc = _current_usage.get()
+        # Mark so we can tell if the deeper wrapper recorded exact usage
+        # for this call; reset per call.
+        if acc is not None:
+            acc._exact_this_call = False
         resp = orig(*args, **kwargs)
-        usage_acc = _current_usage.get()
-        if usage_acc is not None:
-            parsed = _extract_usage_from_response(resp)
-            if parsed is not None:
-                pt, ct = parsed
-                usage_acc.add_call(pt, ct, estimated=False)
-            else:
-                # No usage from provider (common for Ollama): estimate
-                # from the prompt messages + completion text, flagged.
-                messages = kwargs.get("messages")
-                if messages is None and args:
-                    messages = args[0]
-                prompt_text = ""
-                if isinstance(messages, list):
-                    prompt_text = " ".join(
-                        str(m.get("content", ""))
-                        for m in messages
-                        if isinstance(m, dict)
-                    )
-                completion_text = resp if isinstance(resp, str) else str(resp)
-                usage_acc.add_call(
-                    _estimate_tokens(prompt_text),
-                    _estimate_tokens(completion_text),
-                    estimated=True,
+        if acc is not None and not getattr(acc, "_exact_this_call", False):
+            # No exact usage captured by the deeper wrapper → estimate.
+            messages = kwargs.get("messages")
+            if messages is None and args:
+                messages = args[0]
+            prompt_text = ""
+            if isinstance(messages, list):
+                prompt_text = " ".join(
+                    str(m.get("content", ""))
+                    for m in messages
+                    if isinstance(m, dict)
                 )
+            completion_text = resp if isinstance(resp, str) else str(resp)
+            acc.add_call(
+                _estimate_tokens(prompt_text),
+                _estimate_tokens(completion_text),
+                estimated=True,
+            )
         return resp
 
     try:
-        llm.generate_response = wrapped
+        llm.generate_response = wrapped_generate
         llm._aios_usage_wrapped = True
     except Exception as e:  # pragma: no cover - defensive
         logger.warning("Failed to wrap Mem0 LLM for token capture: %s", e)

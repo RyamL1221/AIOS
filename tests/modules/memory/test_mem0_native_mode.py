@@ -44,22 +44,53 @@ class _FakeUsage:
         self.total_tokens = pt + ct
 
 
+class _FakeResp:
+    """A minimal OpenAI-style chat completion response with usage."""
+
+    def __init__(self, usage):
+        self.usage = usage
+        self.choices = []
+
+
+class _FakeCompletions:
+    def __init__(self):
+        self.usage = _FakeUsage(30, 12)
+
+    def create(self, *args, **kwargs):
+        return _FakeResp(self.usage)
+
+
+class _FakeChat:
+    def __init__(self):
+        self.completions = _FakeCompletions()
+
+
+class _FakeProviderClient:
+    """Mirrors the OpenAI/Azure client shape the real wrapper wraps:
+    ``client.chat.completions.create`` carries ``.usage``."""
+
+    def __init__(self):
+        self.chat = _FakeChat()
+
+
 class _FakeLLM:
-    """Records generate_response calls and returns a usage-bearing resp."""
+    """Mem0-LLM-shaped: has a provider ``client`` (whose
+    chat.completions.create carries usage) and a ``generate_response``
+    that returns only the completion STRING (as real Mem0 LLMs do)."""
 
     def __init__(self):
         self.calls = []
+        self.client = _FakeProviderClient()
 
     def generate_response(self, *args, **kwargs):
         self.calls.append(kwargs.get("messages") or (args[0] if args else None))
-        # Mem0 returns a JSON string of extracted memories; the wrapper
-        # reads usage off the response object. We simulate a provider
-        # that DOES surface usage by attaching it to a str subclass.
-        class _R(str):
-            pass
-        r = _R('{"memory": [{"text": "User likes Python"}]}')
-        r.usage = _FakeUsage(30, 12)
-        return r
+        # Drive the underlying provider client so the deep wrapper sees
+        # the usage-bearing response (mirrors Mem0 calling
+        # self.client.chat.completions.create internally).
+        self.client.chat.completions.create(messages=kwargs.get("messages"))
+        # Real Mem0 LLMs discard the raw response and return only the
+        # completion string.
+        return '{"memory": [{"text": "User likes Python"}]}'
 
 
 class _FakeClient:
@@ -182,7 +213,37 @@ class NativeExtractionTokenCapture(unittest.TestCase):
         self.assertEqual(usage["completion_tokens"], 12)
         self.assertEqual(usage["total_tokens"], 42)
         self.assertEqual(usage["call_count"], 1)
-        self.assertFalse(usage["estimated"])
+        self.assertFalse(usage["estimated"],
+                         "exact usage available -> estimated must be False")
+
+    def test_estimate_fallback_when_no_exact_usage(self):
+        # A provider whose generate_response returns only a string and
+        # has NO usable client → the fallback records a flagged estimate.
+        from aios.memory.mem0_extraction_tokens import (
+            wrap_client_llm, capture_extraction_usage,
+        )
+
+        class _NoUsageLLM:
+            client = None  # no provider client to wrap
+
+            def generate_response(self, *a, **k):
+                return '{"memory": [{"text": "User likes Python"}]}'
+
+        class _C:
+            def __init__(self):
+                self.llm = _NoUsageLLM()
+
+        c = _C()
+        wrap_client_llm(c)
+        with capture_extraction_usage("t9") as usage:
+            c.llm.generate_response(
+                messages=[{"role": "user", "content": "hello world"}]
+            )
+        d = usage.as_dict()
+        self.assertEqual(d["call_count"], 1)
+        self.assertTrue(d["estimated"],
+                        "no exact usage -> estimated must be True")
+        self.assertGreater(d["total_tokens"], 0)
 
 
 # ---------------------------------------------------------------------
