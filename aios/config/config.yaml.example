@@ -159,6 +159,19 @@ memory:
   mem0:
     api_key: ""  # Optional: for Mem0 cloud
     user_id: "default"
+    # Provider mode:
+    #   "kernel" (default) — today's behavior byte-for-byte: writes use
+    #     infer=False (raw content stored), retrieval uses get_all() plus
+    #     a direct ChromaDB distance probe, and the kernel gates
+    #     (novelty/similarity/redundancy, adaptive or static) apply.
+    #   "native" — off-the-shelf Mem0: writes use infer=True (Mem0's own
+    #     LLM fact extraction), retrieval uses Mem0 search() (returns
+    #     Mem0's own score), all agents share one user_id scope, and ALL
+    #     kernel gates are bypassed regardless of the gating flags (a
+    #     startup WARNING is logged if any gating flag is on). The
+    #     injector's relevance_threshold filter is also skipped (Mem0's
+    #     score is real in native mode). Used by the mem0_native baseline.
+    mode: "kernel"
     # LLM config for Mem0 fact extraction. When omitted or empty, the
     # kernel automatically uses the same model as the assistant agent
     # (propagated from the runtime LLMQuery.llms field). Set this only

@@ -228,6 +228,14 @@ class SyscallExecutor:
             # report usage (mirrors the error-when-absent convention:
             # present as null).
             "token_usage": syscall.get_token_usage(),
+            # Native-mode Mem0 extraction-LLM token usage (add_memory
+            # syscalls only, when the provider is in native mode).
+            # get_extraction_token_usage is defined on the base Syscall,
+            # so it is always present; returns None for every other
+            # syscall and in kernel mode.
+            "extraction_token_usage": (
+                syscall.get_extraction_token_usage()
+            ),
             "start_times": start_times,
             "end_times": end_times,
             "waiting_times": waiting_times,

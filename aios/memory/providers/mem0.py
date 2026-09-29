@@ -51,6 +51,15 @@ class Mem0Provider(MemoryProvider):
         self.default_user_id = "default"
         self.default_agent_id = None
 
+        # Provider mode: "kernel" (default; today's behavior) or
+        # "native" (off-the-shelf Mem0: infer=True writes, search()
+        # retrieval, no kernel gates). Set from config in initialize().
+        self.mode: str = "kernel"
+        # Last native-mode extraction token usage dict (per add call).
+        # Read by MemoryManager to surface extraction_token_usage on the
+        # syscall response. None until a native add runs.
+        self._last_extraction_usage: Optional[Dict[str, Any]] = None
+
         # Per-user client cache: user_id -> Memory instance.
         # Each user gets a dedicated ChromaDB collection within
         # the shared PersistentClient directory, eliminating the
@@ -100,7 +109,18 @@ class Mem0Provider(MemoryProvider):
             # Extract default IDs from config
             self.default_user_id = config.get("user_id", "default")
             self.default_agent_id = config.get("agent_id")
-            
+
+            # Provider mode: "kernel" (default) or "native".
+            mode = str(config.get("mode", "kernel")).strip().lower()
+            if mode not in ("kernel", "native"):
+                logger.warning(
+                    "Unknown mem0 mode %r; falling back to 'kernel'.",
+                    mode,
+                )
+                mode = "kernel"
+            self.mode = mode
+            logger.info("Mem0Provider mode=%s", self.mode)
+
             # Build Mem0 configuration
             mem0_config = {}
             
@@ -489,6 +509,25 @@ class Mem0Provider(MemoryProvider):
             # Create the per-user Memory instance.
             client = Memory.from_config(user_config)
 
+            # Native mode: wrap the client's extraction LLM so
+            # infer=True fact-extraction token usage is captured and
+            # attributed to the active trial (see mem0_extraction_tokens).
+            # Idempotent + inert unless a capture scope is active, so it
+            # is safe to call in kernel mode too (but only native mode
+            # ever opens a capture scope).
+            if self.mode == "native":
+                try:
+                    from aios.memory.mem0_extraction_tokens import (
+                        wrap_client_llm,
+                    )
+                    wrap_client_llm(client)
+                except Exception as e:  # pragma: no cover - defensive
+                    logger.warning(
+                        "native mode: failed to wrap extraction LLM "
+                        "for token capture: %s",
+                        e,
+                    )
+
             # Cache it.
             self._user_clients[user_id] = client
 
@@ -852,21 +891,27 @@ class Mem0Provider(MemoryProvider):
                     if val is not None:
                         metadata[key] = val
             
-            # Build add parameters
+            # Build add parameters. The infer flag depends on the
+            # provider mode:
+            #   kernel (default): infer=False — bypass mem0's LLM fact
+            #     extraction. With infer=True on the OLD (pre-2.0.0)
+            #     two-pass flow, semantically similar content across
+            #     trials got deduped/merged, storing 0 new records even
+            #     though add() reported success. infer=False stores the
+            #     raw content directly, guaranteeing one record per add.
+            #     (On mem0 2.0.0's single-pass ADDITIVE flow infer=True
+            #     actually works — see docs/MEM0_NATIVE_MODE.md — but the
+            #     kernel path deliberately keeps infer=False so the
+            #     kernel gates control what is stored, byte-for-byte
+            #     unchanged.)
+            #   native: infer=True — off-the-shelf Mem0 runs its own LLM
+            #     fact extraction and hash dedup, storing extracted facts
+            #     rather than raw content. This is what mem0_native runs.
+            infer = self.mode == "native"
             add_kwargs = {
                 "user_id": user_id,
                 "metadata": metadata,
-                # Bypass mem0's LLM fact extraction pipeline.
-                # With infer=True (default), mem0 uses an LLM
-                # to extract "facts" and deduplicates by hash.
-                # This causes write-side loss: semantically
-                # similar content across trials gets deduped,
-                # resulting in 0 new records stored in ChromaDB
-                # even though add() reports success. With
-                # infer=False, the raw content is stored
-                # directly as an embedding — guaranteeing each
-                # add() persists exactly one record.
-                "infer": False,
+                "infer": infer,
             }
 
             if agent_id:
@@ -896,8 +941,50 @@ class Mem0Provider(MemoryProvider):
             )
 
             # Add memory to per-user Mem0 collection.
-            result = client.add(memory_note.content, **add_kwargs)
-            
+            #
+            # kernel mode: pass the raw content string (infer=False
+            # stores it directly) — unchanged.
+            #
+            # native mode: pass Mem0's expected message form so its
+            # extraction LLM sees role-tagged turns, and scope the call
+            # in an extraction-token capture context so infer=True's
+            # extraction LLM tokens are attributed to the active trial.
+            # ``memory_note.metadata`` may carry a pre-built
+            # ``mem0_messages`` list (set by ConversationExtractor in
+            # native mode for user+assistant turns); otherwise the raw
+            # content is wrapped as a single user message.
+            if self.mode == "native":
+                from aios.memory.mem0_extraction_tokens import (
+                    capture_extraction_usage,
+                )
+                meta = getattr(memory_note, "metadata", None) or {}
+                messages = meta.get("mem0_messages")
+                if not isinstance(messages, list) or not messages:
+                    messages = [
+                        {"role": "user", "content": memory_note.content}
+                    ]
+                trial_id = meta.get("trial_id")
+                with capture_extraction_usage(trial_id) as _usage:
+                    result = client.add(messages, **add_kwargs)
+                # Stash the captured extraction usage on the provider so
+                # the manager/syscall can surface it (best-effort;
+                # thread-local via the return value is preferred, but a
+                # last-write cache is enough for the single-threaded
+                # add path per syscall).
+                self._last_extraction_usage = _usage.as_dict()
+                logger.info(
+                    "MEM0_EXTRACTION_USAGE trial_id=%s prompt=%d "
+                    "completion=%d total=%d calls=%d estimated=%s",
+                    trial_id,
+                    _usage.prompt_tokens,
+                    _usage.completion_tokens,
+                    _usage.total_tokens,
+                    _usage.call_count,
+                    _usage.estimated,
+                )
+            else:
+                result = client.add(memory_note.content, **add_kwargs)
+
             # Extract memory ID from result
             memory_id = self._extract_memory_id(result)
 
@@ -1189,6 +1276,73 @@ class Mem0Provider(MemoryProvider):
             )
             return {}
 
+    def _retrieve_native(
+        self,
+        client,
+        content: str,
+        k: int,
+        search_user_id: str,
+        agent_id: Optional[str],
+    ) -> MemoryResponse:
+        """Native-mode retrieval via Mem0's own ``search()``.
+
+        Uses Mem0's default threshold and rerank, returns Mem0's fused
+        ``score`` and the memory id in the normalized result shape. No
+        cross-agent sharing filter and no raw-Chroma probe — this is the
+        off-the-shelf Mem0 read path. ``similarity`` is set to Mem0's
+        ``score`` here (native mode's score is real, unlike the kernel
+        get_all path where it is None).
+        """
+        filters = {"user_id": search_user_id}
+        if agent_id:
+            filters["agent_id"] = agent_id
+        try:
+            raw = client.search(
+                query=content, filters=filters, top_k=k
+            )
+        except Exception as e:
+            return MemoryResponse(
+                success=False,
+                error=f"Mem0 native search failed: {str(e)}",
+            )
+
+        items = self._normalize_get_all_result(raw)
+        logger.info(
+            "[MEM0_DEBUG] retrieve(native search): user_id=%s, "
+            "top_k=%d, result_count=%d",
+            search_user_id,
+            k,
+            len(items),
+        )
+        search_results = []
+        for item in items[:k]:
+            if not isinstance(item, dict):
+                continue
+            metadata = _enrich_metadata(
+                self._extract_filter_metadata(item)
+            )
+            score = item.get("score")
+            search_results.append({
+                "memory_id": item.get("id"),
+                "content": item.get("memory", ""),
+                "keywords": metadata.get("keywords", []),
+                "tags": metadata.get("tags", []),
+                "category": metadata.get(
+                    "category", "Uncategorized"
+                ),
+                "timestamp": metadata.get("timestamp", ""),
+                # Mem0's fused score is real in native mode; expose it
+                # both as ``score`` (native's native field) and
+                # ``similarity`` for any downstream reader.
+                "score": score,
+                "similarity": score,
+                "metadata": metadata,
+            })
+        return MemoryResponse(
+            success=True,
+            search_results=search_results,
+        )
+
     def retrieve_memory(self, query: MemoryQuery) -> MemoryResponse:
         """Search for memories in Mem0 matching the query.
         
@@ -1240,6 +1394,16 @@ class Mem0Provider(MemoryProvider):
                 "Routing retrieve_memory to user_id=%s",
                 search_user_id,
             )
+
+            # Native mode: use Mem0's own search() (semantic + hybrid
+            # when available), returning Mem0's fused score and memory
+            # id. No get_all(), no raw-Chroma similarity probe, no
+            # cross-agent sharing filter (native Mem0 has no sharing
+            # concept — all agents share one user_id scope).
+            if self.mode == "native":
+                return self._retrieve_native(
+                    client, content, k, search_user_id, agent_id
+                )
 
             # Per-user collections are small (only one user's
             # memories), so the top_k=1000 workaround for

@@ -59,6 +59,14 @@ class Syscall(Thread):
         # set_token_usage(); only populated for LLM syscalls whose backend
         # surfaces usage (e.g. LiteLLM).
         self.token_usage: Optional[dict] = None
+
+        # Native-mode Mem0 extraction-LLM token usage. None except on
+        # add_memory syscalls executed while the mem0 provider is in
+        # "native" mode (infer=True), where Mem0's extraction LLM calls
+        # bypass the AIOS adapter. Set by MemoryManager.address_request
+        # from the provider's captured usage; surfaced as
+        # ``extraction_token_usage`` in the syscall result dict.
+        self.extraction_token_usage: Optional[dict] = None
         
         # Routing information
         self.source: Optional[str] = None  # Source of the call
@@ -289,6 +297,18 @@ class Syscall(Thread):
             ```
         """
         return self.token_usage
+
+    def get_extraction_token_usage(self) -> Optional[dict]:
+        """Get the native-mode Mem0 extraction-LLM token usage, or None.
+
+        Populated only on add_memory syscalls run while the mem0
+        provider is in native mode; None otherwise.
+        """
+        return self.extraction_token_usage
+
+    def set_extraction_token_usage(self, usage: Optional[dict]) -> None:
+        """Store the native-mode Mem0 extraction token usage dict."""
+        self.extraction_token_usage = usage
 
     def set_token_usage(self, usage: Any) -> None:
         """

@@ -308,6 +308,7 @@ class ContextInjector:
                 mm = self.memory_manager
                 if (
                     getattr(mm, "_adaptive_enabled", False)
+                    and not getattr(mm, "_mem0_native_mode", False)
                     and trial_id is not None
                 ):
                     mm._apply_retrieval_policy(
@@ -370,11 +371,21 @@ class ContextInjector:
                 mem_query.params.get("trial_id"),
             )
             mm = self.memory_manager
-            if (
+            # NATIVE MODE bypasses all kernel gates (Subtask 3): skip
+            # the injector retrieve gate regardless of the flags, so
+            # native injection reproduces off-the-shelf Mem0. Uses the
+            # manager's helpers which already fold in the native check.
+            _mm_native = getattr(mm, "_mem0_native_mode", False)
+            _adaptive_on = (
                 getattr(mm, "_adaptive_enabled", False)
-                or getattr(mm, "_static_thresholds_enabled", False)
-            ) and results:
-                if getattr(mm, "_adaptive_enabled", False):
+                and not _mm_native
+            )
+            _static_on = (
+                getattr(mm, "_static_thresholds_enabled", False)
+                and not _mm_native
+            )
+            if (_adaptive_on or _static_on) and results:
+                if _adaptive_on:
                     results = mm._apply_retrieval_policy(
                         results, mem_query,
                         record_decisions=True,
@@ -410,10 +421,24 @@ class ContextInjector:
             # and lets a fixed filter override a gate decision.
             _post_gate_ids = self._memory_id_set(results)
 
-            # Filter by relevance threshold
+            # Filter by relevance threshold.
+            #
+            # NATIVE MODE: skip this filter entirely. Mem0's score is
+            # real in native mode, and off-the-shelf Mem0 does NOT apply
+            # a kernel-side relevance cutoff — applying one here would
+            # make the filter start acting (native Mem0 doesn't). Keep
+            # every result; the injector's formatting, max_memories, and
+            # token budget still run below so the injection format and
+            # budget match across conditions.
+            _native = getattr(
+                self.memory_manager, "_mem0_native_mode", False
+            )
             filtered = []
             for mem in results:
                 score = mem.get("score")
+                if _native:
+                    filtered.append(mem)
+                    continue
                 if score is None:
                     filtered.append(mem)
                 elif score >= self.relevance_threshold:

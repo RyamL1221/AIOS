@@ -142,18 +142,32 @@ class ConversationExtractor:
             # reads ``content``, ``context``, ``category``, and the
             # ``metadata`` dict), so the memory_type="conversation"
             # signal reaches the gate through metadata.
+            metadata = {
+                "user_id": effective_user_id,
+                "owner_agent": agent_name,
+                "memory_type": "conversation",
+                "sharing_policy": "private",
+            }
+            # Native mode: Mem0 is normally fed a role-tagged message
+            # LIST (user + assistant turns), not a single joined string,
+            # so its extraction LLM sees the conversation structure. Pass
+            # the turns as ``mem0_messages`` in metadata; the native
+            # add path in Mem0Provider uses it directly. In kernel mode
+            # this key is ignored (raw ``content`` string is stored).
+            if getattr(
+                self.memory_manager, "_mem0_native_mode", False
+            ):
+                metadata["mem0_messages"] = [
+                    {"role": "user", "content": user_message},
+                    {"role": "assistant", "content": assistant_message},
+                ]
             add_query = MemoryQuery(
                 operation_type="add_memory",
                 params={
                     "content": content,
                     "context": "conversation",
                     "category": "conversation",
-                    "metadata": {
-                        "user_id": effective_user_id,
-                        "owner_agent": agent_name,
-                        "memory_type": "conversation",
-                        "sharing_policy": "private",
-                    },
+                    "metadata": metadata,
                 },
             )
             # MemorySyscall subclasses Thread but is used here purely as

@@ -270,6 +270,31 @@ class MemoryManager:
                 self._adaptive_enabled,
             )
 
+        # Native Mem0 mode detection. When the mem0 provider runs in
+        # "native" mode, ALL kernel gate branches (novelty on add;
+        # similarity/redundancy on retrieve — adaptive OR static) are
+        # bypassed regardless of the gating flags, because native mode
+        # is meant to reproduce off-the-shelf Mem0 exactly. This flag is
+        # read by ``_gates_active`` (the single guard the add/retrieve
+        # branches consult) so the bypass is centralized. A startup
+        # WARNING is logged if a gating flag is on while in native mode,
+        # since that combination is almost certainly a misconfiguration.
+        self._mem0_native_mode: bool = (
+            getattr(self.provider, "mode", "kernel") == "native"
+        )
+        if self._mem0_native_mode and (
+            self._adaptive_enabled or self._static_thresholds_enabled
+        ):
+            logger.warning(
+                "mem0 provider is in NATIVE mode but a gating flag is "
+                "ON (adaptive_enabled=%s, static_thresholds_enabled=%s). "
+                "ALL kernel gates are BYPASSED in native mode; the "
+                "gating flags have no effect. Set them false to silence "
+                "this warning.",
+                self._adaptive_enabled,
+                self._static_thresholds_enabled,
+            )
+
     @property
     def known_user_ids(self) -> Set[str]:
         """Backward-compatible set view for existing code."""
@@ -315,6 +340,28 @@ class MemoryManager:
         elif provider_type == "zep":
             return memory_config.get("zep", {})
         return {}
+
+    def _adaptive_gate_active(self) -> bool:
+        """Whether the adaptive gate branch should run.
+
+        True iff adaptive is enabled AND the provider is NOT in native
+        Mem0 mode. Native mode bypasses all kernel gates regardless of
+        flags (Subtask 3). ``getattr`` defaults keep managers built via
+        ``__new__`` (tests) safe.
+        """
+        return getattr(self, "_adaptive_enabled", False) and not getattr(
+            self, "_mem0_native_mode", False
+        )
+
+    def _static_gate_active(self) -> bool:
+        """Whether the static gate branch should run.
+
+        True iff static thresholds are enabled AND the provider is NOT
+        in native Mem0 mode (same bypass rule as the adaptive gate).
+        """
+        return getattr(
+            self, "_static_thresholds_enabled", False
+        ) and not getattr(self, "_mem0_native_mode", False)
 
     def _provider_supports_barrier(self) -> bool:
         """Return True for providers that participate in the
@@ -1684,11 +1731,12 @@ class MemoryManager:
             # skipped entirely and the write proceeds unconditionally
             # exactly as before (frozen baseline).
             novelty_decision = None
-            # ``getattr`` default keeps managers constructed via
-            # ``__new__`` (e.g. tests that bypass ``__init__``) on the
-            # frozen baseline instead of raising — flag-off is the safe
-            # default in every construction path.
-            if getattr(self, "_adaptive_enabled", False):
+            # ``_adaptive_gate_active`` combines the adaptive flag with
+            # the native-mode bypass (native mode skips all gates
+            # regardless of flags). ``getattr`` defaults inside the
+            # helper keep managers constructed via ``__new__`` (tests
+            # that bypass ``__init__``) on the frozen baseline.
+            if self._adaptive_gate_active():
                 admit, novelty_decision = self._novelty_gate_admits(
                     memory_note, barrier_user_id, query
                 )
@@ -1728,7 +1776,7 @@ class MemoryManager:
             # threshold comes from resolve_threshold, and NO reward
             # decision is recorded (static path is disjoint from the
             # bandit reward loop).
-            elif getattr(self, "_static_thresholds_enabled", False):
+            elif self._static_gate_active():
                 if not self._static_novelty_gate_admits(
                     memory_note, barrier_user_id
                 ):
@@ -1752,6 +1800,22 @@ class MemoryManager:
                         f"module={type(self.provider).__module__}\n"
                     )
                 resp = self.provider.add_memory(memory_note)
+                # Native-mode: surface the extraction-LLM token usage the
+                # provider captured for THIS add on the syscall, so
+                # _execute_syscall can forward it as
+                # ``extraction_token_usage``. None in kernel mode.
+                _extraction_usage = getattr(
+                    self.provider, "_last_extraction_usage", None
+                )
+                if _extraction_usage is not None and hasattr(
+                    memory_syscall, "set_extraction_token_usage"
+                ):
+                    memory_syscall.set_extraction_token_usage(
+                        _extraction_usage
+                    )
+                    # Clear so the next add on this provider doesn't
+                    # re-surface a stale value.
+                    self.provider._last_extraction_usage = None
                 logger.info(
                     "[MEM0_DEBUG] add_memory result: "
                     "user_id=%s, success=%s, memory_id=%s, "
@@ -1880,7 +1944,7 @@ class MemoryManager:
             # baseline). Only applied to successful responses that
             # carry search_results.
             if (
-                getattr(self, "_adaptive_enabled", False)
+                self._adaptive_gate_active()
                 and getattr(resp, "success", False)
                 and getattr(resp, "search_results", None)
             ):
@@ -1901,7 +1965,7 @@ class MemoryManager:
             # mechanics; thresholds from resolve_threshold; no bandit
             # state touched.
             elif (
-                getattr(self, "_static_thresholds_enabled", False)
+                self._static_gate_active()
                 and getattr(resp, "success", False)
                 and getattr(resp, "search_results", None)
             ):
