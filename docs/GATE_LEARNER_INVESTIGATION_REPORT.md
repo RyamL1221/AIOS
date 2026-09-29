@@ -461,8 +461,10 @@ not here.
 8. **(addendum §10.1) The static injector `relevance_threshold` is
    currently inert** — it compares `score` (always `None` on the Mem0
    `get_all` path), so it never filters. Even against `similarity` it
-   could not: normalized embeddings force the `l2→1/(1+d)` similarity
-   floor to ~0.333 > 0.3.
+   could not compare it at all — it reads `score`, never `similarity`.
+   (Subtask 2 numerically corrected the similarity floor to 0.2, not
+   0.333 — Chroma returns squared L2; the inertness reason is the `None`
+   score, not the floor. See §10.1 correction.)
 9. **(addendum §10.3) `mem0_default` is NOT a raw-Mem0-native baseline.**
    It runs the same kernel 3-agent pipeline as `kernel_shared` with
    `share_memory=False` (private memories) — same `infer=False` store
@@ -576,10 +578,26 @@ Live probe of the on-disk store `.mem0/chroma` (`chromadb.PersistentClient`),
   cross-memory `similarity` **min 0.5482, max 0.9784, mean 0.8906**;
   self-match = 1.0. Raw `l2` distances between distinct memories cluster
   around **0.71–0.82** (self = 0.0).
-- **Consequence — the similarity scale is a high, narrow band.** With
-  unit-norm vectors, `l2² = 2(1−cos)`, so `l2 ∈ [0, 2]` and the code's
-  `sim = 1/(1+l2) ∈ [0.333, 1.0]`. The **minimum achievable similarity
-  is ≈0.333**, and in practice distinct memories sit ≈0.55–0.98. This is
+- **CORRECTION (Subtask 2, numerically verified): Chroma returns
+  SQUARED L2, so the floor is 0.2, not 0.333.** An earlier draft of this
+  section assumed Chroma's reported distance was *plain* Euclidean. A
+  direct numeric check (see `docs/GATE_ROUTING_VERIFICATION.md` →
+  "Distance-scale check") disproves that: for a stored pair with
+  cosine 0.5879, Chroma reported `0.824118`, which equals the **squared**
+  Euclidean distance `2(1−cos) = 0.824117` (plain Euclidean is
+  `0.907809` — not what Chroma returns). So the exact mapping is:
+  - Chroma distance `d = 2(1 − cos)` for unit-norm vectors.
+  - Gate similarity `sim = 1/(1 + d) = 1/(1 + 2(1 − cos))`.
+  - `cos ∈ [−1, 1] ⇒ d ∈ [0, 4] ⇒ sim ∈ [0.2, 1.0]` — the **minimum
+    achievable gate similarity is 0.2**, not 0.333.
+  - Sample mapping: `cos 0.55 → sim 0.526`, `cos 0.89 → sim 0.820`,
+    `cos 0.98 → sim 0.962`.
+- **Consequence — the similarity scale is a high, narrow band.** The
+  code's `sim = 1/(1+d) ∈ [0.2, 1.0]`. The **minimum achievable
+  similarity is 0.2**, and in practice distinct memories sit ≈0.55–0.98
+  as gate similarity (the underlying cosine range is ≈0.49–0.99, mean
+  ≈0.92 across 6 collections — see the multi-collection table in
+  `GATE_ROUTING_VERIFICATION.md`). This is
   why the adaptive/static thresholds calibrate high and why the action
   spaces were extended (see steering doc); it also means the redundancy
   gate's separately-embedded MiniLM cosine is on a *different, lower*
@@ -589,9 +607,13 @@ Live probe of the on-disk store `.mem0/chroma` (`chromadb.PersistentClient`),
   (`context_injector.py:398-401`), and `score` is **`None`** on the Mem0
   `get_all` path (§1.3), so the `score is None → keep` branch always
   fires and nothing is dropped. (2) Even if it compared `similarity`
-  instead, the floor is ≈0.333 > 0.3, so a 0.3 threshold still could not
-  drop anything. `relevance_threshold: 0.3` is therefore **inert** in the
-  current configuration.
+  instead, the floor is 0.2 (corrected above), which is *below* 0.3 —
+  so a 0.3 threshold COULD in principle drop the lowest-similarity
+  results. But (1) still holds: the relevance filter compares `score`
+  (None), never `similarity`, so `relevance_threshold: 0.3` is **inert**
+  in the current configuration regardless. (The earlier claim that the
+  floor 0.333 > 0.3 made it inert "twice over" was based on the wrong
+  distance scale; the operative reason it is inert is the `None` score.)
 
 ### 10.2 Fixed injector filters — file:line, order, compared score, evidence
 
@@ -721,8 +743,9 @@ driven by `_full_search_driver.py`):
 - **§9(d) Relative cutoff (δ) initialization:** the addendum makes
   option (i) clearly the right call. The tuned absolute thresholds exist
   (config winners on the `{0.5..0.9}` grid, §10.3) **and** the live
-  similarity distribution is now measured (≈0.55–0.98, floor ≈0.333,
-  §10.1) — both inputs needed to derive δ's start are in hand locally,
+  similarity distribution is now measured (gate sim ≈0.55–0.98, floor
+  0.2; underlying cosine ≈0.49–0.99, §10.1 as corrected in Subtask 2) —
+  both inputs needed to derive δ's start are in hand locally,
   with no dependence on re-running the external search.
 - **§9(e) Static all-mechanisms variant:** the offline search runner and
   its grid are present and runnable locally (§10.3), so the earlier

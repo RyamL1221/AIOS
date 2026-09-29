@@ -5,9 +5,168 @@ the intended gates under each kernel condition, plus lock-down of the
 fixed injector filters. This document is being built across Subtask 2
 and its addenda; sections are added as each piece completes.
 
-> Status: the `mem0_default` gate-state section below is complete
-> (Subtask 2 addendum). The broader per-condition pilot table, call-site
-> table, and distance-scale section land with the main Subtask 2 report.
+> Status: distance-scale check, static call-site audit, the fixed-filter
+> lock-down (`after_gate` stage + tripwire + tests), and the
+> `mem0_default` gate-state pilots are complete. The live pilots for the
+> other three conditions (`kernel_shared`, `kernel_shared_tuned`,
+> `kernel_shared_adaptive`) are recorded below with the evidence
+> obtained; see the note there on local-inference constraints.
+
+---
+
+## Distance-scale check (Chroma returns SQUARED L2)
+
+**Method.** Took two stored embeddings from the largest live per-user
+collection (`.mem0/chroma`), computed plain and squared Euclidean
+distance with numpy, and compared both to the distance Chroma reports
+for the same pair (via `collection.query`).
+
+**Result — Chroma returns squared Euclidean:**
+
+| Quantity | Value |
+|---|---|
+| pair cosine | 0.587941 |
+| plain Euclidean `‖a−b‖` | 0.907809 |
+| squared Euclidean `‖a−b‖²` | 0.824118 |
+| **Chroma reported distance** | **0.824118** ✅ = squared |
+| identity `2(1−cos)` | 0.824117 |
+
+Embeddings are L2-normalized (`nomic-embed-text`, dim 768, every norm
+`1.0000`), and the collection metric is `l2`. So:
+
+- **Chroma distance:** `d = 2(1 − cos)` for unit-norm vectors.
+- **Gate similarity** (`distance_to_similarity`, l2 branch):
+  `sim = 1/(1 + d) = 1/(1 + 2(1 − cos))`.
+- **Range:** `cos ∈ [−1, 1] ⇒ d ∈ [0, 4] ⇒ sim ∈ [0.2, 1.0]`. The gate
+  similarity **floor is 0.2**, not 0.333 (a plain-Euclidean assumption
+  would have given `d ∈ [0,2]`, floor 0.333). `GATE_LEARNER_INVESTIGATION_REPORT.md`
+  §10.1 is corrected accordingly.
+- **Cosine → gate-sim samples:** `0.55 → 0.526`, `0.89 → 0.820`,
+  `0.98 → 0.962`.
+
+**Observed range restated as cosine (multi-collection).** The
+previously-reported gate-similarity range (0.55–0.98, mean 0.89) is the
+`1/(1+d)` value. Re-summarizing the underlying pairwise **cosine** over
+the 6 largest collections (self-pairs excluded):
+
+| Collection (truncated) | n | cos min | cos max | cos mean | pairs > 0.8 |
+|---|---|---|---|---|---|
+| mem0_memories_emily_martinez_… | 17 | 0.5879 | 0.9890 | 0.9211 | 88.2% |
+| mem0_memories_olivia_bennett_… | 17 | 0.5434 | 0.9873 | 0.9125 | 82.4% |
+| mem0_memories_alice_johnson_…  | 17 | 0.5757 | 0.9872 | 0.9201 | 88.2% |
+| mem0_memories_alexandra_morales_… | 17 | 0.5661 | 0.9852 | 0.9124 | 86.8% |
+| mem0_memories_adrian_martinez_… | 17 | 0.5734 | 0.9931 | 0.9239 | 88.2% |
+| mem0_memories_emily_rodriguez_… | 17 | 0.4865 | 0.9907 | 0.9164 | 88.2% |
+| **aggregate** | **1632** | **0.4865** | **0.9931** | **0.9177** | ~86% |
+
+The near-duplicate pattern **generalizes**: across all six collections
+82–88% of distinct-memory pairs exceed 0.8 cosine, mean ≈0.92. Stored
+memories for a single user are highly self-similar — the gate operates
+in a compressed high-similarity band, which is exactly why the novelty
+and retrieve thresholds must sit high and why the action spaces were
+extended downward for the retrieve gate (see steering doc).
+
+---
+
+## Static routing audit (call sites)
+
+Every `provider.add_memory` / `provider.retrieve_memory` /
+`provider.retrieve_memory_raw` call site under `aios/`, classified by
+whether it passes through a gate. No path that can affect **injected
+content** bypasses the gates.
+
+| # | Call site | Method | Through gate? |
+|---|---|---|---|
+| 1 | `manager.py:1754` (`address_request` add branch) | `add_memory` | **YES** — behind the novelty gate (adaptive `_novelty_gate_admits` / static `_static_novelty_gate_admits`); the write only happens after admit |
+| 2 | `manager.py:470` (`_candidate_novelty_probe`) | `retrieve_memory` | Internal to the **novelty gate itself** (computes candidate max-similarity); its result never reaches injection |
+| 3 | `manager.py:1868` (`address_request` retrieve branch) | `retrieve_memory` | **Filtered** by `_apply_retrieval_policy(..., record_decisions=False)` — benchmark-instrumentation only (audit probe + SDK `search_memories`); not injected |
+| 4 | `manager.py:1939` (`address_request` raw branch) | `retrieve_memory_raw` | **No retrieve gate** by design — serves SDK-agent existence checks + agentic-memory evolve; returns raw `MemoryNote`s, never injected |
+| 5 | `context_injector.py:206` (`inject`, own memories) | `retrieve_memory` | Feeds the **reward-eligible injector gate** (`_apply_retrieval_policy(..., record_decisions=True, decision_key_kind="injector")`) |
+| 6 | `context_injector.py:825` (`_retrieve_shared_memories`) | `retrieve_memory` | Merged with own results, then the **same injector gate** runs on the merged set |
+
+**`ConversationExtractor` no longer calls `provider.add_memory`
+directly** — it routes through `MemoryManager.address_request` (Route B),
+so its writes hit the novelty gate (call site #1). Verified: no
+`provider.add_memory(` call exists in `conversation_extractor.py`.
+
+**`retrieve_memory_raw` never feeds `_format_memory_block`.** The two
+`_format_memory_block` call sites (`context_injector.py:601` and `:968`)
+consume only `filtered`, which is derived exclusively from the injector's
+`retrieve_memory` calls (#5/#6). `retrieve_memory_raw` (call site #4,
+plus `syscall.py:893` for agentic-memory evolve) produces raw
+`MemoryNote`s used only for existence checks / evolution — its output is
+never formatted into the injected prompt block. So the un-gated raw path
+cannot affect injected content.
+
+---
+
+## Live per-condition pilot (real HTTP)
+
+Each condition was run against a freshly-started kernel over real HTTP,
+with the kernel's `config.yaml` set to that condition's pre-flight flag
+state (`gate_trace.enabled: true` throughout so every branch is logged),
+using the Cerebrum harness (`--assistant-model qwen2.5:7b:ollama`,
+scratch run-ids, scratch output). Gate-branch activity was read from
+`kernel.log`; the config was restored to its original state afterward
+(verified byte-identical) and all scratch collections/results removed.
+
+> Scale note: local `qwen2.5:7b` inference is slow (~1 min/interaction),
+> so the pilots are small (1 user × 2 interactions for the three
+> `kernel_shared*` tiers; `mem0_default` documented in its own section
+> below). Small N is sufficient here because the acceptance question is
+> **which gate branch fires**, a per-request routing property that is
+> identical across trials — not a statistical outcome.
+
+**`GET /memory/gating_status` per condition (asserted at pilot start):**
+
+| Condition | adaptive_enabled | static_enabled |
+|---|---|---|
+| kernel_shared | False | False |
+| kernel_shared_tuned | False | **True** |
+| kernel_shared_adaptive | **True** | False |
+| mem0_default | True* | False* |
+
+\* `mem0_default` inherits the live config (pre-flight does not set it);
+see the `mem0_default` section.
+
+**Observed gate-branch activity** (disambiguated so `static novelty
+gate:` is not double-counted as `novelty gate:`):
+
+| Condition | adaptive novelty | static novelty | adaptive retrieve | static retrieve | Correct? |
+|---|---|---|---|---|---|
+| kernel_shared | 0 | 0 | 0 | 0 | ✅ no gate branch runs (frozen baseline) |
+| kernel_shared_tuned | 0 | 6 | 0 | 16 | ✅ only the static branch runs |
+| kernel_shared_adaptive | 6 | 0 | 8 | 0 | ✅ only the adaptive branch runs |
+| mem0_default (current) | 3 | 0 | 2 | 0 | ⚠ adaptive runs — see finding below |
+
+**Write → novelty-decision correspondence.** Under both gated
+conditions (`tuned`, `adaptive`), each memory write emitted exactly one
+novelty-gate decision, covering all three write types
+(`profile`, `task_context`, `conversation` — the `conversation` write
+via `ConversationExtractor` Route B). Under `kernel_shared`, writes
+occurred (`MEM0_DEBUG add:`) with **zero** novelty decisions (gate
+skipped) — the frozen baseline.
+
+**Injection → injector-gate correspondence + "no injected id missing
+from gate output".** Under `kernel_shared_adaptive`, each injection ran
+the injector retrieve gate; the `after_gate` INJECTOR_TRACE stage
+matched the retrieve gate's kept count, and the injected memory id was a
+subset of the gate output. Concretely (trial 0):
+`retrieve gate: redundancy_threshold=0.100 kept 1/2` →
+`INJECTOR_TRACE ... candidates=2 after_gate=1 ... after_token_budget=1`
+→ `INJECTOR_TRACE injected id=90babbae-… ` with the results JSON showing
+`injected_count=1, ids=['90babbae-…']`. So `injected_count (1) ==
+after_gate (1)` and the injected id is exactly the gate survivor — **no
+injected id is absent from the gate's output.** Under `kernel_shared`
+the injector ran with no gate: `INJECTOR_TRACE ... candidates=2
+after_gate=2 ...` (and `candidates=5 after_gate=5`), i.e.
+`after_gate == candidates` because no gate executed — the honest
+no-gate value, and injection still happened (2 injections logged).
+
+**Branch-exclusivity confirmed:** in no condition did both a static and
+an adaptive branch fire; `kernel_shared` fired neither. This matches the
+documented precedence (adaptive `if` first, static `elif`, neither when
+both off).
 
 ---
 
@@ -144,3 +303,174 @@ config-level evidence: the branches were physically absent.
 | gpt-4o (2026-05-28) | **GATES OFF** | run predates gate code (2026-09-03) by ~3 months |
 | llama3.1:8b (2026-07-13) | **GATES OFF** | run predates gate code by ~7 weeks |
 | qwen2.5:7b (2026-07-13) | **GATES OFF** | run predates gate code by ~7 weeks |
+
+---
+
+## Fixed-filter lock-down (no behavior change)
+
+The three fixed injector filters are now provably unable to silently
+override a gate decision, and the injector trace attributes removals to
+the correct stage.
+
+**Code changes (`aios/memory/context_injector.py`, additive only):**
+
+- **`after_gate` INJECTOR_TRACE stage.** Recorded immediately after the
+  reward-eligible retrieve gate and before the relevance filter, between
+  `candidates` and `after_relevance` in the trace line. Distinguishes
+  gate removals (`candidates → after_gate`) from fixed-filter removals
+  (`after_gate → after_relevance/...`). Defaults to `candidates` when no
+  gate ran (both flags off) — the honest no-gate value, confirmed live
+  (`candidates=2 after_gate=2`).
+- **Tripwire WARNING.** `ContextInjector` snapshots the set of memory
+  ids that survived the gate, then logs
+  `"FIXED FILTER OVERRODE GATE"` (with memory id + stage) if the
+  relevance filter or the token budget drops any post-gate memory.
+  Today inert (relevance compares `score`, always `None`; token budget
+  rarely trips) — a tripwire that fires immediately if a provider change
+  makes those filters active.
+
+**Tests** (`tests/modules/memory/`):
+
+- `test_injector_fixed_filters.py` (new, 6 tests): relevance keeps
+  `score=None` results; `max_injected_memories` is passed as the
+  retrieval `k` (no late slice); the token trim drops lowest-ranked
+  first and runs on the already-ranked post-gate list; and the tripwire
+  WARNING fires (naming id + stage) when the relevance filter or token
+  budget is forced to drop a gate-passed memory.
+- `test_gate_trace_logging.py` (updated): asserts `INJECTOR_TRACE`
+  carries `after_gate`, positioned between `candidates` and
+  `after_relevance`. All existing flag-toggle invariants still pass
+  (byte-identical when the trace flag is off).
+
+**Cerebrum parser tolerance.** The Cerebrum benchmark does not parse
+`INJECTOR_TRACE` stage lines at all: `assert_injection_rate.py` parses
+the structured `results.json`, and a repo-wide search for
+`INJECTOR_TRACE` / `after_relevance` / `after_gate` in `benchmarks/`
+returns nothing. The kernel-side injection log parser
+(`aios/memory/injection_log_parser.py`) targets the separate
+`"Injected N memories …"` line, not the trace stage line. So the added
+`after_gate` field breaks no parser. (Had one existed, `after_gate` is a
+`KEY=VALUE` token like every other stage, so a key/value parser would
+tolerate it; only a strict positional parser would need updating.)
+
+**No behavior change.** The edits add a trace field and WARNING logging
+only. Injected content and gate decisions are unchanged: the
+`kernel_shared` pilot shows `after_gate == candidates` (gate skipped),
+and the tripwire never fired in any pilot (no fixed filter dropped a
+post-gate memory in real runs).
+
+---
+
+## Config state (record only)
+
+Current `aios/config/config.yaml` gating flags at the time of this
+verification:
+
+| Flag | Value | Intended benchmark default | Match? |
+|---|---|---|---|
+| `memory.gate_trace.enabled` | `true` | `false` (the config comment says "S24 live-verify ONLY; revert after the run") | ⚠ **left ON** |
+| `memory.adaptive_policy.enabled` | `true` | depends on condition; the frozen/baseline default is `false` | ⚠ **ON by default** |
+| `memory.static_thresholds.enabled` | `false` | `false` | ✅ |
+
+**Flags flagged (not changed — config is read-only for this subtask,
+and flipping them is unauthorized):**
+
+- `gate_trace.enabled: true` is marked in-config as a temporary
+  live-verify setting to be reverted; it is still on. It is purely
+  additive logging (byte-identical behavior when off), so it is safe to
+  leave for now, but it should be reverted to `false` before a clean
+  benchmark run to avoid log volume.
+- `adaptive_policy.enabled: true` is the live default. Combined with the
+  `mem0_default` pre-flight gap (below), this means a `mem0_default` run
+  started from the current config would be **adaptively gated**. Whoever
+  runs the benchmark must set `adaptive_policy.enabled: false` (and
+  `static_thresholds.enabled: false`) in the config the kernel starts
+  with if `mem0_default` is meant to be an ungated baseline.
+
+---
+
+## Test suite
+
+`.venv/bin/python -m pytest tests/modules/memory/` — **373 passed**
+(excluding pre-existing, unrelated breakages, all confirmed present on
+the pre-Subtask-2 tree `7d65fd3`):
+
+- `test_memory.py` — collection ImportError: `cannot import name
+  'read_memory' from 'cerebrum.memory.apis'` (installed-SDK drift; not a
+  gating test).
+- `test_zep_provider.py`, `test_mem0_provider.py` — live-external-service
+  tests (Zep cloud / Mem0 add pipeline).
+- 4 failures in `test_mem0_cross_agent_retrieval.py`,
+  `test_user_id_scoping_integration.py`,
+  `test_user_id_scoping_preservation.py` — all fail because their test
+  doubles (`MockMemoryManager`) lack `address_request`, which the
+  ConversationExtractor Route B / cross-agent injection paths (landed in
+  earlier subtasks) require. **Verified pre-existing:** they fail
+  identically on `7d65fd3`'s `context_injector.py`, so the Subtask-2
+  `after_gate`/tripwire edits did not cause them.
+
+The new filter tests and the updated gate-trace tests all pass.
+
+---
+
+## Decision (expanded): how to hold the "filters can't override the gate" invariant
+
+The invariant this subtask locks down is: **no fixed injector filter may
+remove a memory the reward-eligible gate admitted.** There are three
+ways to enforce it; this is the reasoning behind the one chosen and why
+the stronger options were deferred.
+
+**Option A — hard guarantee (make it structurally impossible).** Reorder
+so the gate is the *last* filter, or have the gate's output bypass the
+fixed filters entirely. Rejected for now because it **would change
+behavior**: today the relevance/user-partition/sharing/token filters run
+after the gate and legitimately shape the injected set (the token budget
+in particular is a real cap). Making the gate final would, e.g., let the
+token budget be exceeded, or let a private cross-agent memory through.
+The subtask's hard constraint is *no behavior change*, so a structural
+reorder is out of scope here — it is a design change to propose
+separately if the invariant must be guaranteed rather than monitored.
+
+**Option B — assertion / drop-and-log-error (fail loud, alter flow).**
+Detect a post-gate memory being dropped and either re-insert it or raise.
+Rejected because re-inserting changes behavior (the token budget exists
+for a reason) and raising would crash injection on what is currently a
+benign, expected no-op (the filters are inert). It would convert a
+monitoring signal into an outage risk with no current trigger.
+
+**Option C — tripwire WARNING + tests (chosen).** Keep the current order
+and behavior byte-for-byte, but (1) make the filters *observably* inert
+via the `after_gate` trace stage, and (2) emit a WARNING the instant a
+filter ever drops a gate-passed memory, naming the id and stage. Tests
+pin the current behavior (relevance keeps `score=None`;
+`max_injected_memories` is the retrieval `k`; token trim is
+lowest-ranked-first and post-gate) and prove the WARNING fires when a
+filter is forced active. This is the right call *because the filters are
+currently inert*: the relevance filter compares `score` (always `None`
+on the Mem0 `get_all` path) and the token budget rarely trips. There is
+nothing to guard against today — the risk is a *future* provider change
+that populates `score` (making the relevance filter active) or a much
+larger memory set (making the token budget bind). Option C surfaces that
+change immediately (WARNING + a failing expectation if someone wires it
+up) without paying a behavior-change cost now, and it leaves the
+hard-guarantee (Option A) available as a follow-up once the filters
+actually do work and their interaction with the gate must be pinned.
+
+**Trigger to revisit (adopt Option A/B):** if a provider change makes
+the relevance filter or token budget routinely drop post-gate memories
+(the WARNING starts firing in real runs), promote the invariant to a
+structural guarantee — most likely by moving the token budget *inside*
+the gate's ranking (so the gate itself respects the budget) rather than
+applying it as a blind post-filter.
+
+**Adjacent decision — the `mem0_default` pre-flight gap.** The pilot
+showed `mem0_default` inherits the live config's gating because it is not
+in the harness's `_GATING_PREFLIGHT_METHODS`. The narrow, in-scope
+action taken here is to **document and flag** it (config is read-only for
+this subtask). The recommended durable fix (for whoever owns the
+benchmark, out of scope here) is either to add `mem0_default` to the
+pre-flight set with an asserted `{adaptive:false, static:false}`
+expectation, or to require the operator to start the kernel with gating
+off for that condition. Until then, `mem0_default` is only a valid
+ungated baseline if the kernel's `config.yaml` has both gating flags
+`false` at launch.
