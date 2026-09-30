@@ -1568,11 +1568,6 @@ class MemoryManager:
 
             resp = None
             try:
-                with open("/tmp/per_user_proof.txt", "a") as _f:
-                    _f.write(
-                        f"provider type={type(self.provider).__name__} "
-                        f"module={type(self.provider).__module__}\n"
-                    )
                 resp = self.provider.add_memory(memory_note)
                 # Native-mode: surface the extraction-LLM token usage the
                 # provider captured for THIS add on the syscall, so
