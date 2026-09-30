@@ -1712,3 +1712,21 @@ class Mem0Provider(MemoryProvider):
         # Mem0 client doesn't require explicit cleanup
         # but we reset the client reference
         self.client = None
+
+    def count_user_memories(self, user_id: str) -> int:
+        """Ungated stored-memory count for ``user_id`` via ``get_all``.
+
+        Overrides the base default (which would run a raw retrieval) with
+        the cheaper direct Mem0 ``get_all(filters={"user_id": ...})`` on
+        the per-user collection — the same ungated path the write-time
+        diagnostic uses. This is the episode ``store_count`` metric; it
+        NEVER routes through the gated retrieve path, so a retrieve gate
+        dropping everything still reports the true stored count. Returns
+        0 on any error (best-effort).
+        """
+        try:
+            client = self._get_client_for_user(user_id)
+            raw = client.get_all(filters={"user_id": user_id})
+            return len(self._normalize_get_all_result(raw))
+        except Exception:  # pragma: no cover - defensive
+            return 0

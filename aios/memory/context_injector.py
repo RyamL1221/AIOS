@@ -60,6 +60,7 @@ class ContextInjector:
         query: LLMQuery,
         user_id: Optional[str] = None,
         trial_id: Optional[str] = None,
+        run_id: Optional[str] = None,
     ) -> "tuple[LLMQuery, dict]":
         """Retrieve relevant memories and prepend as a system
         message, returning diagnostics alongside the query.
@@ -179,6 +180,10 @@ class ContextInjector:
             # only; the gate call below is still record_decisions=False.
             if trial_id is not None:
                 mem_query_params["trial_id"] = trial_id
+            # Thread run_id (Subtask 8) so the retrieve-gate episode
+            # event scopes to the harness run (mirrors trial_id).
+            if run_id is not None:
+                mem_query_params["run_id"] = run_id
             mem_query = MemoryQuery(
                 operation_type="retrieve_memory",
                 params=mem_query_params,
@@ -371,6 +376,11 @@ class ContextInjector:
                 mem_query.params.get("trial_id"),
             )
             mm = self.memory_manager
+            # Snapshot the merged candidate set BEFORE the gate so the
+            # episode ``retrieval`` + ``injection`` events can report the
+            # candidates and the ids the gate removed (Subtask 8). Copy
+            # is shallow (dicts are read-only here).
+            _pre_gate_results = list(results)
             # Retrieve gate via the pluggable gate policy (Subtask 6).
             # ``_gates_active()`` folds in the native-mode bypass and the
             # NonePolicy baseline, so when neither applies the injection
@@ -391,6 +401,19 @@ class ContextInjector:
                     len(results),
                     diagnostics["candidate_count"],
                 )
+
+            # Episode ``retrieval`` event (Subtask 8): the merged
+            # candidates and the ids the retrieve gate kept. Best-effort
+            # no-op on golden-harness managers (no _episode_logger).
+            self._log_retrieval_episode(
+                user_id=derived_user_id,
+                trial_id=trial_id,
+                run_id=run_id,
+                query=query,
+                user_text=user_text,
+                candidates=_pre_gate_results,
+                kept=results,
+            )
 
             # ``after_gate`` trace stage (Subtask 2): the memory set that
             # SURVIVED the reward-eligible retrieve gate, recorded BEFORE
@@ -695,6 +718,21 @@ class ContextInjector:
                     agent_name, resolved_user_id, _gt_stages, filtered,
                 )
                 diagnostics["injected_memories"] = injected_list
+
+            # Episode ``injection`` event (Subtask 8). Best-effort no-op
+            # when the manager has no wired episode logger (golden
+            # harness). Records the injected ids+texts, the memory-block
+            # text + its fixed-tokenizer count, and best-effort
+            # redundancy drops (ids the gate removed from the merged set).
+            self._log_injection_episode(
+                agent_name=agent_name,
+                user_id=derived_user_id,
+                trial_id=trial_id,
+                run_id=run_id,
+                query=query,
+                injected=filtered,
+                block_text=block,
+            )
             return (query, diagnostics)
 
         except Exception:
@@ -713,6 +751,92 @@ class ContextInjector:
                     diagnostics["prompt_tokens_before"]
                 )
             return (query, diagnostics)
+
+    # ------------------------------------------------------------------
+    # Episode-log emission (Subtask 8) — best-effort, never raises
+    # ------------------------------------------------------------------
+    def _episode_logger(self):
+        """Return the manager's wired episode logger, or None.
+
+        None on managers built via ``__new__`` (golden harness), so the
+        emitters below are pure no-ops there and injection stays
+        byte-for-byte unchanged for the golden equivalence tests.
+        """
+        el = getattr(self.memory_manager, "_episode_logger", None)
+        if el is None or not getattr(el, "enabled", False):
+            return None
+        return el
+
+    def _episode_llm_core(self):
+        return getattr(self.memory_manager, "_latest_llm_core", None)
+
+    def _log_retrieval_episode(
+        self, *, user_id, trial_id, run_id, query, user_text,
+        candidates, kept,
+    ) -> None:
+        el = self._episode_logger()
+        if el is None:
+            return
+        try:
+            from aios.memory.learner.episodes import count_tokens
+
+            cand = []
+            for m in candidates:
+                if not isinstance(m, dict):
+                    continue
+                cand.append({
+                    "id": m.get("memory_id") or m.get("id"),
+                    # The value the gate compared against (gate scale).
+                    "score": m.get("similarity"),
+                    # Raw cosine where the provider exposes it.
+                    "raw_cosine": m.get("raw_cosine"),
+                })
+            kept_ids = [
+                (m.get("memory_id") or m.get("id"))
+                for m in kept if isinstance(m, dict)
+            ]
+            el.log_retrieval(
+                run_id=run_id, trial_id=trial_id, user_id=user_id,
+                llm_core=self._episode_llm_core(),
+                query_tokens=count_tokens(user_text),
+                candidates=cand, kept_ids=kept_ids,
+                threshold=None,
+            )
+        except Exception:  # pragma: no cover - defensive
+            pass
+
+    def _log_injection_episode(
+        self, *, agent_name, user_id, trial_id, run_id, query,
+        injected, block_text,
+    ) -> None:
+        el = self._episode_logger()
+        if el is None:
+            return
+        try:
+            from aios.memory.learner.episodes import count_tokens
+
+            injected_payload = []
+            for m in injected:
+                if not isinstance(m, dict):
+                    continue
+                injected_payload.append({
+                    "id": m.get("memory_id") or m.get("id"),
+                    "text": m.get("content", ""),
+                })
+            el.log_injection(
+                run_id=run_id, trial_id=trial_id, user_id=user_id,
+                llm_core=self._episode_llm_core(),
+                injected=injected_payload,
+                # Redundancy-drop detail is not exposed by the gate
+                # return (the drop pairing lives inside the gate). Left
+                # empty here; the retrieval event's candidates-vs-kept
+                # already shows which ids the gate removed.
+                redundancy_drops=[],
+                memory_block_text=block_text,
+                memory_block_tokens=count_tokens(block_text),
+            )
+        except Exception:  # pragma: no cover - defensive
+            pass
 
     def _trace_injector(self, agent_name, resolved_user_id, stages,
                         injected):

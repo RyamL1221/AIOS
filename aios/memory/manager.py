@@ -171,6 +171,16 @@ class MemoryManager:
         self.gate_policy, self._gate_policy_mode = build_gate_policy(
             memory_config
         )
+
+        # --- Episode logger (Subtask 8) ---
+        # Run-scoped JSONL episode log. Built from ``memory.episode_log``.
+        # Only present on a fully-constructed manager: managers built via
+        # ``__new__`` (golden-test harnesses) never set this attribute, so
+        # every emit site reads ``getattr(self, "_episode_logger", None)``
+        # and is a no-op there — keeping gate-path log output byte-for-
+        # byte unchanged for the golden equivalence tests.
+        from aios.memory.learner.episodes import get_episode_logger
+        self._episode_logger = get_episode_logger(memory_config)
         # Thread the opt-in trace flag into the policy (used by the
         # LinUCB write-side TRACE lines).
         if hasattr(self.gate_policy, "_gate_trace_enabled"):
@@ -502,6 +512,155 @@ class MemoryManager:
         if meta.get("trial_id"):
             return str(meta["trial_id"])
         return None
+
+    @staticmethod
+    def _extract_run_id(query) -> Optional[str]:
+        """Read the benchmark run id from a query's params/metadata.
+
+        Mirrors ``_extract_trial_id``: looks in ``params["run_id"]`` then
+        ``params["metadata"]["run_id"]``. Returns ``None`` when absent
+        (the episode logger then falls back to the kernel per-process
+        run id). Used only to scope episode-log events (Subtask 8); does
+        NOT affect any gate decision or reward attribution.
+        """
+        params = getattr(query, "params", {}) or {}
+        if params.get("run_id"):
+            return str(params["run_id"])
+        meta = params.get("metadata", {}) or {}
+        if meta.get("run_id"):
+            return str(meta["run_id"])
+        return None
+
+    @staticmethod
+    def _build_extraction_tokens(memory_note, extraction_usage):
+        """Build the episode ``write`` event's ``extraction_tokens``
+        payload (Subtask 8), or ``None`` in kernel mode.
+
+        ``extraction_usage`` is the provider's ``_last_extraction_usage``
+        dict (native mode only). It carries the PRIMARY fixed-tokenizer
+        ``prompt_logical_tokens`` and the SECONDARY provider-reported
+        ``prompt_tokens`` / ``completion_tokens`` / ``total_tokens``.
+        Returns None when there is no native extraction usage.
+        """
+        if not extraction_usage:
+            return None
+        return {
+            # PRIMARY (fixed tokenizer, full extraction prompt).
+            "prompt_logical_tokens": extraction_usage.get(
+                "prompt_logical_tokens", 0
+            ),
+            # SECONDARY (provider-reported).
+            "provider_prompt_tokens": extraction_usage.get(
+                "prompt_tokens"
+            ),
+            "provider_completion_tokens": extraction_usage.get(
+                "completion_tokens"
+            ),
+            "provider_total_tokens": extraction_usage.get(
+                "total_tokens"
+            ),
+            "call_count": extraction_usage.get("call_count"),
+            "estimated": extraction_usage.get("estimated"),
+        }
+
+    def _log_reward_episode(
+        self, trial_metadata: Dict[str, Any], reward_value
+    ) -> None:
+        """Emit the episode ``reward`` event (Subtask 8) from
+        ``report_reward``.
+
+        Reads run_id / trial_id / user_id / llm_core / judge_scores /
+        missing_facts from ``trial_metadata`` (all optional). No-op on a
+        manager without a wired episode logger.
+        """
+        el = getattr(self, "_episode_logger", None)
+        if el is None or not getattr(el, "enabled", False):
+            return
+        try:
+            el.log_reward(
+                run_id=trial_metadata.get("run_id"),
+                trial_id=trial_metadata.get("trial_id"),
+                user_id=trial_metadata.get("user_id"),
+                llm_core=trial_metadata.get("llm_core"),
+                reward_value=reward_value,
+                judge_scores=trial_metadata.get("judge_scores"),
+                missing_facts=trial_metadata.get("missing_facts"),
+            )
+        except Exception:  # pragma: no cover - defensive
+            pass
+
+    def _log_store_count_episode(
+        self, trial_metadata: Dict[str, Any]
+    ) -> None:
+        """Emit the episode ``store_count`` event (Subtask 8).
+
+        Counts the user's stored memories via the provider's UNGATED
+        ``count_user_memories`` (never gated retrieval), so a retrieve
+        gate that drops everything still reports the true stored count.
+        No-op without a wired episode logger or a user_id.
+        """
+        el = getattr(self, "_episode_logger", None)
+        if el is None or not getattr(el, "enabled", False):
+            return
+        user_id = trial_metadata.get("user_id")
+        if not user_id:
+            return
+        try:
+            stored = self.provider.count_user_memories(user_id)
+            el.log_store_count(
+                run_id=trial_metadata.get("run_id"),
+                trial_id=trial_metadata.get("trial_id"),
+                user_id=user_id,
+                llm_core=trial_metadata.get("llm_core"),
+                stored_count=stored,
+            )
+        except Exception:  # pragma: no cover - defensive
+            pass
+
+    def _log_write_episode(
+        self, *, query, memory_note, novelty_decision,
+        decision: str, memory_id, user_id,
+        extraction_tokens=None,
+    ) -> None:
+        """Emit the episode ``write`` event (Subtask 8).
+
+        Best-effort and gated on a wired episode logger: managers built
+        via ``__new__`` (golden harness) have no ``_episode_logger``, so
+        this is a pure no-op there. Reads the novelty gate's threshold /
+        max_sim off the decision handle when present.
+        """
+        el = getattr(self, "_episode_logger", None)
+        if el is None or not getattr(el, "enabled", False):
+            return
+        try:
+            from aios.memory.learner.episodes import count_tokens
+
+            handle = getattr(novelty_decision, "handle", None)
+            max_sim = getattr(novelty_decision, "max_sim", None)
+            threshold = getattr(novelty_decision, "threshold", None)
+            # Novelty handle layout (see manager recording block):
+            # [.., 4]=max_sim, [5]=threshold when present.
+            if handle and len(handle) > 5:
+                max_sim = handle[4] if max_sim is None else max_sim
+                threshold = handle[5] if threshold is None else threshold
+            el.log_write(
+                run_id=self._extract_run_id(query),
+                trial_id=self._extract_trial_id(query),
+                user_id=user_id,
+                llm_core=self._resolve_llm_core(query),
+                memory_type=self._note_task_type(memory_note),
+                gate="novelty",
+                threshold=threshold,
+                max_sim=max_sim,
+                decision=decision,
+                memory_id=memory_id,
+                content_tokens=count_tokens(
+                    getattr(memory_note, "content", "") or ""
+                ),
+                extraction_tokens=extraction_tokens,
+            )
+        except Exception:  # pragma: no cover - defensive
+            pass
 
     def _novelty_gate_admits(
         self, memory_note, user_id: Optional[str], query=None
@@ -1314,6 +1473,12 @@ class MemoryManager:
                         getattr(self.gate_policy, "reject_label", ""),
                         barrier_user_id,
                     )
+                    self._log_write_episode(
+                        query=query, memory_note=memory_note,
+                        novelty_decision=novelty_decision,
+                        decision="reject", memory_id=None,
+                        user_id=barrier_user_id,
+                    )
                     return MemoryResponse(
                         success=True, memory_id=None
                     )
@@ -1413,6 +1578,27 @@ class MemoryManager:
                                 _arm,
                                 _forced,
                             )
+                # Episode ``write`` event (Subtask 8). ``admit`` when the
+                # provider stored it (memory_id present); build the
+                # extraction-token payload (native mode) combining the
+                # fixed-tokenizer prompt count (primary) with the
+                # provider-reported usage (secondary). Best-effort no-op
+                # on __new__-built managers.
+                _stored_id = (
+                    getattr(resp, "memory_id", None)
+                    if resp is not None else None
+                )
+                _extraction_payload = self._build_extraction_tokens(
+                    memory_note, _extraction_usage
+                )
+                self._log_write_episode(
+                    query=query, memory_note=memory_note,
+                    novelty_decision=novelty_decision,
+                    decision="admit" if _stored_id else "reject",
+                    memory_id=_stored_id,
+                    user_id=barrier_user_id,
+                    extraction_tokens=_extraction_payload,
+                )
                 return resp
             finally:
                 # ``finally`` guarantees waiters are notified even
@@ -1619,6 +1805,12 @@ class MemoryManager:
                 empty dict when omitted.
         """
         trial_metadata = trial_metadata or {}
+        # Episode ``reward`` + ``store_count`` events (Subtask 8). Both
+        # fire for every policy mode. store_count is the ungated
+        # memories-written metric (counted directly from the store).
+        # No-op on __new__-built managers (no _episode_logger).
+        self._log_reward_episode(trial_metadata, reward_value)
+        self._log_store_count_episode(trial_metadata)
         logger.info(
             "report_reward: memory_ids_involved=%s, reward_value=%s, "
             "trial_metadata=%s",

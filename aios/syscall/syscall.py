@@ -731,6 +731,43 @@ class SyscallExecutor:
                 return msg.get("content")
         return None
 
+    def _log_response_episode(
+        self, *, run_id, trial_id, user_id, llm_core,
+        assistant_msg, llm_response,
+    ) -> None:
+        """Emit the episode ``response`` event (Subtask 8).
+
+        Records the assistant response text, the model, and the
+        provider-reported prompt/completion tokens (secondary metric,
+        sourced from the syscall ``token_usage`` sibling). Best-effort:
+        any failure is swallowed by the episode logger and never affects
+        the request path.
+        """
+        try:
+            from aios.memory.learner.episodes import get_episode_logger
+
+            el = get_episode_logger()
+            if not el.enabled:
+                return
+            text = ""
+            if assistant_msg is not None:
+                text = str(assistant_msg)
+            usage = llm_response.get("token_usage") or {}
+            el.log_response(
+                run_id=run_id,
+                trial_id=trial_id,
+                user_id=user_id,
+                llm_core=llm_core,
+                response_text=text,
+                model=llm_core,
+                provider_prompt_tokens=usage.get("prompt_tokens"),
+                provider_completion_tokens=usage.get(
+                    "completion_tokens"
+                ),
+            )
+        except Exception:  # pragma: no cover - defensive
+            pass
+
     def execute_request(self, agent_name: str, query: Any) -> Dict[str, Any]:
         """
         Execute a request based on its type.
@@ -774,11 +811,18 @@ class SyscallExecutor:
                     request_trial_id = getattr(
                         query, "_request_trial_id", None
                     )
+                    # Per-request run_id (Subtask 8) for episode-log
+                    # scoping. None in live chat → episode logger falls
+                    # back to the kernel per-process run id.
+                    request_run_id = getattr(
+                        query, "_request_run_id", None
+                    )
                     query, injection_diag = (
                         self.context_injector.inject(
                             agent_name, query,
                             user_id=request_user_id,
                             trial_id=request_trial_id,
+                            run_id=request_run_id,
                         )
                     )
                     logger.debug(
@@ -788,44 +832,48 @@ class SyscallExecutor:
 
                 llm_response = self.execute_llm_syscall(agent_name, query)
 
-                # Conversation extraction (after LLM call, async)
-                if (self.conversation_extractor
-                        and query.action_type == "chat"):
+                # Conversation extraction (after LLM call, async) +
+                # episode response logging.
+                if query.action_type == "chat":
                     user_msg = self._get_latest_user_message(query.messages)
                     assistant_msg = llm_response.get("response")
                     if hasattr(assistant_msg, "response_message"):
                         assistant_msg = assistant_msg.response_message
-                    if user_msg and assistant_msg:
-                        # Propagate the real user_id resolved
-                        # during injection so the conversation
-                        # memory lands in the correct Mem0 scope.
-                        resolved_uid = (
-                            injection_diag.get(
-                                "resolved_user_id"
-                            )
-                            if self.context_injector
-                            else None
+                    # Propagate the real user_id resolved during
+                    # injection so downstream writes land in the correct
+                    # Mem0 scope. Available whether or not extraction runs.
+                    resolved_uid = (
+                        injection_diag.get("resolved_user_id")
+                        if self.context_injector
+                        else None
+                    )
+                    request_trial_id = getattr(
+                        query, "_request_trial_id", None
+                    )
+                    # run_id (Subtask 8): the extractor's conversation
+                    # write is a separate episode-log write event and the
+                    # response event both scope to this run file.
+                    request_run_id = getattr(
+                        query, "_request_run_id", None
+                    )
+                    llms = getattr(query, "llms", None)
+                    _model = None
+                    if llms:
+                        primary = (
+                            llms[0] if isinstance(llms, list) else None
                         )
-                        # Thread the originating request's trial_id and
-                        # the run's model into the extractor (Subtask 4).
+                        _model = (
+                            (primary or {}).get("name")
+                            if primary else None
+                        )
+                    if (
+                        self.conversation_extractor
+                        and user_msg
+                        and assistant_msg
+                    ):
                         # ContextVars do NOT cross into the extractor's
-                        # daemon thread, so these must be passed as
-                        # explicit args. trial_id comes from the chat
-                        # request envelope; llm_core is the primary model
-                        # of this chat query (the run's model-under-test).
-                        request_trial_id = getattr(
-                            query, "_request_trial_id", None
-                        )
-                        llms = getattr(query, "llms", None)
-                        _model = None
-                        if llms:
-                            primary = (
-                                llms[0] if isinstance(llms, list) else None
-                            )
-                            _model = (
-                                (primary or {}).get("name")
-                                if primary else None
-                            )
+                        # daemon thread, so trial_id/llm_core/run_id are
+                        # passed explicitly (Subtask 4 + 8).
                         self.conversation_extractor.extract_async(
                             agent_name,
                             user_msg,
@@ -833,7 +881,21 @@ class SyscallExecutor:
                             user_id=resolved_uid,
                             trial_id=request_trial_id,
                             llm_core=_model,
+                            run_id=request_run_id,
                         )
+
+                    # Episode-log the response event (Subtask 8): the
+                    # chat-request site where model, response text, and
+                    # provider token usage are all available. Best-effort;
+                    # never affects the request path.
+                    self._log_response_episode(
+                        run_id=request_run_id,
+                        trial_id=request_trial_id,
+                        user_id=resolved_uid,
+                        llm_core=_model,
+                        assistant_msg=assistant_msg,
+                        llm_response=llm_response,
+                    )
 
                 # Surface kernel injection diagnostics on the response
                 # envelope as a top-level sibling (Option D, DESIGN_S19

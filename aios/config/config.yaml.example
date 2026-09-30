@@ -101,6 +101,17 @@ memory:
     sidecar_path: ".aios_state/gate_learner.sqlite"
     namespace: "default"
 
+  # Run-scoped episode log (Subtask 8). Append-only JSONL at
+  # <dir>/<run_id>.jsonl, one line per event (write / retrieval /
+  # injection / response / reward / store_count), separate from
+  # kernel.log (which is overwritten on restart). Records everything the
+  # learner + evaluation need per trial, with per-source token
+  # accounting (fixed tiktoken cl100k_base primary; provider usage
+  # secondary). Never affects the request path.
+  episode_log:
+    enabled: true
+    dir: "logs/episodes"
+
   # Personalization settings (all opt-in, disabled by default)
   # auto_extract: saves conversation turns as memories after each chat LLM call
   # auto_inject: retrieves relevant memories and prepends them before each chat LLM call

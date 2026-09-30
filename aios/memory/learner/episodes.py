@@ -1,0 +1,451 @@
+"""Run-scoped episode logging + per-source token accounting (Subtask 8).
+
+An append-only, event-sourced JSONL log of everything the learner and
+the evaluation need about each trial, written to
+``logs/episodes/<run_id>.jsonl`` — SEPARATE from ``kernel.log`` (which is
+overwritten on restart). One line per event; events for a trial arrive
+at different times (the ConversationExtractor writes after the response,
+the reward arrives after judging), so records are NOT assembled at write
+time — a downstream fold (``scripts/episodes.py``) reconstructs per-trial
+rows from the event stream.
+
+TOKEN-ACCOUNTING CONVENTION (authoritative; later subtasks follow this):
+
+* PRIMARY metric = **logical tokens**, counted with ONE fixed tokenizer
+  (``tiktoken`` ``cl100k_base``) via :func:`count_tokens`. Applied to:
+  - the injected memory block,
+  - native Mem0 extraction prompts (the full prompt text),
+  - any future kernel-side memory LLM calls (fact typing, consolidation,
+    hot-set summarization).
+  A single fixed tokenizer makes token cost comparable across models and
+  providers regardless of each backend's own tokenizer.
+* SECONDARY metric = **provider-reported usage** (prompt/completion/total
+  tokens as the backend reported them), recorded ALONGSIDE the primary
+  count for every call that has it (e.g. ``response`` provider usage,
+  native extraction provider usage).
+* EXCLUDED from system cost: the judge and harness-side synthetic data
+  generation — those are EVALUATION costs, not system costs, and are
+  never counted here.
+
+Six event types (``event`` field): ``write``, ``retrieval``,
+``injection``, ``response``, ``reward``, ``store_count``. Every event
+carries the common envelope: ``run_id``, ``trial_id``, ``user_id``,
+``llm_core``, ``event``, ``ts`` (epoch seconds).
+
+Reliability contract: writes are thread-safe (one lock per logger),
+flushed per event, and NEVER raise into the request path — any failure
+is logged at WARNING (to the ``episode_log`` logger, which is NOT under
+the ``aios.*`` tree the golden tests capture) and swallowed.
+
+In-process subscriber hook: :meth:`EpisodeLogger.subscribe` registers a
+callback invoked with each event dict (best-effort). Subtask 12 consumes
+events this way; there are no subscribers in Subtask 8.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+# Internal-warning logger. Deliberately NOT under the ``aios.*`` tree:
+# the gate-policy golden test captures every ``aios.*`` record, and a
+# new episode-logging warning there would break byte-for-byte log
+# equivalence. Episode EVENTS go to JSONL, not to this logger.
+logger = logging.getLogger("episode_log")
+
+
+# --------------------------------------------------------------------------
+# Fixed-tokenizer token counting (PRIMARY metric)
+# --------------------------------------------------------------------------
+_ENCODER = None
+_ENCODER_LOCK = threading.Lock()
+
+
+def _get_encoder():
+    """Lazily construct and cache the fixed ``cl100k_base`` encoder."""
+    global _ENCODER
+    if _ENCODER is None:
+        with _ENCODER_LOCK:
+            if _ENCODER is None:
+                import tiktoken
+
+                _ENCODER = tiktoken.get_encoding("cl100k_base")
+    return _ENCODER
+
+
+def count_tokens(text: Optional[str]) -> int:
+    """Logical token count of ``text`` under the fixed ``cl100k_base``
+    tokenizer (the PRIMARY token metric — see the module docstring).
+
+    Returns 0 for ``None``/empty. Never raises: on any tokenizer error
+    it falls back to a rough ~4-chars/token estimate so a token count is
+    always produced (the episode log stays a best-effort accountant).
+    """
+    if not text:
+        return 0
+    try:
+        return len(_get_encoder().encode(text))
+    except Exception:  # pragma: no cover - defensive
+        return max(1, len(text) // 4)
+
+
+# --------------------------------------------------------------------------
+# Episode logger
+# --------------------------------------------------------------------------
+_COMMON_KEYS = ("run_id", "trial_id", "user_id", "llm_core")
+
+# Kernel per-process run id fallback: generated once, used when a request
+# carries no run_id (with a one-time WARNING). Import-time so every
+# logger instance in the process shares it.
+import uuid as _uuid
+
+_KERNEL_RUN_ID = f"kernel-{_uuid.uuid4().hex[:12]}"
+
+
+class EpisodeLogger:
+    """Append-only JSONL episode logger for one process.
+
+    One file per ``run_id`` under ``dir`` (default ``logs/episodes``).
+    A file handle + lock is cached per run_id, so concurrent events for
+    the same run serialize cleanly (no interleaved lines) and events for
+    different runs go to different files.
+    """
+
+    def __init__(
+        self,
+        directory: str = "logs/episodes",
+        enabled: bool = True,
+    ) -> None:
+        self._dir = directory
+        self._enabled = enabled
+        self._lock = threading.Lock()
+        # run_id -> open file handle (append mode, line-buffered)
+        self._handles: Dict[str, Any] = {}
+        self._subscribers: List[Callable[[Dict[str, Any]], None]] = []
+        self._warned_missing_run_id = False
+
+    # ------------------------------------------------------------------
+    # Config / lifecycle
+    # ------------------------------------------------------------------
+    @classmethod
+    def from_config(cls, memory_config: Dict[str, Any]) -> "EpisodeLogger":
+        """Build from the ``memory.episode_log`` config block.
+
+        Keys: ``enabled`` (default True), ``dir`` (default
+        ``logs/episodes``). Missing block → enabled with defaults.
+        """
+        cfg = (memory_config or {}).get("episode_log", {}) or {}
+        enabled = bool(cfg.get("enabled", True))
+        directory = cfg.get("dir", "logs/episodes")
+        return cls(directory=directory, enabled=enabled)
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def subscribe(
+        self, callback: Callable[[Dict[str, Any]], None]
+    ) -> None:
+        """Register an in-process subscriber invoked with each event dict.
+
+        Best-effort: a subscriber that raises is logged and skipped; it
+        never affects the JSONL write or the request path. Subtask 12
+        consumes events this way (no subscribers in Subtask 8).
+        """
+        with self._lock:
+            self._subscribers.append(callback)
+
+    def close(self) -> None:
+        with self._lock:
+            for handle in self._handles.values():
+                try:
+                    handle.close()
+                except Exception:  # pragma: no cover - defensive
+                    pass
+            self._handles.clear()
+
+    # ------------------------------------------------------------------
+    # run_id resolution
+    # ------------------------------------------------------------------
+    def _resolve_run_id(self, run_id: Optional[str]) -> str:
+        """Return ``run_id`` or the kernel per-process fallback.
+
+        Emits a ONE-TIME WARNING (to the non-``aios`` ``episode_log``
+        logger) the first time a request reaches the logger with no
+        run_id, then reuses the fallback silently.
+        """
+        if run_id:
+            return run_id
+        if not self._warned_missing_run_id:
+            self._warned_missing_run_id = True
+            logger.warning(
+                "episode event has no run_id; falling back to the "
+                "kernel per-process run id %r. Requests should carry "
+                "run_id end-to-end (harness --run-id).",
+                _KERNEL_RUN_ID,
+            )
+        return _KERNEL_RUN_ID
+
+    # ------------------------------------------------------------------
+    # Core write
+    # ------------------------------------------------------------------
+    def _handle_for(self, run_id: str):
+        """Return (creating if needed) the append file handle for run_id.
+        Caller must hold ``self._lock``."""
+        handle = self._handles.get(run_id)
+        if handle is None:
+            os.makedirs(self._dir, exist_ok=True)
+            path = os.path.join(self._dir, f"{run_id}.jsonl")
+            handle = open(path, "a", encoding="utf-8")
+            self._handles[run_id] = handle
+        return handle
+
+    def _emit(self, event_type: str, fields: Dict[str, Any]) -> None:
+        """Assemble the common envelope + ``fields`` and append one line.
+
+        Never raises: any failure is logged at WARNING and swallowed so
+        the request path is unaffected.
+        """
+        if not self._enabled:
+            return
+        try:
+            run_id = self._resolve_run_id(fields.get("run_id"))
+            record: Dict[str, Any] = {
+                "event": event_type,
+                "ts": time.time(),
+                "run_id": run_id,
+            }
+            # Common envelope keys (besides run_id, already set).
+            for key in ("trial_id", "user_id", "llm_core"):
+                record[key] = fields.get(key)
+            # Event-specific payload (everything else).
+            for key, value in fields.items():
+                if key in _COMMON_KEYS:
+                    continue
+                record[key] = value
+
+            line = json.dumps(record, ensure_ascii=False, default=str)
+            with self._lock:
+                handle = self._handle_for(run_id)
+                handle.write(line + "\n")
+                handle.flush()
+            self._notify(record)
+        except Exception:  # pragma: no cover - defensive
+            logger.warning(
+                "episode-log write failed for event=%s (swallowed)",
+                event_type,
+                exc_info=True,
+            )
+
+    def _notify(self, record: Dict[str, Any]) -> None:
+        # Snapshot subscribers under the lock, invoke outside it.
+        with self._lock:
+            subs = list(self._subscribers)
+        for cb in subs:
+            try:
+                cb(record)
+            except Exception:  # pragma: no cover - defensive
+                logger.warning(
+                    "episode-log subscriber raised (skipped)",
+                    exc_info=True,
+                )
+
+    # ------------------------------------------------------------------
+    # Event API — one method per event type
+    # ------------------------------------------------------------------
+    def log_write(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        memory_type: Optional[str],
+        gate: Optional[str],
+        threshold: Optional[float],
+        max_sim: Optional[float],
+        decision: str,
+        memory_id: Optional[str],
+        content_tokens: int,
+        extraction_tokens: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """A write decision at the novelty (add) gate.
+
+        ``decision`` is ``"admit"`` or ``"reject"``. ``content_tokens``
+        is the fixed-tokenizer count of the candidate content.
+        ``extraction_tokens`` (native mode only) carries the Mem0
+        extraction usage: fixed-tokenizer ``prompt_tokens`` of the full
+        extraction prompt (primary) plus the provider-reported usage
+        (secondary).
+        """
+        self._emit("write", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "memory_type": memory_type,
+            "gate": gate, "threshold": threshold, "max_sim": max_sim,
+            "decision": decision, "memory_id": memory_id,
+            "content_tokens": content_tokens,
+            "extraction_tokens": extraction_tokens,
+        })
+
+    def log_retrieval(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        query_tokens: int,
+        candidates: List[Dict[str, Any]],
+        kept_ids: List[str],
+        threshold: Optional[float],
+    ) -> None:
+        """Retrieval candidates + gate decision.
+
+        Each candidate dict: ``id``, ``score`` (the value the gate
+        compared against, on the gate's scale) and ``raw_cosine`` where
+        available. ``kept_ids`` are the ids the gate kept; ``threshold``
+        is the similarity threshold applied.
+        """
+        self._emit("retrieval", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "query_tokens": query_tokens,
+            "candidates": candidates, "kept_ids": kept_ids,
+            "threshold": threshold,
+        })
+
+    def log_injection(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        injected: List[Dict[str, Any]],
+        redundancy_drops: List[Dict[str, Any]],
+        memory_block_text: str,
+        memory_block_tokens: int,
+    ) -> None:
+        """What was injected and what was dropped.
+
+        ``injected``: list of ``{id, text}`` actually injected.
+        ``redundancy_drops``: list of ``{dropped_id, kept_id,
+        similarity}``. ``memory_block_text`` is the injected block;
+        ``memory_block_tokens`` is its fixed-tokenizer count (primary).
+        """
+        self._emit("injection", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "injected": injected,
+            "redundancy_drops": redundancy_drops,
+            "memory_block_text": memory_block_text,
+            "memory_block_tokens": memory_block_tokens,
+        })
+
+    def log_response(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        response_text: str,
+        model: Optional[str],
+        provider_prompt_tokens: Optional[int],
+        provider_completion_tokens: Optional[int],
+    ) -> None:
+        """The assistant response + provider-reported usage (secondary).
+
+        Provider prompt/completion tokens are recorded as reported by
+        the backend (``None`` when the backend reports no usage).
+        """
+        self._emit("response", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "response_text": response_text,
+            "model": model,
+            "provider_prompt_tokens": provider_prompt_tokens,
+            "provider_completion_tokens": provider_completion_tokens,
+        })
+
+    def log_reward(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        reward_value: Optional[float],
+        judge_scores: Optional[Dict[str, Any]] = None,
+        missing_facts: Optional[List[str]] = None,
+    ) -> None:
+        """The trial reward + the three judge scores.
+
+        ``missing_facts`` is empty until Subtask 10 populates it.
+        """
+        self._emit("reward", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "reward_value": reward_value,
+            "judge_scores": judge_scores or {},
+            "missing_facts": missing_facts or [],
+        })
+
+    def log_store_count(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        stored_count: int,
+    ) -> None:
+        """Raw stored memories for the user after the trial.
+
+        Counted directly from the store via an UNGATED path (never
+        through gated retrieval) — this is the memories-written metric.
+        A gate that drops everything at retrieval still reports the real
+        stored count here.
+        """
+        self._emit("store_count", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "stored_count": stored_count,
+        })
+
+
+# --------------------------------------------------------------------------
+# Process-wide singleton accessor
+# --------------------------------------------------------------------------
+_SINGLETON: Optional[EpisodeLogger] = None
+_SINGLETON_LOCK = threading.Lock()
+
+
+def get_episode_logger(
+    memory_config: Optional[Dict[str, Any]] = None,
+) -> EpisodeLogger:
+    """Return the process-wide :class:`EpisodeLogger`.
+
+    Built once from ``memory_config`` (the ``memory`` config dict) on
+    first call; subsequent calls return the same instance and ignore the
+    argument. Call sites that don't have the config pass ``None`` after
+    initialization.
+    """
+    global _SINGLETON
+    if _SINGLETON is None:
+        with _SINGLETON_LOCK:
+            if _SINGLETON is None:
+                _SINGLETON = EpisodeLogger.from_config(memory_config or {})
+    return _SINGLETON
+
+
+def reset_episode_logger_for_test(
+    logger_instance: Optional[EpisodeLogger] = None,
+) -> None:
+    """Test hook: replace (or clear) the process-wide singleton."""
+    global _SINGLETON
+    with _SINGLETON_LOCK:
+        if _SINGLETON is not None and logger_instance is not _SINGLETON:
+            try:
+                _SINGLETON.close()
+            except Exception:
+                pass
+        _SINGLETON = logger_instance

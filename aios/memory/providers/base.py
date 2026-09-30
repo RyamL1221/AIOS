@@ -260,6 +260,34 @@ class MemoryProvider(ABC):
         """
         pass
 
+    def count_user_memories(self, user_id: str) -> int:
+        """Count stored memories for ``user_id`` via an UNGATED path.
+
+        This is the raw store count used by the episode log's
+        ``store_count`` event (Subtask 8) — the memories-written metric.
+        It must NEVER route through gated retrieval, so that a retrieve
+        gate dropping everything still reports the true stored count.
+
+        Default implementation issues a ``retrieve_memory_raw`` (the
+        gate-bypassing path) with a large ``k`` and counts the results.
+        Providers with a cheaper direct count (e.g. Mem0's ``get_all``)
+        override this. Returns 0 on any error (best-effort accountant).
+        """
+        try:
+            from cerebrum.memory.apis import MemoryQuery
+
+            q = MemoryQuery(
+                operation_type="retrieve_memory_raw",
+                params={"content": "", "k": 10000, "user_id": user_id},
+            )
+            resp = self.retrieve_memory_raw(q)
+            results = getattr(resp, "search_results", None)
+            if results is None and isinstance(resp, list):
+                results = resp
+            return len(results or [])
+        except Exception:  # pragma: no cover - defensive
+            return 0
+
     def sync_llm_from_query(
         self,
         llms: "list[dict] | None",

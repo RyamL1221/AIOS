@@ -48,6 +48,7 @@ class ConversationExtractor:
         user_id: str | None = None,
         trial_id: str | None = None,
         llm_core: str | None = None,
+        run_id: str | None = None,
     ) -> None:
         """Store a conversation pair in a background daemon thread.
 
@@ -87,6 +88,7 @@ class ConversationExtractor:
                     user_id,
                     trial_id,
                     llm_core,
+                    run_id,
                 ),
                 daemon=True,
             )
@@ -109,6 +111,7 @@ class ConversationExtractor:
         user_id: str | None = None,
         trial_id: str | None = None,
         llm_core: str | None = None,
+        run_id: str | None = None,
     ) -> None:
         """Synchronous storage called from the background thread.
 
@@ -172,6 +175,11 @@ class ConversationExtractor:
                 metadata["trial_id"] = trial_id
             if llm_core:
                 metadata["llm_core"] = llm_core
+            # Carry run_id (Subtask 8) so the conversational write's
+            # episode event lands in the same run file. Read by
+            # _extract_run_id on the write path (params["metadata"]).
+            if run_id is not None:
+                metadata["run_id"] = run_id
             # Native mode: Mem0 is normally fed a role-tagged message
             # LIST (user + assistant turns), not a single joined string,
             # so its extraction LLM sees the conversation structure. Pass

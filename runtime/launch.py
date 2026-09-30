@@ -170,6 +170,12 @@ class QueryRequest(BaseModel):
     # Threaded to the ContextInjector so the retrieve gate can key
     # reward decisions to the trial. None in live chat. Mirrors user_id.
     trial_id: Optional[str] = None
+    # Optional per-request run identifier (Subtask 8). The harness
+    # threads its --run-id here so the kernel's episode log is scoped to
+    # the run (logs/episodes/<run_id>.jsonl). None in live chat — the
+    # episode logger then falls back to the kernel per-process run id.
+    # Mirrors trial_id / user_id.
+    run_id: Optional[str] = None
 
     @model_validator(mode='before')
     def convert_query_data(cls, data: Any) -> Any:
@@ -203,6 +209,17 @@ class QueryRequest(BaseModel):
                 and query_data.get('trial_id')
             ):
                 data['trial_id'] = query_data['trial_id']
+
+            # Same promotion for run_id (Subtask 8): the SDK nests run_id
+            # inside query_data; promote it to the top level so the
+            # kernel's LLMQuery reconstruction (which drops unknown
+            # fields) does not lose it. Mirrors trial_id / user_id.
+            if (
+                isinstance(query_data, dict)
+                and not data.get('run_id')
+                and query_data.get('run_id')
+            ):
+                data['run_id'] = query_data['run_id']
 
             type_mapping = {
                 'llm': LLMQuery,
@@ -854,6 +871,15 @@ async def handle_query(request: QueryRequest):
                 logger.debug(
                     "LLM query request_trial_id=%s",
                     request.trial_id,
+                )
+            # Attach per-request run_id (Subtask 8) so the episode log is
+            # scoped to the harness run. Private attr, same rationale as
+            # _request_trial_id / _request_user_id.
+            if request.run_id:
+                query._request_run_id = request.run_id
+                logger.debug(
+                    "LLM query request_run_id=%s",
+                    request.run_id,
                 )
             result_dict = await asyncio.to_thread(
                 execute_request, # The method to call

@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Fold a run's episode event log into one summary row per trial (Subtask 8).
+
+Reads an append-only, event-sourced episode log
+(``logs/episodes/<run_id>.jsonl`` — see ``aios/memory/learner/episodes.py``)
+and reconstructs a per-trial summary: because events for a trial arrive
+at different times (the write, retrieval, injection, response, reward,
+and store_count events are emitted from different code paths), the log is
+NOT one-record-per-trial; this tool folds the event stream back into one
+row per ``trial_id``.
+
+Per-trial summary columns:
+  * trial            — the trial_id
+  * mem_written      — memories written this trial (the store_count DELTA
+                       vs. the previous trial's store_count for the same
+                       user; the first trial's delta is its store_count)
+  * injected         — count of injected memories (from the injection event)
+  * block_tokens     — injected memory-block tokens (fixed tokenizer)
+  * extract_tokens   — native extraction PRIMARY tokens (fixed tokenizer of
+                       the full extraction prompt), summed across writes
+  * provider_tokens  — provider-reported prompt+completion tokens for the
+                       response (secondary metric)
+  * reward           — the trial reward value
+  * response         — whether a response event was recorded (yes/no)
+
+USAGE:
+    python scripts/episodes.py logs/episodes/<run_id>.jsonl
+    python scripts/episodes.py --run-id <run_id>          # resolves dir from config
+    python scripts/episodes.py <path> --json              # machine-readable
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections import OrderedDict
+from typing import Any, Dict, List, Optional
+
+
+def _resolve_path(path: Optional[str], run_id: Optional[str]) -> str:
+    if path:
+        return path
+    if not run_id:
+        raise SystemExit("provide a log path or --run-id")
+    # Resolve dir from config (default logs/episodes).
+    directory = "logs/episodes"
+    try:
+        _here = os.path.dirname(os.path.abspath(__file__))
+        _root = os.path.abspath(os.path.join(_here, ".."))
+        if _root not in sys.path:
+            sys.path.insert(0, _root)
+        from aios.config.config_manager import config as global_config
+
+        mem = global_config.config.get("memory", {}) or {}
+        directory = (mem.get("episode_log", {}) or {}).get(
+            "dir", "logs/episodes"
+        )
+    except Exception:
+        pass
+    return os.path.join(directory, f"{run_id}.jsonl")
+
+
+def _load_events(path: str) -> List[Dict[str, Any]]:
+    events: List[Dict[str, Any]] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                # Skip a malformed line rather than abort the fold.
+                continue
+    return events
+
+
+def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
+    """Fold an event list into ``{trial_id: summary_row}`` in first-seen
+    trial order.
+
+    ``mem_written`` is the store_count delta: each trial's raw
+    store_count minus the running previous store_count seen for the same
+    ``user_id`` (so a shared user across trials yields per-trial deltas,
+    not cumulative totals). Trials with no store_count event report
+    ``None``.
+    """
+    trials: "OrderedDict[str, dict]" = OrderedDict()
+
+    def _row(trial_id: str) -> dict:
+        if trial_id not in trials:
+            trials[trial_id] = {
+                "trial": trial_id,
+                "user_id": None,
+                "mem_written": None,
+                "store_count": None,
+                "injected": 0,
+                "block_tokens": 0,
+                "extract_tokens": 0,
+                "provider_tokens": 0,
+                "reward": None,
+                "response": False,
+            }
+        return trials[trial_id]
+
+    for ev in events:
+        etype = ev.get("event")
+        tid = ev.get("trial_id")
+        if tid is None:
+            # Events without a trial_id can't be attributed to a trial
+            # row; skip (they still exist in the raw log).
+            continue
+        row = _row(str(tid))
+        if ev.get("user_id") and row["user_id"] is None:
+            row["user_id"] = ev.get("user_id")
+
+        if etype == "write":
+            xt = ev.get("extraction_tokens") or {}
+            row["extract_tokens"] += int(
+                xt.get("prompt_logical_tokens", 0) or 0
+            )
+        elif etype == "injection":
+            row["injected"] = len(ev.get("injected") or [])
+            row["block_tokens"] = int(ev.get("memory_block_tokens", 0) or 0)
+        elif etype == "response":
+            row["response"] = True
+            pt = ev.get("provider_prompt_tokens") or 0
+            ct = ev.get("provider_completion_tokens") or 0
+            row["provider_tokens"] = int(pt) + int(ct)
+        elif etype == "reward":
+            row["reward"] = ev.get("reward_value")
+        elif etype == "store_count":
+            row["store_count"] = int(ev.get("stored_count", 0) or 0)
+
+    # Compute mem_written as the per-user store_count delta in trial
+    # order (the memories-written metric).
+    prev_by_user: Dict[str, int] = {}
+    for row in trials.values():
+        sc = row["store_count"]
+        if sc is None:
+            continue
+        uid = row["user_id"] or "<none>"
+        prev = prev_by_user.get(uid, 0)
+        row["mem_written"] = sc - prev
+        prev_by_user[uid] = sc
+
+    return trials
+
+
+def _print_summary(run_id: str, trials: "OrderedDict[str, dict]") -> None:
+    print(f"Episode summary for run {run_id!r} ({len(trials)} trial(s)):")
+    header = (
+        f"  {'trial':<10} {'mem_wr':>6} {'inj':>4} {'block_tok':>9} "
+        f"{'extract_tok':>11} {'prov_tok':>8} {'reward':>7} {'resp':>4}"
+    )
+    print(header)
+    print("  " + "-" * (len(header) - 2))
+    for row in trials.values():
+        print(
+            f"  {str(row['trial']):<10} "
+            f"{_fmt(row['mem_written']):>6} "
+            f"{row['injected']:>4} "
+            f"{row['block_tokens']:>9} "
+            f"{row['extract_tokens']:>11} "
+            f"{row['provider_tokens']:>8} "
+            f"{_fmt(row['reward']):>7} "
+            f"{'yes' if row['response'] else 'no':>4}"
+        )
+
+
+def _fmt(v: Any) -> str:
+    if v is None:
+        return "-"
+    if isinstance(v, float):
+        return f"{v:g}"
+    return str(v)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Fold a run's episode log into per-trial rows."
+    )
+    ap.add_argument(
+        "path", nargs="?", default=None,
+        help="Path to logs/episodes/<run_id>.jsonl (or use --run-id).",
+    )
+    ap.add_argument(
+        "--run-id", default=None,
+        help="Run id; resolves the log path from config's episode_log.dir.",
+    )
+    ap.add_argument(
+        "--json", action="store_true",
+        help="Emit the folded rows as JSON instead of a table.",
+    )
+    args = ap.parse_args()
+
+    path = _resolve_path(args.path, args.run_id)
+    if not os.path.exists(path):
+        raise SystemExit(f"episode log not found: {path}")
+
+    run_id = os.path.splitext(os.path.basename(path))[0]
+    events = _load_events(path)
+    trials = fold_run(events)
+
+    if args.json:
+        print(json.dumps(list(trials.values()), indent=2, default=str))
+    else:
+        _print_summary(run_id, trials)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

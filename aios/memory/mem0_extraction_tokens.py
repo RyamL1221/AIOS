@@ -46,6 +46,11 @@ class ExtractionUsage:
     call_count: int = 0          # extraction LLM calls captured
     embedding_call_count: int = 0  # noted only; not tokenized (out of scope)
     estimated: bool = False       # True if ANY call used a tokenizer estimate
+    # PRIMARY token metric (Subtask 8): fixed-tokenizer (cl100k_base)
+    # logical token count of the FULL extraction prompt text, summed
+    # across calls. Distinct from the provider-reported prompt_tokens
+    # above (secondary). 0 until a prompt is observed.
+    prompt_logical_tokens: int = 0
     # Transient per-call flag: set True by the deep provider-client
     # wrapper when it recorded EXACT usage for the current generate call,
     # so the generate_response fallback wrapper knows not to double-count
@@ -65,6 +70,18 @@ class ExtractionUsage:
         if estimated:
             self.estimated = True
 
+    def add_prompt_text(self, text: str) -> None:
+        """Accumulate the fixed-tokenizer logical token count of an
+        extraction prompt (PRIMARY metric). Best-effort; never raises."""
+        if not text:
+            return
+        try:
+            from aios.memory.learner.episodes import count_tokens
+
+            self.prompt_logical_tokens += count_tokens(text)
+        except Exception:  # pragma: no cover - defensive
+            pass
+
     def as_dict(self) -> dict:
         return {
             "prompt_tokens": self.prompt_tokens,
@@ -73,6 +90,7 @@ class ExtractionUsage:
             "call_count": self.call_count,
             "embedding_call_count": self.embedding_call_count,
             "estimated": self.estimated,
+            "prompt_logical_tokens": self.prompt_logical_tokens,
         }
 
 
@@ -256,8 +274,10 @@ def wrap_client_llm(client: Any) -> None:
         if acc is not None:
             acc._exact_this_call = False
         resp = orig(*args, **kwargs)
-        if acc is not None and not getattr(acc, "_exact_this_call", False):
-            # No exact usage captured by the deeper wrapper → estimate.
+        if acc is not None:
+            # Extract the full prompt text once — used for BOTH the
+            # fixed-tokenizer PRIMARY count (always) and the estimate
+            # fallback (only when no exact provider usage was captured).
             messages = kwargs.get("messages")
             if messages is None and args:
                 messages = args[0]
@@ -268,12 +288,23 @@ def wrap_client_llm(client: Any) -> None:
                     for m in messages
                     if isinstance(m, dict)
                 )
-            completion_text = resp if isinstance(resp, str) else str(resp)
-            acc.add_call(
-                _estimate_tokens(prompt_text),
-                _estimate_tokens(completion_text),
-                estimated=True,
-            )
+            elif isinstance(messages, str):
+                prompt_text = messages
+            # PRIMARY: fixed-tokenizer logical token count of the full
+            # extraction prompt, regardless of whether provider usage
+            # (secondary) was captured.
+            acc.add_prompt_text(prompt_text)
+            if not getattr(acc, "_exact_this_call", False):
+                # No exact usage captured by the deeper wrapper → provider
+                # secondary usage is an estimate.
+                completion_text = (
+                    resp if isinstance(resp, str) else str(resp)
+                )
+                acc.add_call(
+                    _estimate_tokens(prompt_text),
+                    _estimate_tokens(completion_text),
+                    estimated=True,
+                )
         return resp
 
     try:
