@@ -307,8 +307,8 @@ class ContextInjector:
                 # Static path records nothing by design, so skip it here.
                 mm = self.memory_manager
                 if (
-                    getattr(mm, "_adaptive_enabled", False)
-                    and not getattr(mm, "_mem0_native_mode", False)
+                    mm._gates_active()
+                    and getattr(mm.gate_policy, "records_rewards", False)
                     and trial_id is not None
                 ):
                     mm._apply_retrieval_policy(
@@ -371,30 +371,19 @@ class ContextInjector:
                 mem_query.params.get("trial_id"),
             )
             mm = self.memory_manager
-            # NATIVE MODE bypasses all kernel gates (Subtask 3): skip
-            # the injector retrieve gate regardless of the flags, so
-            # native injection reproduces off-the-shelf Mem0. Uses the
-            # manager's helpers which already fold in the native check.
-            _mm_native = getattr(mm, "_mem0_native_mode", False)
-            _adaptive_on = (
-                getattr(mm, "_adaptive_enabled", False)
-                and not _mm_native
-            )
-            _static_on = (
-                getattr(mm, "_static_thresholds_enabled", False)
-                and not _mm_native
-            )
-            if (_adaptive_on or _static_on) and results:
-                if _adaptive_on:
-                    results = mm._apply_retrieval_policy(
-                        results, mem_query,
-                        record_decisions=True,
-                        decision_key_kind="injector",
-                    )
-                else:
-                    results = mm._apply_static_retrieval_policy(
-                        results, mem_query
-                    )
+            # Retrieve gate via the pluggable gate policy (Subtask 6).
+            # ``_gates_active()`` folds in the native-mode bypass and the
+            # NonePolicy baseline, so when neither applies the injection
+            # is byte-for-byte unchanged. The unified
+            # ``_apply_retrieval_policy`` runs the policy's similarity +
+            # redundancy gates; the injector is the SOLE reward-eligible
+            # retrieve gate (record_decisions=True, injector key).
+            if mm._gates_active() and results:
+                results = mm._apply_retrieval_policy(
+                    results, mem_query,
+                    record_decisions=True,
+                    decision_key_kind="injector",
+                )
                 logger.info(
                     "Injection gate for agent=%s: after_gate=%d "
                     "(from %d candidates)",

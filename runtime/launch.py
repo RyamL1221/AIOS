@@ -962,20 +962,33 @@ async def get_memory_gating_status():
             status_code=400, detail="Memory manager not initialized"
         )
     mm = active_components["memory"]
+    # Subtask 6: gating now runs through a single pluggable GatePolicy
+    # (mm.gate_policy) selected by memory.gate_policy.mode. The legacy
+    # boolean fields below are DERIVED from the effective mode so that
+    # Cerebrum's pre-flight (which reads them read-only) keeps working
+    # UNCHANGED — no Cerebrum change required.
+    policy = getattr(mm, "gate_policy", None)
+    mode = getattr(mm, "_gate_policy_mode", "none")
+    status = policy.status() if policy is not None else {}
+    # ``static_thresholds_config`` provenance: sourced from the static
+    # policy's status() when static is active, else the empty dict (the
+    # non-static modes carry no static config), matching the old
+    # behavior where the field was populated only under static gating.
+    static_cfg = status.get("static_thresholds_config", {})
     return {
-        "adaptive_policy_enabled": getattr(
-            mm, "_adaptive_enabled", False
-        ),
-        "static_thresholds_enabled": getattr(
-            mm, "_static_thresholds_enabled", False
-        ),
+        # --- Backward-compatible legacy fields (derived from mode) ---
+        "adaptive_policy_enabled": (mode == "linucb"),
+        "static_thresholds_enabled": (mode == "static"),
         # Provenance for trial runs: the raw ``memory.static_thresholds``
-        # config block as loaded from YAML (plain bools/floats/strings
-        # and nested dicts/lists — JSON-serializable primitives only),
-        # so a trial can record exactly which threshold values were live.
-        "static_thresholds_config": getattr(
-            mm, "_static_thresholds_config", {}
-        ),
+        # config block (JSON-serializable primitives only), so a trial
+        # can record exactly which threshold values were live.
+        "static_thresholds_config": static_cfg,
+        # --- New in Subtask 6 ---
+        # The effective gate-policy mode (none | static | linucb) and the
+        # policy's own status() snapshot (bandit update counts for
+        # linucb, the static config for static, just the mode for none).
+        "policy_mode": mode,
+        "policy_status": status,
     }
 
 

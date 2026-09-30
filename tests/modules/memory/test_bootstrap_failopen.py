@@ -38,6 +38,7 @@ from cerebrum.memory.apis import MemoryQuery
 
 from aios.memory.manager import MemoryManager
 from aios.memory.policy import PolicyManager, build_context_vector
+from aios.memory.gating import LinUCBPolicy
 
 
 LLM = "gpt-4o"
@@ -45,18 +46,20 @@ TASK = "profile"
 
 
 def _make_adaptive_manager():
-    """MemoryManager on the adaptive path with a real PolicyManager,
+    """MemoryManager on the adaptive path with a real LinUCB gate policy,
     no ConfigManager / provider factory."""
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = None
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._latest_llm_core = LLM
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy_logger = None
-    m.policy = PolicyManager(alpha=1.0)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+    m._gate_policy_mode = "linucb"
     return m
 
 
@@ -89,7 +92,7 @@ def _force_similarity_arm(m, threshold, arm):
     vector for *arm* so arm_update_count / decision recording line up.
     Also stubs _pairwise_cosine to avoid loading an embedding model."""
     ctx = build_context_vector(LLM, TASK)
-    real = m.policy.select_threshold
+    real = m.gate_policy.policy.select_threshold
 
     def spy(bandit_name, llm_core, task_type):
         if bandit_name == "similarity_threshold":
@@ -98,7 +101,7 @@ def _force_similarity_arm(m, threshold, arm):
             return 0.99, 0, ctx
         return real(bandit_name, llm_core, task_type)
 
-    m.policy.select_threshold = spy
+    m.gate_policy.policy.select_threshold = spy
     m._pairwise_cosine = lambda a, b: 0.0
     return ctx
 
@@ -107,7 +110,7 @@ class BootstrapFailOpenTest(unittest.TestCase):
 
     def _chosen_threshold(self, m):
         """The similarity_threshold the bandit will pick for this ctx."""
-        thr, _arm, _ctx = m.policy.select_threshold(
+        thr, _arm, _ctx = m.gate_policy.policy.select_threshold(
             "similarity_threshold", LLM, TASK
         )
         return thr
@@ -132,7 +135,7 @@ class BootstrapFailOpenTest(unittest.TestCase):
             recorded normally (counterfactual False)."""
         m = _make_adaptive_manager()
         self.assertEqual(
-            m.policy.update_count("similarity_threshold"), 0
+            m.gate_policy.policy.update_count("similarity_threshold"), 0
         )
         thr = self._chosen_threshold(m)
         rows = _rows_all_below(thr)  # sims below the selected arm
@@ -156,24 +159,24 @@ class BootstrapFailOpenTest(unittest.TestCase):
         decs = m._pending_reward_decisions.get(key, [])
         # V3: the similarity decision IS recorded (NEW vs S17), marked
         # counterfactual (kept-wipeout), alongside redundancy.
-        sim_decs = [d for d in decs if d[0] == "similarity_threshold"]
-        red_decs = [d for d in decs if d[0] == "redundancy_threshold"]
+        sim_decs = [d for d in decs if d.handle[0] == "similarity_threshold"]
+        red_decs = [d for d in decs if d.handle[0] == "redundancy_threshold"]
         self.assertEqual(len(sim_decs), 1)
         self.assertEqual(len(red_decs), 1)
-        self.assertIs(sim_decs[0][4], True,   # counterfactual marker
+        self.assertIs(sim_decs[0].handle[4], True,   # counterfactual marker
                       "kept-wipeout similarity decision must be marked "
                       "counterfactual under V3")
-        self.assertIs(red_decs[0][4], False,  # redundancy never counterf.
+        self.assertIs(red_decs[0].handle[4], False,  # redundancy never counterf.
                       "redundancy decision is never a counterfactual")
         # And the cold arm ESCAPES the bootstrap window on reward, but at
         # reward 0.0 (counterfactual): update happens, b-vector unchanged.
         import numpy as _np
-        sim_arm = sim_decs[0][1]
-        b = m.policy._get_bandit("similarity_threshold")
+        sim_arm = sim_decs[0].handle[1]
+        b = m.gate_policy.policy._get_bandit("similarity_threshold")
         b_before = float(_np.sum(b._b[sim_arm]))
         m.report_reward([], 5.0, {"trial_id": "fo1"})
         self.assertEqual(
-            m.policy.arm_update_count("similarity_threshold", sim_arm), 1,
+            m.gate_policy.policy.arm_update_count("similarity_threshold", sim_arm), 1,
             "V3 breaks the deadlock: the cold arm gets its first update")
         self.assertAlmostEqual(
             float(_np.sum(b._b[sim_arm])), b_before,
@@ -185,13 +188,13 @@ class BootstrapFailOpenTest(unittest.TestCase):
         m = _make_adaptive_manager()
         # Pin the gate to a specific high arm (0.90) and validate THAT
         # arm (>= BOOTSTRAP_MIN_UPDATES reward updates on it).
-        arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.90)
+        arm = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.90)
         ctx = _force_similarity_arm(m, threshold=0.90, arm=arm)
-        for _ in range(max(MemoryManager.BOOTSTRAP_MIN_UPDATES, 3)):
-            m.policy.update("similarity_threshold", arm, ctx, 5.0)
+        for _ in range(max(LinUCBPolicy.BOOTSTRAP_MIN_UPDATES, 3)):
+            m.gate_policy.policy.update("similarity_threshold", arm, ctx, 5.0)
         self.assertGreaterEqual(
-            m.policy.arm_update_count("similarity_threshold", arm),
-            MemoryManager.BOOTSTRAP_MIN_UPDATES,
+            m.gate_policy.policy.arm_update_count("similarity_threshold", arm),
+            LinUCBPolicy.BOOTSTRAP_MIN_UPDATES,
         )
         rows = _rows_all_below(0.90)
         out = m._apply_retrieval_policy(rows, _query())
@@ -210,19 +213,19 @@ class BootstrapFailOpenTest(unittest.TestCase):
         unvalidated."""
         m = _make_adaptive_manager()
         # The gate will select arm Y = 0.90 (pinned), which is untested.
-        arm_y = m.policy.ACTION_SPACES["similarity_threshold"].index(0.90)
+        arm_y = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.90)
         ctx = _force_similarity_arm(m, threshold=0.90, arm=arm_y)
         # Reward a DIFFERENT arm X several times, leaving Y at zero.
-        arm_x = m.policy.ACTION_SPACES["similarity_threshold"].index(0.50)
+        arm_x = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.50)
         for _ in range(3):
-            m.policy.update("similarity_threshold", arm_x, ctx, 5.0)
+            m.gate_policy.policy.update("similarity_threshold", arm_x, ctx, 5.0)
         # Whole-bandit total is now > 0 ...
         self.assertGreater(
-            m.policy.update_count("similarity_threshold"), 0
+            m.gate_policy.policy.update_count("similarity_threshold"), 0
         )
         # ... but the SELECTED arm Y is still untested.
         self.assertEqual(
-            m.policy.arm_update_count("similarity_threshold", arm_y), 0
+            m.gate_policy.policy.arm_update_count("similarity_threshold", arm_y), 0
         )
         rows = _rows_all_below(0.90)
         out = m._apply_retrieval_policy(rows, _query())

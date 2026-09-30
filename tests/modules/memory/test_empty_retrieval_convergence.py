@@ -55,16 +55,18 @@ AS_SIM = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
 
 
 def _make_manager():
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = None
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._latest_llm_core = LLM
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy_logger = None
-    m.policy = PolicyManager(alpha=1.0)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+    m._gate_policy_mode = "linucb"
     # Redundancy never drops anything (isolate the similarity gate).
     m._pairwise_cosine = lambda a, b: 0.0
     return m
@@ -128,7 +130,7 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
         # arms) from a cold start, which V3 makes reachable.
         m = _run()
         ctx = build_context_vector(LLM, TASK)
-        means = m.policy._get_bandit(
+        means = m.gate_policy.policy._get_bandit(
             "similarity_threshold"
         ).arm_mean_estimates(ctx)
         by_val = dict(zip(AS_SIM, means))
@@ -180,7 +182,7 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
         0.0 (still an update). We assert the escape directly: a healthy
         spread of arm updates and no all-zero pin."""
         m = _run()  # cold start, no seeding
-        counts = m.policy._get_bandit(
+        counts = m.gate_policy.policy._get_bandit(
             "similarity_threshold"
         )._arm_update_counts
         total = sum(counts)
@@ -200,7 +202,7 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
         )
         # Redundancy also learns (unchanged).
         self.assertGreater(
-            m.policy.update_count("redundancy_threshold"), 0,
+            m.gate_policy.policy.update_count("redundancy_threshold"), 0,
         )
 
     def test_bonus_recovers_from_pathological_converged_start(self):
@@ -227,8 +229,8 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
         # Pre-seed: reward the 0.95 arm heavily to simulate the run's
         # converged pathological state (high learned value on 0.95).
         for _ in range(30):
-            m.policy.update("similarity_threshold", sim_arm_095, ctx, 5.0)
-        pre = m.policy._get_bandit(
+            m.gate_policy.policy.update("similarity_threshold", sim_arm_095, ctx, 5.0)
+        pre = m.gate_policy.policy._get_bandit(
             "similarity_threshold"
         ).arm_mean_estimates(ctx)[sim_arm_095]
 
@@ -245,7 +247,7 @@ class EmptyRetrievalConvergenceTest(unittest.TestCase):
                 {"trial_id": f"b{t}"},
             )
 
-        means = m.policy._get_bandit(
+        means = m.gate_policy.policy._get_bandit(
             "similarity_threshold"
         ).arm_mean_estimates(ctx)
         by_val = dict(zip(AS_SIM, means))

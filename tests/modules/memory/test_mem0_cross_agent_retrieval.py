@@ -248,6 +248,11 @@ class TestContextInjectorCrossAgentInjection:
         # Mock MemoryManager
         memory_manager = MagicMock()
         memory_manager.provider = provider
+        # Subtask 6: the injector consults _gates_active() before running
+        # the retrieve gate. This test exercises cross-agent injection,
+        # not gating, so report gates inactive (a bare MagicMock would
+        # return a truthy Mock and route into _apply_retrieval_policy).
+        memory_manager._gates_active.return_value = False
         # Barrier mock: always bypass
         memory_manager.barrier.snapshot.return_value = 0
         memory_manager.barrier.wait_until_drained.return_value = (

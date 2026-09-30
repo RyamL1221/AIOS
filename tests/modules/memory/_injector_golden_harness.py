@@ -117,39 +117,73 @@ _FIXED_RED = 0.95       # only near-identical content is dropped
 _FIXED_NOVELTY = 0.7    # unused on the retrieve/inject path
 
 
-class _StubBandit:
-    """Returns a fixed (value, arm, context) for select_arm/threshold."""
+_GATE_VALUES = {
+    "similarity": _FIXED_SIM,
+    "redundancy": _FIXED_RED,
+    "novelty": _FIXED_NOVELTY,
+}
 
-    def __init__(self, value):
-        self.value = value
 
+class _StubAdaptivePolicy:
+    """Deterministic adaptive GatePolicy stand-in for the injector golden.
 
-class _StubPolicy:
-    """Deterministic PolicyManager stand-in: fixed thresholds, no LinUCB.
-
-    Only the methods `ContextInjector` -> `_apply_retrieval_policy`
-    touches are implemented: `select_threshold` and `arm_update_count`.
-    `update` is a no-op (the injector records decisions but we don't
-    exercise reward here).
+    Fixed thresholds (no LinUCB), ``bootstrap_ready`` always True (so no
+    total-wipeout fail-open fires — keeps a pure threshold filter), and
+    the reward hooks are no-ops (the injector records decisions but this
+    golden compares injected content, not reward state). Implements only
+    what ``_apply_retrieval_policy`` touches for a reward-recording
+    policy.
     """
 
-    _VALUES = {
-        "similarity_threshold": _FIXED_SIM,
-        "redundancy_threshold": _FIXED_RED,
-        "novelty_threshold": _FIXED_NOVELTY,
-    }
+    mode = "linucb"
+    gates_enabled = True
+    records_rewards = True
 
-    def select_threshold(self, bandit_name, llm_core, task_type):
-        import numpy as np
-        return self._VALUES[bandit_name], 0, np.zeros(6)
+    def decide(self, ctx):
+        from aios.memory.gating.types import GateDecision
+        return GateDecision(
+            threshold=_GATE_VALUES[ctx.gate],
+            handle=(ctx.gate, 0, None, ctx.trial_id, False),
+        )
 
-    def arm_update_count(self, bandit_name, arm_index):
-        # >= BOOTSTRAP_MIN_UPDATES so no bootstrap fail-open kicks in;
-        # keeps behavior a pure threshold filter (deterministic).
-        return 99
+    def bootstrap_ready(self, decision):
+        return True  # >= BOOTSTRAP_MIN_UPDATES → no fail-open
+
+    def log_retrieve_select(self, *a, **k):
+        return None
+
+    def mark_counterfactual(self, decision):
+        return None
 
     def update(self, *a, **k):
+        return 0
+
+    def on_write_outcome(self, *a, **k):
         return None
+
+
+class _StubStaticPolicy:
+    """Deterministic static GatePolicy stand-in (fixed thresholds)."""
+
+    mode = "static"
+    gates_enabled = True
+    records_rewards = False
+
+    def __init__(self, config):
+        self._config = config
+
+    def decide(self, ctx):
+        from aios.memory.gating.types import GateDecision
+        return GateDecision(threshold=_GATE_VALUES[ctx.gate])
+
+    def bootstrap_ready(self, decision):
+        return True
+
+    def on_write_outcome(self, *a, **k):
+        return None
+
+    def update(self, *a, **k):
+        return 0
 
 
 def _static_cfg():
@@ -213,19 +247,20 @@ def _make_manager(own_results, flag_state):
     m.provider = _StubProvider(own_results)
     m.barrier = _StubBarrier()
     m._gate_trace_enabled = False
-    m._adaptive_enabled = False
-    m._static_thresholds_enabled = False
-    m.policy = None
-    m.policy_logger = None
+    m._mem0_native_mode = False
     m._latest_llm_core = "qwen2.5:7b"
-    m._static_thresholds_config = None
     m._pending_reward_decisions = {}
+    # Subtask 6: gating now goes through a GatePolicy. Build the policy
+    # matching the flag state, using the deterministic stubs so the
+    # golden stays environment-independent (fixed thresholds, no LinUCB
+    # exploration, no bootstrap surprises).
     if flag_state == "adaptive_on":
-        m._adaptive_enabled = True
-        m.policy = _StubPolicy()
+        m.gate_policy = _StubAdaptivePolicy()
     elif flag_state == "static_on":
-        m._static_thresholds_enabled = True
-        m._static_thresholds_config = _static_cfg()
+        m.gate_policy = _StubStaticPolicy(_static_cfg())
+    else:  # both_off
+        from aios.memory.gating import NonePolicy
+        m.gate_policy = NonePolicy()
     return m
 
 

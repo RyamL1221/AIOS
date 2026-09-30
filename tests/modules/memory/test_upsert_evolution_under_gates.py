@@ -157,26 +157,28 @@ class _StatefulStore:
         self.updates = 0
         self.creates = 0
         # A real MemoryManager on the adaptive path, gates pinned.
+        from aios.memory.gating import LinUCBPolicy
         self.m = MemoryManager.__new__(MemoryManager)
         self.m.log_mode = "console"
         self.m._known_user_ids = OrderedDict()
-        self.m._adaptive_enabled = True
-        self.m._static_thresholds_enabled = False
         self.m._latest_llm_core = LLM
+        self.m._llm_core_warned_users = set()
         self.m._pending_reward_decisions = {}
-        self.m.policy_logger = None
-        self.m.policy = PolicyManager(alpha=1.0)
+        self.m._gate_trace_enabled = False
+        self.m._mem0_native_mode = False
+        self.m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+        self.m._gate_policy_mode = "linucb"
         self.m._pairwise_cosine = self._pairwise  # deterministic
         self.m.provider = self  # MemoryManager delegates to us
         self._pin(sim_arm_value, red_arm_value)
 
     # -- gate pinning ------------------------------------------------
     def _pin(self, sim_v, red_v):
-        AS = self.m.policy.ACTION_SPACES
+        AS = self.m.gate_policy.policy.ACTION_SPACES
         sim_arm = AS["similarity_threshold"].index(sim_v)
         red_arm = AS["redundancy_threshold"].index(red_v)
         ctx = build_context_vector(LLM, "task_context")
-        real = self.m.policy.select_threshold
+        real = self.m.gate_policy.policy.select_threshold
 
         def spy(bandit, llm, task):
             if bandit == "similarity_threshold":
@@ -185,7 +187,7 @@ class _StatefulStore:
                 return red_v, red_arm, ctx
             return real(bandit, llm, task)
 
-        self.m.policy.select_threshold = spy
+        self.m.gate_policy.policy.select_threshold = spy
 
     @staticmethod
     def _pairwise(a, b):
@@ -273,7 +275,7 @@ def _make_send_request(store: _StatefulStore):
             uid = note.metadata.get("user_id")
             # Real novelty gate:
             admit, _decision = (True, None)
-            if store.m._adaptive_enabled:
+            if store.m._gates_active():
                 admit, _decision = store.m._novelty_gate_admits(note, uid)
             if not admit:
                 store.add_rejections += 1
@@ -306,7 +308,7 @@ def _make_send_request(store: _StatefulStore):
 
         if op == "retrieve_memory":
             resp = store.retrieve_memory(query)
-            if (store.m._adaptive_enabled and resp.success
+            if (store.m._gates_active() and resp.success
                     and resp.search_results):
                 resp.search_results = store.m._apply_retrieval_policy(
                     resp.search_results, query

@@ -167,11 +167,20 @@ class MockMemoryManager:
     """
 
     def __init__(self, provider: MemoryProvider) -> None:
+        from aios.memory.gating import NonePolicy
         self.provider = provider
         self.barrier = MemoryWriteBarrier(config={})
         self._known_user_ids: OrderedDict[str, float] = (
             OrderedDict()
         )
+        self._gate_trace_enabled = False
+        # Subtask 6: injector consults _gates_active()/gate_policy. These
+        # tests are about user_id scoping, not gating -> NonePolicy.
+        self.gate_policy = NonePolicy()
+        self._gate_policy_mode = "none"
+
+    def _gates_active(self) -> bool:
+        return False
 
     @property
     def known_user_ids(self) -> set:

@@ -53,17 +53,23 @@ class FakeProvider:
 
 
 def _make_manager(provider, trial_log_path):
-    from aios.memory.policy import PolicyManager
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = provider
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = True
     m._latest_llm_core = "qwen2.5:7b"
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy = PolicyManager(alpha=1.0)
-    m.policy_logger = PolicyTrialLogger(trial_log_path)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    # Subtask 6: LinUCB gating with the PolicyTrialLogger wired to the
+    # requested trial-log path (the policy owns the bandit + logger).
+    m.gate_policy = LinUCBPolicy(
+        {"enabled": True, "alpha": 1.0, "trial_log": trial_log_path}
+    )
+    m._gate_policy_mode = "linucb"
     return m
 
 

@@ -82,31 +82,36 @@ class FakeProvider:
 
 
 def _make_manager(adaptive_enabled, provider, alpha=1.0):
-    """Build a MemoryManager without ConfigManager/provider factory."""
+    """Build a MemoryManager without ConfigManager/provider factory.
+
+    Subtask 6: gating goes through a GatePolicy. ``adaptive_enabled``
+    selects LinUCBPolicy (records rewards, owns the bandit + reject
+    state) vs NonePolicy (frozen baseline, no gate runs).
+    """
+    from aios.memory.gating import NonePolicy, LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = provider
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = adaptive_enabled
     m._latest_llm_core = "qwen2.5:7b"
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy = None
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
     if adaptive_enabled:
-        from aios.memory.policy import PolicyManager
-        m.policy = PolicyManager(alpha=alpha)
-        # Wire the inline reject-reward attributes (set by __init__,
-        # skipped under __new__) so the reject path runs cleanly rather
-        # than relying on its defensive except. Added in Subtask 17 for
-        # the rewritten reject-path test.
-        import random
-        from collections import defaultdict, deque
-        m._novelty_reject_reward = 2.0
-        m._reject_reward_sample_rate = 1.0
-        m._reject_sample_rng = random.Random(0)
-        m._reject_maxsim_history = defaultdict(
-            lambda: deque(maxlen=MemoryManager.REJECT_HISTORY_CAP)
-        )
+        # p=1.0 so every reject applies its reward inline (the reject
+        # sample rate + seed the old test set on the manager now live on
+        # the policy).
+        m.gate_policy = LinUCBPolicy({
+            "enabled": True, "alpha": alpha, "reject_reward": 2.0,
+            "reject_reward_sample_rate": 1.0,
+            "reject_reward_sample_seed": 0,
+        })
+        m._gate_policy_mode = "linucb"
+    else:
+        m.gate_policy = NonePolicy()
+        m._gate_policy_mode = "none"
     return m
 
 
@@ -153,8 +158,11 @@ class FlagOffRegressionTest(unittest.TestCase):
             self.assertTrue(resp.success)
             self.assertEqual(resp.memory_id, mid)
 
-        # Policy was never constructed and nothing tracked.
-        self.assertIsNone(m.policy)
+        # Frozen baseline: NonePolicy, no bandit, no reward recording,
+        # and nothing tracked.
+        self.assertEqual(m._gate_policy_mode, "none")
+        self.assertFalse(m.gate_policy.records_rewards)
+        self.assertFalse(hasattr(m.gate_policy, "policy"))
         self.assertEqual(m._pending_reward_decisions, {})
 
     def test_policy_module_not_imported_when_disabled(self) -> None:
@@ -167,7 +175,8 @@ class FlagOffRegressionTest(unittest.TestCase):
         provider = FakeProvider(probe_similarities=[0.99])
         m = _make_manager(adaptive_enabled=False, provider=provider)
         m.address_request(_add_syscall("x", "mx"))
-        self.assertIsNone(m.policy)
+        self.assertEqual(m._gate_policy_mode, "none")
+        self.assertFalse(hasattr(m.gate_policy, "policy"))
 
 
 class FlagOnTest(unittest.TestCase):
@@ -177,7 +186,7 @@ class FlagOnTest(unittest.TestCase):
         """Wrap policy.select_threshold to record calls and force a
         deterministic threshold/arm."""
         calls = []
-        real_select = m.policy.select_threshold
+        real_select = m.gate_policy.policy.select_threshold
 
         def spy(bandit_name, llm_core, task_type):
             # Use the real context vector but override the threshold so
@@ -186,7 +195,7 @@ class FlagOnTest(unittest.TestCase):
             calls.append((bandit_name, llm_core, task_type))
             return forced_threshold, forced_arm, ctx
 
-        m.policy.select_threshold = spy
+        m.gate_policy.policy.select_threshold = spy
         return calls
 
     def test_bandit_consulted_and_threshold_used_reject(self) -> None:
@@ -272,11 +281,13 @@ class FlagOnTest(unittest.TestCase):
         # one novelty decision.
         decisions = m._pending_reward_decisions["mem-42"]
         self.assertEqual(len(decisions), 1)
-        # Decision is (bandit_name, arm_index, context, trial_id).
-        bandit_name, arm_index, ctx = decisions[0][:3]
+        # Subtask 6: the ledger stores GateDecision objects; the old
+        # (bandit_name, arm_index, context, trial_id) tuple is preserved
+        # verbatim inside decision.handle.
+        bandit_name, arm_index, ctx = decisions[0].handle[:3]
         self.assertEqual(bandit_name, "novelty_threshold")
         self.assertEqual(arm_index, 3)
-        self.assertEqual(ctx.shape[0], m.policy.context_dim)
+        self.assertEqual(ctx.shape[0], m.gate_policy.policy.context_dim)
 
     def test_rejected_not_tracked(self) -> None:
         # REWRITTEN in Subtask 17: the probe now carries a same-type

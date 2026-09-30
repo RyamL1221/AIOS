@@ -77,6 +77,18 @@ memory:
   log_mode: "console" # choose from [console, file]
   provider: "in-house"  # Options: in-house, mem0, zep
 
+  # Gate policy selection (Subtask 6). Single control point for memory
+  # gating. When omitted, the mode is DERIVED from the legacy
+  # adaptive_policy.enabled / static_thresholds.enabled flags for
+  # backward compatibility (both off -> none, static only -> static,
+  # adaptive only -> linucb; both on with no mode -> startup error).
+  #   none    = no gating (frozen baseline)
+  #   static  = fixed thresholds from static_thresholds.*
+  #   linucb  = adaptive LinUCB bandits from adaptive_policy.*
+  #   learner = reserved (fails at startup: not implemented yet)
+  gate_policy:
+    mode: "none"
+
   # Personalization settings (all opt-in, disabled by default)
   # auto_extract: saves conversation turns as memories after each chat LLM call
   # auto_inject: retrieves relevant memories and prepends them before each chat LLM call

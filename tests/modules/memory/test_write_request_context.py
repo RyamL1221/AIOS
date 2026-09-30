@@ -134,25 +134,23 @@ class _ProbeProvider:
 
 
 def _adaptive_mgr(provider, capture_arm=None):
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = provider
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._mem0_native_mode = False
     m._gate_trace_enabled = False
     m._latest_llm_core = "unknown"
     m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy = PolicyManager(alpha=1.0)
-    m.policy_logger = None
-    m._novelty_reject_reward = 2.0
-    m._reject_reward_sample_rate = 0.15
-    m._reject_sample_rng = random.Random(0)
-    m._reject_maxsim_history = defaultdict(
-        lambda: deque(maxlen=MemoryManager.REJECT_HISTORY_CAP))
+    m.gate_policy = LinUCBPolicy({
+        "enabled": True, "alpha": 1.0, "reject_reward": 2.0,
+        "reject_reward_sample_rate": 0.15,
+        "reject_reward_sample_seed": 0,
+    })
+    m._gate_policy_mode = "linucb"
     return m
 
 
@@ -168,7 +166,8 @@ class AdaptiveResolvesModelContext(unittest.TestCase):
         admit, decision = m._novelty_gate_admits(note, "alex", q)
         # The context vector recorded on the decision must equal the
         # qwen/profile context, differing from the unknown/profile one.
-        ctx = decision[2]
+        # Subtask 6: the old decision tuple lives in decision.handle.
+        ctx = decision.handle[2]
         from aios.memory.policy import build_context_vector
         import numpy as np
         self.assertTrue(
@@ -185,30 +184,36 @@ class StaticResolvesModelThreshold(unittest.TestCase):
         # carrying llm_core="qwen2.5:7b" must resolve 0.6, so a candidate
         # at max_sim=0.65 is REJECTED (0.65 >= 0.6) whereas under the
         # default 0.7 it would be admitted (0.65 < 0.7).
+        from aios.memory.gating import StaticPolicy
         prov = _ProbeProvider(existing_sim=0.65)
         m = MemoryManager.__new__(MemoryManager)
         m.log_mode = "console"
         m.provider = prov
-        m._adaptive_enabled = False
-        m._static_thresholds_enabled = True
         m._mem0_native_mode = False
+        m._gate_trace_enabled = False
         m._latest_llm_core = "unknown"
         m._llm_core_warned_users = set()
-        m._static_thresholds_config = {
+        m._pending_reward_decisions = {}
+        # Subtask 6: static gating goes through StaticPolicy, and the
+        # unified _novelty_gate_admits dispatches to it (the old
+        # _static_novelty_gate_admits method is gone).
+        m.gate_policy = StaticPolicy({
+            "enabled": True,
             "novelty_threshold": {
                 "default": 0.7,
                 "overrides": [{"llm_core": "qwen2.5:7b", "value": 0.6}],
             },
-        }
+        })
+        m._gate_policy_mode = "static"
         note = _note("p", "qwen2.5:7b", "profile", "alex")
         q = _add_query(note)
-        admit = m._static_novelty_gate_admits(note, "alex", q)
+        admit, _ = m._novelty_gate_admits(note, "alex", q)
         self.assertFalse(admit, "qwen override 0.6 should reject max_sim 0.65")
 
         # Same candidate WITHOUT llm_core -> default 0.7 -> admitted.
         note2 = _note("p", None, "profile", "alex")
         q2 = _add_query(note2)
-        admit2 = m._static_novelty_gate_admits(note2, "alex", q2)
+        admit2, _ = m._novelty_gate_admits(note2, "alex", q2)
         self.assertTrue(admit2, "default 0.7 should admit max_sim 0.65")
 
 

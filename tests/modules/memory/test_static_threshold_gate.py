@@ -94,15 +94,28 @@ def _make_manager(
     m._known_user_ids = OrderedDict()
     m.provider = provider
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = adaptive_enabled
     m._latest_llm_core = "qwen2.5:7b"
     m._pending_reward_decisions = {}
-    m.policy = None
-    m._static_thresholds_enabled = static_enabled
-    m._static_thresholds_config = static_cfg or dict(_STATIC_CFG)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    m._llm_core_warned_users = set()
+    # Subtask 6: gating goes through a GatePolicy. Build the policy to
+    # match the requested flag combination (adaptive wins, mirroring the
+    # old precedence, though the two were never both set here).
+    from aios.memory.gating import (
+        NonePolicy, StaticPolicy, LinUCBPolicy,
+    )
     if adaptive_enabled:
-        from aios.memory.policy import PolicyManager
-        m.policy = PolicyManager(alpha=1.0)
+        m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+        m._gate_policy_mode = "linucb"
+    elif static_enabled:
+        cfg = dict(static_cfg or _STATIC_CFG)
+        cfg["enabled"] = True
+        m.gate_policy = StaticPolicy(cfg)
+        m._gate_policy_mode = "static"
+    else:
+        m.gate_policy = NonePolicy()
+        m._gate_policy_mode = "none"
     return m
 
 
@@ -177,7 +190,10 @@ class StaticNoveltyGateAddTest(unittest.TestCase):
         provider = FakeProvider(probe_similarities=[0.4])
         m = _make_manager(provider, static_enabled=True)
         m.address_request(_add_syscall("fact", "m1"))
-        self.assertIsNone(m.policy)
+        # Static path uses no bandit: the gate policy is StaticPolicy
+        # (no PolicyManager), and it records no reward decisions.
+        self.assertFalse(hasattr(m.gate_policy, "policy"))
+        self.assertFalse(m.gate_policy.records_rewards)
         self.assertEqual(m._pending_reward_decisions, {})
 
 
@@ -192,6 +208,11 @@ class StaticRetrieveGateTest(unittest.TestCase):
         ]
         provider = FakeProvider(retrieve_results=results)
         m = _make_manager(provider, static_enabled=True)
+        # Deterministic redundancy cosine (content-equality) so this test
+        # needs no MiniLM and is isolated from any global _pairwise_cosine
+        # state. Distinct contents => 0.0 => redundancy never drops here,
+        # so only the similarity gate is exercised.
+        m._pairwise_cosine = lambda a, b: 1.0 if a == b else 0.0
         resp = m.address_request(_retrieve_syscall())
         kept_ids = [r["memory_id"] for r in resp.search_results]
         # default similarity_threshold=0.5 -> drop the 0.3 result.
@@ -210,6 +231,12 @@ class StaticRetrieveGateTest(unittest.TestCase):
         ]
         provider = FakeProvider(retrieve_results=results)
         m = _make_manager(provider, static_enabled=True)
+        # Deterministic redundancy cosine (content-equality): identical
+        # content -> 1.0 (> 0.8 threshold, dropped), distinct -> 0.0.
+        # This preserves the test's intent (near-duplicate "a"/"b"
+        # collapse; distinct "c" kept) without MiniLM, and isolates the
+        # test from any global _pairwise_cosine state.
+        m._pairwise_cosine = lambda a, b: 1.0 if a == b else 0.0
         resp = m.address_request(_retrieve_syscall())
         kept_ids = [r["memory_id"] for r in resp.search_results]
         self.assertIn("a", kept_ids)
@@ -223,7 +250,10 @@ class StaticRetrieveGateTest(unittest.TestCase):
         provider = FakeProvider(retrieve_results=results)
         m = _make_manager(provider, static_enabled=True)
         m.address_request(_retrieve_syscall())
-        self.assertIsNone(m.policy)
+        # Static path uses no bandit: the gate policy is StaticPolicy
+        # (no PolicyManager), and it records no reward decisions.
+        self.assertFalse(hasattr(m.gate_policy, "policy"))
+        self.assertFalse(m.gate_policy.records_rewards)
         self.assertEqual(m._pending_reward_decisions, {})
 
 
@@ -295,7 +325,8 @@ class LlmCoreCaptureOnStaticPathTest(unittest.TestCase):
         m = self._make_unknown_manager(provider, dict(_STATIC_CFG))
         self.assertEqual(m._latest_llm_core, "unknown")
         # Static thresholds on, adaptive OFF: capture must still run.
-        self.assertFalse(m._adaptive_enabled)
+        self.assertEqual(m._gate_policy_mode, "static")
+        self.assertFalse(m.gate_policy.records_rewards)
         m.sync_llm_from_query([{"name": "llama3.1:8b"}])
         self.assertEqual(m._latest_llm_core, "llama3.1:8b")
 

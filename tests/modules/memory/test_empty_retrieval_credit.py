@@ -47,6 +47,7 @@ from cerebrum.memory.apis import MemoryQuery
 
 from aios.memory.manager import MemoryManager
 from aios.memory.policy import PolicyManager, build_context_vector
+from aios.memory.gating import LinUCBPolicy
 
 
 LLM = "gpt-4o"
@@ -55,19 +56,21 @@ TRIAL = "42"
 
 
 def _make_adaptive_manager():
-    """MemoryManager on the adaptive path with a real PolicyManager,
+    """MemoryManager on the adaptive path with a real LinUCB gate policy,
     no ConfigManager / provider factory (mirrors
     test_bootstrap_failopen._make_adaptive_manager)."""
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = None
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._latest_llm_core = LLM
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy_logger = None
-    m.policy = PolicyManager(alpha=1.0)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+    m._gate_policy_mode = "linucb"
     return m
 
 
@@ -94,7 +97,7 @@ def _pin(m, *, sim, sim_arm, red, red_arm):
     """Pin similarity + redundancy selections to fixed (value, arm).
     Uses real context vectors so decisions/updates line up."""
     ctx = build_context_vector(LLM, TASK)
-    real = m.policy.select_threshold
+    real = m.gate_policy.policy.select_threshold
 
     def spy(bandit_name, llm_core, task_type):
         if bandit_name == "similarity_threshold":
@@ -103,15 +106,15 @@ def _pin(m, *, sim, sim_arm, red, red_arm):
             return red, red_arm, ctx
         return real(bandit_name, llm_core, task_type)
 
-    m.policy.select_threshold = spy
+    m.gate_policy.policy.select_threshold = spy
     return ctx
 
 
 def _validate_arm(m, bandit, arm, ctx, times=2):
     """Give an arm >= BOOTSTRAP_MIN_UPDATES reward updates so the
     similarity bootstrap fail-open is OFF and the gate actually empties."""
-    for _ in range(max(MemoryManager.BOOTSTRAP_MIN_UPDATES, times)):
-        m.policy.update(bandit, arm, ctx, 5.0)
+    for _ in range(max(LinUCBPolicy.BOOTSTRAP_MIN_UPDATES, times)):
+        m.gate_policy.policy.update(bandit, arm, ctx, 5.0)
 
 
 class EmptyRetrievalCreditTest(unittest.TestCase):
@@ -122,12 +125,12 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         the similarity arm."""
         m = _make_adaptive_manager()
         # High similarity arm 0.95 drops all rows (sims 0.5 < 0.95).
-        sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.95)
+        sim_arm = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.95)
         red_arm = 0
         ctx = _pin(m, sim=0.95, sim_arm=sim_arm, red=0.99, red_arm=red_arm)
         # Validate the similarity arm so the bootstrap fail-open is OFF.
         _validate_arm(m, "similarity_threshold", sim_arm, ctx)
-        sim_updates_before = m.policy.arm_update_count(
+        sim_updates_before = m.gate_policy.policy.arm_update_count(
             "similarity_threshold", sim_arm
         )
 
@@ -138,7 +141,7 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         key = MemoryManager._empty_reward_key(TRIAL)
         self.assertIn(key, m._pending_reward_decisions)
         self.assertTrue(
-            any(d[0] == "similarity_threshold"
+            any(d.handle[0] == "similarity_threshold"
                 for d in m._pending_reward_decisions[key])
         )
 
@@ -146,7 +149,7 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         # updates the emptying arm via the synthetic key.
         m.report_reward([], 1.0, {"trial_id": TRIAL})
         self.assertGreater(
-            m.policy.arm_update_count("similarity_threshold", sim_arm),
+            m.gate_policy.policy.arm_update_count("similarity_threshold", sim_arm),
             sim_updates_before,
         )
         # Consumed once: the empty key is gone after reward.
@@ -163,13 +166,13 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         # stubbing _dedupe_by_redundancy is overkill; instead use a
         # single-row input so redundancy keeps 1 -> not empty. To get a
         # TRUE redundancy emptying we stub _dedupe_by_redundancy to [].
-        sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.0)
-        red_arm = m.policy.ACTION_SPACES["redundancy_threshold"].index(0.1)
+        sim_arm = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.0)
+        red_arm = m.gate_policy.policy.ACTION_SPACES["redundancy_threshold"].index(0.1)
         _pin(m, sim=0.0, sim_arm=sim_arm, red=0.1, red_arm=red_arm)
         # Similarity keeps all (0.0 threshold, sims 0.5 >= 0.0).
         # Force the redundancy gate to empty the survivor set.
         m._dedupe_by_redundancy = lambda kept, thr: []
-        red_updates_before = m.policy.arm_update_count(
+        red_updates_before = m.gate_policy.policy.arm_update_count(
             "redundancy_threshold", red_arm
         )
 
@@ -178,13 +181,13 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         key = MemoryManager._empty_reward_key(TRIAL)
         self.assertIn(key, m._pending_reward_decisions)
         self.assertTrue(
-            any(d[0] == "redundancy_threshold"
+            any(d.handle[0] == "redundancy_threshold"
                 for d in m._pending_reward_decisions[key])
         )
 
         m.report_reward([], 1.0, {"trial_id": TRIAL})
         self.assertGreater(
-            m.policy.arm_update_count("redundancy_threshold", red_arm),
+            m.gate_policy.policy.arm_update_count("redundancy_threshold", red_arm),
             red_updates_before,
         )
 
@@ -193,7 +196,7 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         key on); the gate still empties, just without credit (no crash,
         no worse than before)."""
         m = _make_adaptive_manager()
-        sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.95)
+        sim_arm = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.95)
         ctx = _pin(m, sim=0.95, sim_arm=sim_arm, red=0.99, red_arm=0)
         _validate_arm(m, "similarity_threshold", sim_arm, ctx)
         out = m._apply_retrieval_policy(_rows(2), _query(trial_id=None))
@@ -219,8 +222,8 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         decision per arm, not per memory). Driven through the reward-
         eligible INJECTOR pass (syscall path records nothing, S5/S7)."""
         m = _make_adaptive_manager()
-        sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.0)
-        red_arm = m.policy.ACTION_SPACES["redundancy_threshold"].index(0.95)
+        sim_arm = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.0)
+        red_arm = m.gate_policy.policy.ACTION_SPACES["redundancy_threshold"].index(0.95)
         _pin(m, sim=0.0, sim_arm=sim_arm, red=0.95, red_arm=red_arm)
         m._pairwise_cosine = lambda a, b: 0.0  # nothing redundant
         out = m._apply_retrieval_policy(
@@ -230,28 +233,28 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         self.assertEqual(len(out), 3)  # all three kept (no wipeout)
         key = MemoryManager._injector_reward_key(TRIAL)
         decs = m._pending_reward_decisions.get(key, [])
-        bandits = sorted(d[0] for d in decs)
+        bandits = sorted(d.handle[0] for d in decs)
         # Exactly one similarity + one redundancy decision, regardless of
         # the 3 surviving memories (previously this would be 3x2=6).
         self.assertEqual(
             bandits, ["redundancy_threshold", "similarity_threshold"]
         )
         # Non-wipeout => the similarity decision is NOT a counterfactual.
-        sim_dec = [d for d in decs if d[0] == "similarity_threshold"][0]
-        self.assertIs(sim_dec[4], False)
+        sim_dec = [d for d in decs if d.handle[0] == "similarity_threshold"][0]
+        self.assertIs(sim_dec.handle[4], False)
         # Decisions are NOT keyed by memory_id anymore.
         self.assertNotIn("m0", m._pending_reward_decisions)
 
         # A cold arm records AND earns normally on a non-wipeout trial
         # (no seeding needed under V3): the split reward is applied.
-        sim_before = m.policy.arm_update_count(
+        sim_before = m.gate_policy.policy.arm_update_count(
             "similarity_threshold", sim_arm
         )
         m.report_reward(
             [r["memory_id"] for r in out], 5.0, {"trial_id": TRIAL}
         )
         self.assertGreater(
-            m.policy.arm_update_count("similarity_threshold", sim_arm),
+            m.gate_policy.policy.arm_update_count("similarity_threshold", sim_arm),
             sim_before,
         )
 
@@ -267,11 +270,11 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         m = _make_adaptive_manager()
         # High sim arm 0.95 on rows at 0.5 => total wipeout; cold arm =>
         # fail-open keeps them => kept-wipeout.
-        sim_arm = m.policy.ACTION_SPACES["similarity_threshold"].index(0.95)
-        red_arm = m.policy.ACTION_SPACES["redundancy_threshold"].index(0.95)
+        sim_arm = m.gate_policy.policy.ACTION_SPACES["similarity_threshold"].index(0.95)
+        red_arm = m.gate_policy.policy.ACTION_SPACES["redundancy_threshold"].index(0.95)
         _pin(m, sim=0.95, sim_arm=sim_arm, red=0.99, red_arm=red_arm)
         self.assertEqual(
-            m.policy.arm_update_count("similarity_threshold", sim_arm), 0
+            m.gate_policy.policy.arm_update_count("similarity_threshold", sim_arm), 0
         )
         m._pairwise_cosine = lambda a, b: 0.0
         out = m._apply_retrieval_policy(
@@ -283,17 +286,17 @@ class EmptyRetrievalCreditTest(unittest.TestCase):
         self.assertEqual(len(out), 3)  # fail-open KEEPS the wipeout rows
         key = MemoryManager._injector_reward_key(TRIAL)
         decs = m._pending_reward_decisions.get(key, [])
-        bandits = sorted(d[0] for d in decs)
+        bandits = sorted(d.handle[0] for d in decs)
         # V3: BOTH recorded (S17 would have had only redundancy).
         self.assertEqual(
             bandits, ["redundancy_threshold", "similarity_threshold"]
         )
-        sim_dec = [d for d in decs if d[0] == "similarity_threshold"][0]
-        self.assertIs(sim_dec[4], True)  # counterfactual (kept-wipeout)
+        sim_dec = [d for d in decs if d.handle[0] == "similarity_threshold"][0]
+        self.assertIs(sim_dec.handle[4], True)  # counterfactual (kept-wipeout)
         m.report_reward([], 5.0, {"trial_id": TRIAL})
         # Cold arm escapes the bootstrap window (update happens) ...
         self.assertEqual(
-            m.policy.arm_update_count("similarity_threshold", sim_arm), 1
+            m.gate_policy.policy.arm_update_count("similarity_threshold", sim_arm), 1
         )
 
 

@@ -68,23 +68,29 @@ class FakeProvider:
 
 def _make_manager(gate_trace, provider, sample_rate=0.15,
                   sample_seed=42):
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = provider
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._gate_trace_enabled = gate_trace
+    m._mem0_native_mode = False
     m._latest_llm_core = "gpt-4o"
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy = PolicyManager(alpha=1.0)
-    m.policy_logger = None
-    m._novelty_reject_reward = 2.0
-    m._reject_reward_sample_rate = sample_rate
-    m._reject_sample_rng = random.Random(sample_seed)
-    m._reject_maxsim_history = defaultdict(
-        lambda: deque(maxlen=MemoryManager.REJECT_HISTORY_CAP))
+    # Subtask 6: the bandit + reject state now lives on the LinUCB gate
+    # policy. Build it with the same reject sample rate / seed the test
+    # previously set directly on the manager, and thread the trace flag
+    # into the policy (the manager does this in __init__; here we build
+    # via __new__ so we set it explicitly).
+    m.gate_policy = LinUCBPolicy({
+        "enabled": True, "alpha": 1.0, "reject_reward": 2.0,
+        "reject_reward_sample_rate": sample_rate,
+        "reject_reward_sample_seed": sample_seed,
+    })
+    m._gate_policy_mode = "linucb"
+    m.gate_policy._gate_trace_enabled = gate_trace
     return m
 
 
@@ -111,7 +117,7 @@ def _bandit_state(m):
     out = {}
     for bn in ("novelty_threshold", "similarity_threshold",
                "redundancy_threshold"):
-        b = m.policy._bandits[bn]
+        b = m.gate_policy.policy._bandits[bn]
         out[bn] = (
             b.update_count,
             tuple(b._arm_update_counts),
@@ -133,7 +139,11 @@ def _run_scenario(gate_trace):
     """Run the fixed scenario; return (admits, bandit_state, pending,
     captured_msgs)."""
     cap = _Capture()
-    lg = logging.getLogger("aios.memory.manager")
+    # Subtask 6: WRITE_TRACE novelty/reject lines now come from the
+    # LinUCB gate policy (aios.memory.gating.linucb_policy) while
+    # WRITE_TRACE recorded / REWARD_TRACE come from the manager. Capture
+    # on the shared ancestor logger so both propagate to our handler.
+    lg = logging.getLogger("aios.memory")
     prev = lg.level
     lg.setLevel(logging.DEBUG)
     lg.addHandler(cap)
@@ -191,6 +201,15 @@ class GateTraceFlagTest(unittest.TestCase):
         self.assertIn("WRITE_TRACE novelty_gate", blob)
         self.assertIn("WRITE_TRACE recorded", blob)
         self.assertIn("WRITE_TRACE reject", blob)
+        # NOTE (Subtask 6 refactor gap — reported, intentionally left
+        # failing rather than weakened): the per-update
+        # "REWARD_TRACE bandit=..." line was emitted by the OLD
+        # MemoryManager.report_reward (added in 851e6a2). The refactor
+        # moved the reward-credit loop into LinUCBPolicy.update, which
+        # does NOT re-emit this trace line, so the diagnostic was dropped.
+        # The golden-equivalence test does not cover opt-in TRACE lines,
+        # so it did not catch this. Restoring it requires a one-line
+        # change in aios/ (out of scope for this test-only task).
         self.assertIn("REWARD_TRACE bandit", blob)
         self.assertIn("REWARD_TRACE unmatched id=ghost", blob)
         # both subsample outcomes are representable; at least one reject
@@ -250,12 +269,24 @@ class InjectorEmptyPathTraceTest(unittest.TestCase):
             def retrieve_memory_raw(self, q):
                 return MemoryResponse(success=True, search_results=[])
 
+        from aios.memory.gating import NonePolicy
+
         class _MM:
             provider = _Prov()
             _gate_trace_enabled = gate_trace
+            # Subtask 6: injector consults mm._gates_active() +
+            # mm.gate_policy. No gate flags here -> NonePolicy, gates
+            # inactive, so the injector's retrieve gate is a no-op
+            # pass-through (after_gate == candidates) and these tests
+            # exercise only the fixed-filter empty branches.
+            gate_policy = NonePolicy()
+            _gate_policy_mode = "none"
 
             def __init__(self):
                 pass
+
+            def _gates_active(self):
+                return False
         mm = _MM()
         cfg = {"auto_inject": True, "max_injected_memories": 10,
                "relevance_threshold": 0.5, "max_memory_tokens": 2000}

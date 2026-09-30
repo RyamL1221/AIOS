@@ -64,18 +64,23 @@ class FakeProvider:
 
 
 def _make_manager(adaptive_enabled, provider, alpha=1.0):
+    from aios.memory.gating import NonePolicy, LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = provider
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = adaptive_enabled
     m._latest_llm_core = "qwen2.5:7b"
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy = None
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
     if adaptive_enabled:
-        from aios.memory.policy import PolicyManager
-        m.policy = PolicyManager(alpha=alpha)
+        m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": alpha})
+        m._gate_policy_mode = "linucb"
+    else:
+        m.gate_policy = NonePolicy()
+        m._gate_policy_mode = "none"
     return m
 
 
@@ -99,7 +104,7 @@ def _force_thresholds(m, sim=None, red=None, sim_arm=None):
     an update and is not safe to rely on for a converged-arm assertion.
     """
     calls = []
-    real = m.policy.select_threshold
+    real = m.gate_policy.policy.select_threshold
 
     forced = {"similarity_threshold": sim, "redundancy_threshold": red}
 
@@ -115,7 +120,7 @@ def _force_thresholds(m, sim=None, red=None, sim_arm=None):
             return override, arm, ctx
         return value, arm, ctx
 
-    m.policy.select_threshold = spy
+    m.gate_policy.policy.select_threshold = spy
     return calls
 
 
@@ -135,7 +140,9 @@ class FlagOffRetrieveRegressionTest(unittest.TestCase):
             [r["memory_id"] for r in resp.search_results],
             ["a", "b", "c"],
         )
-        self.assertIsNone(m.policy)
+        # Frozen baseline: NonePolicy, no bandit, nothing tracked.
+        self.assertEqual(m._gate_policy_mode, "none")
+        self.assertFalse(hasattr(m.gate_policy, "policy"))
         self.assertEqual(m._pending_reward_decisions, {})
 
 
@@ -170,7 +177,7 @@ class FlagOnSimilarityGateTest(unittest.TestCase):
         # gate to arm 3 and validate THAT arm so the strict drop stands.
         m1 = _make_manager(True, FakeProvider(results))
         arm = 3
-        m1.policy.update(
+        m1.gate_policy.policy.update(
             "similarity_threshold", arm,
             build_context_vector(m1._latest_llm_core, ""), 1.0
         )
@@ -201,7 +208,7 @@ class FlagOnSimilarityGateTest(unittest.TestCase):
         # report_reward.
         m_boot = _make_manager(True, FakeProvider(results))
         self.assertEqual(
-            m_boot.policy.arm_update_count("similarity_threshold", arm),
+            m_boot.gate_policy.policy.arm_update_count("similarity_threshold", arm),
             0,
         )
         _force_thresholds(m_boot, sim=0.5, red=0.99, sim_arm=arm)
@@ -213,7 +220,7 @@ class FlagOnSimilarityGateTest(unittest.TestCase):
         # Converged (selected arm >= BOOTSTRAP_MIN_UPDATES): same
         # wipeout -> honored, returns empty.
         m_conv = _make_manager(True, FakeProvider(results))
-        m_conv.policy.update(
+        m_conv.gate_policy.policy.update(
             "similarity_threshold", arm,
             build_context_vector(m_conv._latest_llm_core, ""), 1.0
         )
@@ -284,7 +291,7 @@ class ReportRewardLoopTest(unittest.TestCase):
         m._pairwise_cosine = lambda a, b: 0.0
         # Validate the similarity arm so P1-A records its decision.
         ctx = build_context_vector(m._latest_llm_core, "")
-        m.policy.update("similarity_threshold", sim_arm, ctx, 1.0)
+        m.gate_policy.policy.update("similarity_threshold", sim_arm, ctx, 1.0)
 
         # Drive the reward-eligible INJECTOR pass (not the syscall path).
         q = MemoryQuery(
@@ -304,8 +311,10 @@ class ReportRewardLoopTest(unittest.TestCase):
         key = MemoryManager._injector_reward_key("t1")
         self.assertIn(key, m._pending_reward_decisions)
         decs = m._pending_reward_decisions[key]
+        # Subtask 6: ledger stores GateDecision objects; the bandit
+        # name is the first element of the preserved handle tuple.
         self.assertEqual(
-            sorted(d[0] for d in decs),
+            sorted(d.handle[0] for d in decs),
             ["redundancy_threshold", "similarity_threshold"],
         )
         # Decisions are NOT keyed by memory_id.
@@ -314,13 +323,13 @@ class ReportRewardLoopTest(unittest.TestCase):
 
         # Spy on policy.update to verify the reward loop.
         updates = []
-        real_update = m.policy.update
+        real_update = m.gate_policy.policy.update
 
         def update_spy(bandit_name, arm_index, ctx, reward):
             updates.append((bandit_name, arm_index, reward))
             return real_update(bandit_name, arm_index, ctx, reward)
 
-        m.policy.update = update_spy
+        m.gate_policy.policy.update = update_spy
 
         m.report_reward(["a", "b"], 1.0, {"trial_id": "t1"})
 
@@ -342,7 +351,7 @@ class ReportRewardLoopTest(unittest.TestCase):
         m = _make_manager(True, FakeProvider([]))
         # No decisions recorded; must not raise and must update nothing.
         updates = []
-        m.policy.update = (
+        m.gate_policy.policy.update = (
             lambda *a, **k: updates.append(a)
         )
         m.report_reward(["ghost"], 1.0, {})
@@ -354,7 +363,8 @@ class ReportRewardLoopTest(unittest.TestCase):
                           provider=FakeProvider([]))
         # policy is None; must be a safe no-op.
         m.report_reward(["a"], 1.0, {})  # should not raise
-        self.assertIsNone(m.policy)
+        # NonePolicy: no bandit, safe no-op reward.
+        self.assertFalse(hasattr(m.gate_policy, "policy"))
 
 
 if __name__ == "__main__":

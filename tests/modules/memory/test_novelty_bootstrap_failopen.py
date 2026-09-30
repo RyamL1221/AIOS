@@ -50,29 +50,34 @@ from cerebrum.memory.apis import MemoryResponse
 
 from aios.memory.manager import MemoryManager
 from aios.memory.note import MemoryNote
-from aios.memory.policy import PolicyManager, build_context_vector
+from aios.memory.policy import build_context_vector
 
 
 LLM = "gpt-4o"
 USER = "u1"
 # The dedicated fail-open log line's unique substring (Subtask 4).
 _FAILOPEN_MARKER = "novelty gate BOOTSTRAP FAIL-OPEN"
+# Subtask 6: the novelty gate's select + fail-open logs now come from
+# the LinUCB gate policy, not the manager.
+_GATE_LOGGER = "aios.memory.gating.linucb_policy"
 
 
 def _make_adaptive_manager():
-    """MemoryManager on the adaptive path with a real PolicyManager,
+    """MemoryManager on the adaptive path with a real LinUCB gate policy,
     no ConfigManager / provider factory (mirrors
     test_bootstrap_failopen._make_adaptive_manager)."""
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = None
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._latest_llm_core = LLM
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy_logger = None
-    m.policy = PolicyManager(alpha=1.0)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+    m._gate_policy_mode = "linucb"
     return m
 
 
@@ -106,7 +111,7 @@ def _force_novelty_arm(m, threshold, arm):
     decision recording / arm bookkeeping line up."""
     task_ctx = {}
 
-    real = m.policy.select_threshold
+    real = m.gate_policy.policy.select_threshold
 
     def spy(bandit_name, llm_core, task_type):
         if bandit_name == "novelty_threshold":
@@ -116,7 +121,7 @@ def _force_novelty_arm(m, threshold, arm):
             return threshold, arm, ctx
         return real(bandit_name, llm_core, task_type)
 
-    m.policy.select_threshold = spy
+    m.gate_policy.policy.select_threshold = spy
 
 
 def _note(memory_type):
@@ -148,7 +153,7 @@ class NoveltyBootstrapFailOpenTest(unittest.TestCase):
         )
         note = _note("task_context")
         with self.assertLogs(
-            "aios.memory.manager", level="INFO"
+            _GATE_LOGGER, level="INFO"
         ) as cm:
             admit, decision = m._novelty_gate_admits(note, USER)
         self.assertTrue(admit)
@@ -158,18 +163,18 @@ class NoveltyBootstrapFailOpenTest(unittest.TestCase):
         ]
         self.assertEqual(len(failopen_lines), 1)
         self.assertIn("task_type=task_context", failopen_lines[0])
-        # Same decision bookkeeping shape as a normal admit.
-        self.assertEqual(decision[0], "novelty_threshold")
-        # REWRITTEN in Subtask 17: the novelty decision tuple was widened
-        # from 4 to 8 elements in S14 (adding max_sim, threshold, forced,
-        # decisive at indices 4–7) — the same stale-length class as the
-        # FlagOnTest/ReportRewardLoopTest rewrites. The OLD assertion
-        # expected len == 4. report_reward still only reads decision[:3]
-        # and [3], so the trailing elements are slicing-safe; here we
-        # pin the current shape and the two fail-open facts.
-        self.assertEqual(len(decision), 8)
-        self.assertIs(decision[6], True)    # forced (bootstrap admit)
-        self.assertIs(decision[7], False)   # decisive False (forced)
+        # Same decision bookkeeping shape as a normal admit. Subtask 6:
+        # _novelty_gate_admits now returns a GateDecision; the old
+        # 8-tuple is preserved verbatim inside decision.handle
+        # (bandit, arm, ctx, trial_id, max_sim, threshold, forced,
+        # decisive), and the fail-open facts are also exposed as
+        # first-class GateDecision attributes.
+        self.assertEqual(decision.handle[0], "novelty_threshold")
+        self.assertEqual(len(decision.handle), 8)
+        self.assertIs(decision.handle[6], True)   # forced (bootstrap)
+        self.assertIs(decision.handle[7], False)  # decisive False
+        self.assertIs(decision.forced, True)
+        self.assertIs(decision.decisive, False)
 
     def test_second_write_of_type_is_gated_normally(self):
         """has_type True + max_sim >= threshold -> REJECT (fail-open
@@ -183,7 +188,7 @@ class NoveltyBootstrapFailOpenTest(unittest.TestCase):
         )
         note = _note("task_context")
         with self.assertLogs(
-            "aios.memory.manager", level="INFO"
+            _GATE_LOGGER, level="INFO"
         ) as cm:
             admit, _decision = m._novelty_gate_admits(note, USER)
         # Normal gating: max_sim 0.55 >= threshold 0.20 -> reject.
@@ -205,7 +210,7 @@ class NoveltyBootstrapFailOpenTest(unittest.TestCase):
 
         # task_context candidate: has_type=False -> fail-open ADMIT.
         with self.assertLogs(
-            "aios.memory.manager", level="INFO"
+            _GATE_LOGGER, level="INFO"
         ) as cm_task:
             admit_task, _ = m._novelty_gate_admits(
                 _note("task_context"), USER
@@ -221,7 +226,7 @@ class NoveltyBootstrapFailOpenTest(unittest.TestCase):
         # profile candidate: has_type=True (p1 exists) and max_sim 0.55
         # >= 0.20 -> normal REJECT, no fail-open.
         with self.assertLogs(
-            "aios.memory.manager", level="INFO"
+            _GATE_LOGGER, level="INFO"
         ) as cm_prof:
             admit_prof, _ = m._novelty_gate_admits(
                 _note("profile"), USER
@@ -242,7 +247,7 @@ class NoveltyBootstrapFailOpenTest(unittest.TestCase):
             [_row("profile", 0.30, mid="p1")]
         )
         with self.assertLogs(
-            "aios.memory.manager", level="INFO"
+            _GATE_LOGGER, level="INFO"
         ) as cm:
             admit, _ = m._novelty_gate_admits(
                 _note("task_context"), USER

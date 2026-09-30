@@ -280,36 +280,50 @@ class _StubNativeProvider:
 def _make_native_manager(adaptive=True, static=False):
     from aios.memory.manager import MemoryManager
     from aios.memory.write_barrier import MemoryWriteBarrier
+    from aios.memory.gating import (
+        NonePolicy, StaticPolicy, LinUCBPolicy,
+    )
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = _StubNativeProvider()
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = adaptive
-    m._static_thresholds_enabled = static
-    m._static_thresholds_config = {
-        "novelty_threshold": 0.7, "similarity_threshold": 0.7,
-        "redundancy_threshold": 0.7,
-    }
     m._gate_trace_enabled = False
     m._latest_llm_core = "qwen2.5:7b"
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy = None
-    m.policy_logger = None
     m._mem0_native_mode = True
+    # Subtask 6: mirror the OLD config combos via a GatePolicy. In native
+    # mode ``_gates_active()`` must return False regardless of which
+    # policy is configured (native bypass), which is exactly what these
+    # tests assert. We still construct the policy the caller asked for so
+    # the "even with the flag on" intent is preserved.
+    if adaptive:
+        m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+        m._gate_policy_mode = "linucb"
+    elif static:
+        m.gate_policy = StaticPolicy({
+            "enabled": True,
+            "novelty_threshold": 0.7, "similarity_threshold": 0.7,
+            "redundancy_threshold": 0.7,
+        })
+        m._gate_policy_mode = "static"
+    else:
+        m.gate_policy = NonePolicy()
+        m._gate_policy_mode = "none"
     return m
 
 
 class NativeModeBypassesGates(unittest.TestCase):
     def test_adaptive_gate_inactive_in_native_even_with_flag(self):
         m = _make_native_manager(adaptive=True, static=False)
-        self.assertFalse(m._adaptive_gate_active())
-        self.assertFalse(m._static_gate_active())
+        # Even with LinUCB configured, native mode bypasses all gates.
+        self.assertFalse(m._gates_active())
 
     def test_static_gate_inactive_in_native_even_with_flag(self):
         m = _make_native_manager(adaptive=False, static=True)
-        self.assertFalse(m._static_gate_active())
-        self.assertFalse(m._adaptive_gate_active())
+        # Even with static thresholds configured, native bypasses gates.
+        self.assertFalse(m._gates_active())
 
     def test_add_does_not_novelty_gate_in_native(self):
         from aios.syscall.memory import MemorySyscall
@@ -330,10 +344,10 @@ class NativeModeBypassesGates(unittest.TestCase):
         # Exercise the __init__ warning path via a tiny stand-in that
         # replays the warning condition (the real __init__ needs a full
         # config); assert the helper semantics that drive it.
+        # adaptive wins in the builder; native mode still bypasses.
         m = _make_native_manager(adaptive=True, static=True)
-        # In native mode both gate-active helpers must be False.
-        self.assertFalse(m._adaptive_gate_active())
-        self.assertFalse(m._static_gate_active())
+        # In native mode gating must be inactive regardless of config.
+        self.assertFalse(m._gates_active())
 
 
 class NativeModeSkipsRelevanceFilter(unittest.TestCase):
@@ -366,13 +380,19 @@ class NativeModeSkipsRelevanceFilter(unittest.TestCase):
                 from aios.memory.write_barrier import WaitOutcome
                 return WaitOutcome.BYPASSED
 
+        from aios.memory.gating import NonePolicy
+
         class _MM:
             provider = _Prov()
             barrier = _Barrier()
             _gate_trace_enabled = False
-            _adaptive_enabled = False
-            _static_thresholds_enabled = False
             _mem0_native_mode = True
+            # Subtask 6: native mode → NonePolicy, gates inactive.
+            gate_policy = NonePolicy()
+            _gate_policy_mode = "none"
+
+            def _gates_active(self):
+                return False
 
         ci = ContextInjector(_MM(), {
             "auto_inject": True, "max_injected_memories": 10,

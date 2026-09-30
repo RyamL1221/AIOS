@@ -68,6 +68,7 @@ from aios.memory.policy import (
     build_context_vector,
     JUDGE_MAX_SCORE,
 )
+from aios.memory.gating import LinUCBPolicy
 from aios.memory.write_barrier import MemoryWriteBarrier
 from aios.syscall.memory import MemorySyscall
 
@@ -105,17 +106,22 @@ class _RecordingLogger:
 
 
 def _adaptive_manager(logger=None):
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = None
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._latest_llm_core = LLM
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy_logger = logger
-    m.policy = PolicyManager(alpha=1.0)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+    m._gate_policy_mode = "linucb"
+    # The policy owns the trial logger now; wire the test's recording
+    # logger onto it so reward events are captured.
+    m.gate_policy.policy_logger = logger
     m._pairwise_cosine = lambda a, b: 0.0
     return m
 
@@ -138,7 +144,7 @@ def _rows(n=2, sim=0.5):
 
 def _pin_retrieve(m, *, sim, sim_arm, red=0.99, red_arm=0):
     ctx = build_context_vector(LLM, TASK)
-    real = m.policy.select_threshold
+    real = m.gate_policy.policy.select_threshold
 
     def spy(bandit_name, llm_core, task_type):
         if bandit_name == "similarity_threshold":
@@ -147,7 +153,7 @@ def _pin_retrieve(m, *, sim, sim_arm, red=0.99, red_arm=0):
             return red, red_arm, ctx
         return real(bandit_name, llm_core, task_type)
 
-    m.policy.select_threshold = spy
+    m.gate_policy.policy.select_threshold = spy
     return ctx
 
 
@@ -198,21 +204,21 @@ class P1AKeptWipeoutCounterfactualTest(unittest.TestCase):
 
         key = MemoryManager._injector_reward_key(TRIAL)
         decs = _decisions_under(m, key)
-        bandits = sorted(d[0] for d in decs)
+        bandits = sorted(d.handle[0] for d in decs)
         # V3: BOTH recorded (S17 would have had only redundancy).
         self.assertEqual(
             bandits, ["redundancy_threshold", "similarity_threshold"]
         )
-        sim_dec = [d for d in decs if d[0] == "similarity_threshold"][0]
+        sim_dec = [d for d in decs if d.handle[0] == "similarity_threshold"][0]
         # 5th element is the counterfactual marker, True on a kept-wipeout.
-        self.assertIs(sim_dec[4], True)
+        self.assertIs(sim_dec.handle[4], True)
 
-        sim_before = m.policy.arm_update_count("similarity_threshold", 9)
-        red_before = m.policy.arm_update_count("redundancy_threshold", 0)
+        sim_before = m.gate_policy.policy.arm_update_count("similarity_threshold", 9)
+        red_before = m.gate_policy.policy.arm_update_count("redundancy_threshold", 0)
         m.report_reward([], 5.0, {"trial_id": TRIAL})  # HIGH reward
         # Similarity arm updated (escapes bootstrap) ...
         self.assertEqual(
-            m.policy.arm_update_count("similarity_threshold", 9),
+            m.gate_policy.policy.arm_update_count("similarity_threshold", 9),
             sim_before + 1,
         )
         # ... but at reward 0.0 (counterfactual), logged as such.
@@ -223,7 +229,7 @@ class P1AKeptWipeoutCounterfactualTest(unittest.TestCase):
         self.assertIs(sim_rew[0]["counterfactual"], True)
         # Redundancy updated normally at a nonzero split.
         self.assertEqual(
-            m.policy.arm_update_count("redundancy_threshold", 0),
+            m.gate_policy.policy.arm_update_count("redundancy_threshold", 0),
             red_before + 1,
         )
         red_rew = [r for r in logger.rewards
@@ -244,13 +250,13 @@ class P1AKeptWipeoutCounterfactualTest(unittest.TestCase):
         self.assertEqual(len(out), 2)
         key = MemoryManager._injector_reward_key(TRIAL)
         decs = _decisions_under(m, key)
-        sim_dec = [d for d in decs if d[0] == "similarity_threshold"][0]
-        self.assertIs(sim_dec[4], False)  # not a counterfactual
+        sim_dec = [d for d in decs if d.handle[0] == "similarity_threshold"][0]
+        self.assertIs(sim_dec.handle[4], False)  # not a counterfactual
 
-        sim_before = m.policy.arm_update_count("similarity_threshold", 0)
+        sim_before = m.gate_policy.policy.arm_update_count("similarity_threshold", 0)
         m.report_reward([], 5.0, {"trial_id": TRIAL})
         self.assertEqual(
-            m.policy.arm_update_count("similarity_threshold", 0),
+            m.gate_policy.policy.arm_update_count("similarity_threshold", 0),
             sim_before + 1,
         )
         sim_rew = [r for r in logger.rewards
@@ -268,31 +274,37 @@ class P1AKeptWipeoutCounterfactualTest(unittest.TestCase):
         arm's bootstrap state."""
         m = _adaptive_manager()
         ctx = _pin_retrieve(m, sim=0.95, sim_arm=9, red=0.99)
-        for _ in range(max(MemoryManager.BOOTSTRAP_MIN_UPDATES, 2)):
-            m.policy.update("similarity_threshold", 9, ctx, 5.0)
+        for _ in range(max(LinUCBPolicy.BOOTSTRAP_MIN_UPDATES, 2)):
+            m.gate_policy.policy.update("similarity_threshold", 9, ctx, 5.0)
         # All rows 0.5 < 0.95 => wipeout; converged => honored (emptied).
         out = self._apply_injector(m, _rows(2, sim=0.5),
                                    _retrieve_query())
         self.assertEqual(out, [])
         key = MemoryManager._injector_reward_key(TRIAL)
         decs = _decisions_under(m, key)
-        sim_dec = [d for d in decs if d[0] == "similarity_threshold"][0]
+        sim_dec = [d for d in decs if d.handle[0] == "similarity_threshold"][0]
         # Honored wipeout is NOT a kept-wipeout => not counterfactual.
-        self.assertIs(sim_dec[4], False)
+        self.assertIs(sim_dec.handle[4], False)
 
     def test_static_path_never_records_smoke(self):
         """Smoke: the static/tuned gate path
         (_apply_static_retrieval_policy) records no decisions and never
         enters the P1-A block, so a static-only manager stays reward-
         inert."""
+        from aios.memory.gating import StaticPolicy
         m = _adaptive_manager()
-        m._adaptive_enabled = False
-        m._static_thresholds_enabled = True
-        m._static_thresholds_config = {
+        # Swap in a StaticPolicy: the unified _apply_retrieval_policy
+        # dispatches to it (the old _apply_static_retrieval_policy method
+        # is gone), and static records no reward decisions.
+        m.gate_policy = StaticPolicy({
+            "enabled": True,
             "similarity_threshold": 0.0,
             "redundancy_threshold": 0.99,
-        }
-        out = m._apply_static_retrieval_policy(_rows(2), _retrieve_query())
+        })
+        m._gate_policy_mode = "static"
+        out = m._apply_retrieval_policy(
+            _rows(2), _retrieve_query(), record_decisions=False
+        )
         self.assertEqual(len(out), 2)  # keeps rows (sim 0.0)
         self.assertEqual(m._pending_reward_decisions, {})
 
@@ -309,7 +321,7 @@ class V3NoSideChannelTest(unittest.TestCase):
 
     def _bandit_totals(self, m):
         return {
-            b: m.policy.update_count(b)
+            b: m.gate_policy.policy.update_count(b)
             for b in ("similarity_threshold", "redundancy_threshold",
                       "novelty_threshold")
         }
@@ -351,7 +363,7 @@ class V3NoSideChannelTest(unittest.TestCase):
         # Only after report_reward does the (counterfactual) update land.
         m.report_reward([], 5.0, {"trial_id": TRIAL})
         self.assertEqual(
-            m.policy.update_count("similarity_threshold"),
+            m.gate_policy.policy.update_count("similarity_threshold"),
             before["similarity_threshold"] + 1,
         )
 
@@ -382,17 +394,20 @@ class FakeAddProvider:
 
 
 def _add_manager(provider, logger=None):
+    from aios.memory.gating import LinUCBPolicy
     m = MemoryManager.__new__(MemoryManager)
     m.log_mode = "console"
     m._known_user_ids = OrderedDict()
     m.provider = provider
     m.barrier = MemoryWriteBarrier(config={"enabled": False})
-    m._adaptive_enabled = True
-    m._static_thresholds_enabled = False
     m._latest_llm_core = LLM
+    m._llm_core_warned_users = set()
     m._pending_reward_decisions = {}
-    m.policy_logger = logger
-    m.policy = PolicyManager(alpha=1.0)
+    m._gate_trace_enabled = False
+    m._mem0_native_mode = False
+    m.gate_policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+    m._gate_policy_mode = "linucb"
+    m.gate_policy.policy_logger = logger
     return m
 
 
@@ -409,14 +424,14 @@ def _add_syscall(content, mid, mtype=TASK, user="u1"):
 
 def _pin_novelty(m, threshold, arm):
     ctx = build_context_vector(LLM, TASK)
-    real = m.policy.select_threshold
+    real = m.gate_policy.policy.select_threshold
 
     def spy(bandit_name, llm_core, task_type):
         if bandit_name == "novelty_threshold":
             return threshold, arm, ctx
         return real(bandit_name, llm_core, task_type)
 
-    m.policy.select_threshold = spy
+    m.gate_policy.policy.select_threshold = spy
     return ctx
 
 
@@ -424,13 +439,13 @@ class P2CDecisiveRewardTest(unittest.TestCase):
 
     def _spy_update(self, m):
         applied = []
-        real = m.policy.update
+        real = m.gate_policy.policy.update
 
         def spy(bandit_name, arm_index, ctx, reward):
             applied.append((bandit_name, arm_index, reward))
             return real(bandit_name, arm_index, ctx, reward)
 
-        m.policy.update = spy
+        m.gate_policy.policy.update = spy
         return applied
 
     def test_decisive_true_applies_real_reward(self):
@@ -452,8 +467,8 @@ class P2CDecisiveRewardTest(unittest.TestCase):
         resp = m.address_request(_add_syscall("novel", "mem1"))
         self.assertEqual(resp.memory_id, "mem1")  # admitted
         decs = m._pending_reward_decisions["mem1"]
-        self.assertEqual(decs[0][0], "novelty_threshold")
-        self.assertIs(decs[0][7], True)  # decisive flag
+        self.assertEqual(decs[0].handle[0], "novelty_threshold")
+        self.assertIs(decs[0].handle[7], True)  # decisive flag
 
         m.report_reward(["mem1"], 4.0, {"trial_id": TRIAL})
         nov = [a for a in applied if a[0] == "novelty_threshold"]
@@ -483,8 +498,8 @@ class P2CDecisiveRewardTest(unittest.TestCase):
         resp = m.address_request(_add_syscall("first-of-type", "mem2"))
         self.assertEqual(resp.memory_id, "mem2")  # force-admitted
         decs = m._pending_reward_decisions["mem2"]
-        self.assertIs(decs[0][6], True)   # forced
-        self.assertIs(decs[0][7], False)  # decisive False
+        self.assertIs(decs[0].handle[6], True)   # forced
+        self.assertIs(decs[0].handle[7], False)  # decisive False
 
         m.report_reward(["mem2"], 4.0, {"trial_id": TRIAL})
         nov = [a for a in applied if a[0] == "novelty_threshold"]
@@ -512,8 +527,8 @@ class P2CDecisiveRewardTest(unittest.TestCase):
         resp = m.address_request(_add_syscall("only memory", "mem3"))
         self.assertEqual(resp.memory_id, "mem3")  # admitted
         decs = m._pending_reward_decisions["mem3"]
-        self.assertIs(decs[0][6], False)  # not forced
-        self.assertIs(decs[0][7], False)  # decisive False (max_sim OOB)
+        self.assertIs(decs[0].handle[6], False)  # not forced
+        self.assertIs(decs[0].handle[7], False)  # decisive False (max_sim OOB)
 
         m.report_reward(["mem3"], 4.0, {"trial_id": TRIAL})
         nov = [a for a in applied if a[0] == "novelty_threshold"]
@@ -530,10 +545,10 @@ class P2CDecisiveRewardTest(unittest.TestCase):
         m = _add_manager(provider)
         arm = 3
         _pin_novelty(m, threshold=0.6, arm=arm)
-        before = m.policy.arm_update_count("novelty_threshold", arm)
+        before = m.gate_policy.policy.arm_update_count("novelty_threshold", arm)
         m.address_request(_add_syscall("m", "mem4"))
         m.report_reward(["mem4"], 4.0, {"trial_id": TRIAL})
-        after = m.policy.arm_update_count("novelty_threshold", arm)
+        after = m.gate_policy.policy.arm_update_count("novelty_threshold", arm)
         self.assertEqual(
             after, before + 1,
             "zeroed novelty reward must still call update() (arm count "
@@ -553,17 +568,13 @@ class P2CDecisiveRewardTest(unittest.TestCase):
               "metadata": {"memory_type": TASK}}]
         )
         m = _add_manager(provider, logger)
-        # Wire the reject-reward instance attrs (skipped by __new__),
-        # forcing deterministic behavior: fixed anchor, sample rate 1.0
-        # (every reject updates), and the per-arm history defaultdict.
+        # Subtask 6: the reject-reward state lives on the LinUCB gate
+        # policy now. Force deterministic behavior: fixed anchor, sample
+        # rate 1.0 (every reject updates), fixed RNG.
         import random
-        from collections import defaultdict, deque
-        m._novelty_reject_reward = 2.0
-        m._reject_reward_sample_rate = 1.0
-        m._reject_sample_rng = random.Random(0)
-        m._reject_maxsim_history = defaultdict(
-            lambda: deque(maxlen=MemoryManager.REJECT_HISTORY_CAP)
-        )
+        m.gate_policy._novelty_reject_reward = 2.0
+        m.gate_policy._reject_reward_sample_rate = 1.0
+        m.gate_policy._reject_sample_rng = random.Random(0)
         _pin_novelty(m, threshold=0.5, arm=2)  # max_sim 0.9 >= 0.5 => reject
         applied = self._spy_update(m)
 

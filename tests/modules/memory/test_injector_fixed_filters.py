@@ -76,12 +76,21 @@ class _RecordingProvider:
 
 
 class _MMDouble:
-    """Minimal MemoryManager double: gates OFF (no _adaptive/_static
-    attrs => getattr defaults False), no barrier, no gate trace."""
+    """Minimal MemoryManager double: gates OFF, no barrier, no gate
+    trace. Subtask 6: the injector consults ``_gates_active()`` +
+    ``gate_policy``; a NonePolicy double reports gates inactive so the
+    retrieve gate is skipped and only the fixed filters run (which is
+    exactly what these tests exercise)."""
 
     def __init__(self, provider, gate_trace=False):
+        from aios.memory.gating import NonePolicy
         self.provider = provider
         self._gate_trace_enabled = gate_trace
+        self.gate_policy = NonePolicy()
+        self._gate_policy_mode = "none"
+
+    def _gates_active(self):
+        return False
 
 
 def _mem(mid, score=None, content="c", user_id="alex",
