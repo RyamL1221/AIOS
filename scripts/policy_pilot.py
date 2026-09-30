@@ -159,6 +159,15 @@ def _build_manager(enabled: bool, trial_log: str | None):
     if trial_log:
         adaptive["trial_log"] = trial_log
     mem_cfg["adaptive_policy"] = adaptive
+    # Subtask 6/7: select the gate variant via an EXPLICIT
+    # gate_policy.mode consistent with the adaptive flag. Without this
+    # the manager would inherit the base config's mode (linucb), and
+    # the new conflict detection would reject any disagreement. Also
+    # clear any static_thresholds enable so it can't conflict.
+    mem_cfg["gate_policy"] = {"mode": "linucb" if enabled else "none"}
+    st = dict(mem_cfg.get("static_thresholds", {}) or {})
+    st["enabled"] = False
+    mem_cfg["static_thresholds"] = st
     global_config.config["memory"] = mem_cfg
     # Force chroma backend for the in-house provider.
     sto = dict(global_config.config.get("storage", {}))
@@ -195,6 +204,23 @@ def _build_manager_flags(
     else:
         # Simulate an old config: no static_thresholds key at all.
         mem_cfg.pop("static_thresholds", None)
+    # Subtask 6/7: set an EXPLICIT gate_policy.mode derived from the two
+    # flags (matching the kernel's own derivation) so the mode agrees
+    # with the flags and conflict detection stays satisfied. When
+    # include_static_block=False (old-config simulation), OMIT the
+    # gate_policy block entirely so the manager DERIVES the mode from
+    # the legacy flags — exactly what a pre-mode config does.
+    mem_cfg.pop("gate_policy", None)
+    if include_static_block:
+        if adaptive_enabled and static_enabled:
+            derived = "linucb"  # not used by this pilot's callers
+        elif adaptive_enabled:
+            derived = "linucb"
+        elif static_enabled:
+            derived = "static"
+        else:
+            derived = "none"
+        mem_cfg["gate_policy"] = {"mode": derived}
     global_config.config["memory"] = mem_cfg
     sto = dict(global_config.config.get("storage", {}))
     sto["vector_db_backend"] = "chroma"
@@ -211,6 +237,9 @@ def _build_manager_static_cfg(static_cfg: dict):
     mem_cfg["provider"] = "in-house"
     mem_cfg["adaptive_policy"] = {"enabled": False, "alpha": 1.0}
     mem_cfg["static_thresholds"] = static_cfg
+    # Subtask 6/7: static ON, adaptive OFF -> explicit static mode
+    # (agrees with the flags; satisfies conflict detection).
+    mem_cfg["gate_policy"] = {"mode": "static"}
     global_config.config["memory"] = mem_cfg
     sto = dict(global_config.config.get("storage", {}))
     sto["vector_db_backend"] = "chroma"
@@ -281,16 +310,22 @@ def run_off_regression(trials):
 
     admits_match = off_admits == base_admits
     retr_match = off_retr == base_retr
-    # Flag-off must never consult the policy or record decisions.
+    # Flag-off must never consult the policy or record decisions. Under
+    # the Subtask-6 GatePolicy architecture the PolicyManager lives at
+    # manager.gate_policy.policy — but ONLY the linucb policy has that
+    # attribute. NonePolicy (the flag-off policy) has no ``.policy`` at
+    # all, so ``getattr(..., "policy", None) is None`` correctly means
+    # "no PolicyManager was instantiated" for every policy type.
+    off_policy = getattr(off_mgr.gate_policy, "policy", None)
     policy_untouched = (
-        off_mgr.policy is None
+        off_policy is None
         and off_mgr._pending_reward_decisions == {}
     )
 
     print(f"  trials run                : {len(trials)}")
     print(f"  admit decisions identical : {admits_match}")
     print(f"  retrieval results identical: {retr_match}")
-    print(f"  policy never instantiated : {off_mgr.policy is None}")
+    print(f"  policy never instantiated : {off_policy is None}")
     print(f"  no decisions recorded     : "
           f"{off_mgr._pending_reward_decisions == {}}")
     all_admitted = all(a[1] for a in off_admits)
@@ -302,24 +337,39 @@ def run_off_regression(trials):
 
 
 def _install_static_gate_spies(mgr):
-    """Wrap the static gate methods to count calls, WITHOUT changing
-    their behavior. Returns a dict of counters. Any non-zero count on
-    the both-flags-off baseline is a regression (the elif branches
-    must never fire when static thresholds are disabled)."""
+    """Count any StaticPolicy gate decisions, WITHOUT changing behavior.
+
+    Subtask 6 replaced the manager's ``_static_novelty_gate_admits`` /
+    ``_apply_static_retrieval_policy`` methods with a pluggable
+    ``StaticPolicy`` whose ``decide`` resolves the fixed threshold. On
+    the both-flags-off (kernel_shared) baseline the manager builds a
+    ``NonePolicy`` instead, so NO ``StaticPolicy.decide`` should ever
+    run. We spy on the policy instance's ``decide``: if the live policy
+    is a StaticPolicy (it must NOT be in this baseline), its calls are
+    counted; if it is a NonePolicy, the counter stays 0 by construction.
+    Either way a non-zero count means a static gate fired when it must
+    not have — the same regression the old spy caught.
+    """
+    from aios.memory.gating.static_policy import StaticPolicy
+    from aios.memory.gating.types import GATE_NOVELTY
+
     counts = Counter()
-    orig_novelty = mgr._static_novelty_gate_admits
-    orig_retrieve = mgr._apply_static_retrieval_policy
+    policy = mgr.gate_policy
 
-    def spy_novelty(*a, **k):
-        counts["static_novelty"] += 1
-        return orig_novelty(*a, **k)
+    if isinstance(policy, StaticPolicy):
+        orig_decide = policy.decide
 
-    def spy_retrieve(*a, **k):
-        counts["static_retrieve"] += 1
-        return orig_retrieve(*a, **k)
+        def spy_decide(ctx, *a, **k):
+            if ctx.gate == GATE_NOVELTY:
+                counts["static_novelty"] += 1
+            else:
+                counts["static_retrieve"] += 1
+            return orig_decide(ctx, *a, **k)
 
-    mgr._static_novelty_gate_admits = spy_novelty
-    mgr._apply_static_retrieval_policy = spy_retrieve
+        policy.decide = spy_decide
+    # NonePolicy: nothing to wrap; counts remain 0 (the assertion below
+    # verifies the baseline never instantiated a StaticPolicy at all).
+    counts["is_static_policy"] = int(isinstance(policy, StaticPolicy))
     return counts
 
 
@@ -386,17 +436,28 @@ def run_kernel_shared_regression(trials):
         and ks_counts["static_retrieve"] == 0
         and old_counts["static_novelty"] == 0
         and old_counts["static_retrieve"] == 0
+        # Stronger: the baseline must not even BUILD a StaticPolicy.
+        and ks_counts["is_static_policy"] == 0
+        and old_counts["is_static_policy"] == 0
     )
+    # NonePolicy has no ``.policy`` attribute; getattr keeps the check
+    # correct for every policy type (None == no PolicyManager built).
+    ks_policy = getattr(ks_mgr.gate_policy, "policy", None)
+    old_policy = getattr(old_mgr.gate_policy, "policy", None)
     policy_untouched = (
-        ks_mgr.policy is None
+        ks_policy is None
         and ks_mgr._pending_reward_decisions == {}
-        and old_mgr.policy is None
+        and old_policy is None
     )
-    # The old config must have loaded with the static flag defaulting
-    # to False even though the block was absent.
+    # Subtask 6/7: the kernel_shared baseline must resolve to the "none"
+    # gate policy (NonePolicy). The old config (static_thresholds block
+    # ABSENT, no gate_policy block) must DERIVE "none" from the
+    # both-off legacy flags — proving pre-mode configs still load and
+    # behave as kernel_shared. Replaces the old
+    # ``_static_thresholds_enabled is False`` attribute check.
     old_flag_default_ok = (
-        old_mgr._static_thresholds_enabled is False
-        and ks_mgr._static_thresholds_enabled is False
+        old_mgr._gate_policy_mode == "none"
+        and ks_mgr._gate_policy_mode == "none"
     )
 
     print(f"  trials run                     : {len(trials)}")
@@ -410,9 +471,9 @@ def run_kernel_shared_regression(trials):
           f"{old_counts['static_novelty']}/"
           f"{old_counts['static_retrieve']} (must be 0/0)")
     print(f"  old config (no block) loaded OK: "
-          f"{old_flag_default_ok} (flag defaulted to False)")
-    print(f"  policy never instantiated      : "
-          f"{ks_mgr.policy is None and old_mgr.policy is None}")
+          f"{old_flag_default_ok} (derived gate_policy.mode='none')")
+    _both_none = ks_policy is None and old_policy is None
+    print(f"  policy never instantiated      : {_both_none}")
     all_admitted = all(a[1] for a in ks_admits)
     print(f"  all candidates admitted        : {all_admitted} "
           f"(unconditional write == baseline)")
