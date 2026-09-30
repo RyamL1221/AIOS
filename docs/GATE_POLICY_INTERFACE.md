@@ -201,3 +201,78 @@ counts for linucb, the static config for static, just the mode for none).
   `mm._gates_active()` + the unified `_apply_retrieval_policy`.
 - `runtime/launch.py` — `/memory/gating_status` (§9).
 - `aios/config/config.yaml` + `config.yaml.example` — `gate_policy.mode`.
+
+## Follow-up: log-output equivalence, consumer inventory, test audit
+
+This follow-up verified that the pure-refactor guarantee extends to
+**log output** (not just decisions/state/trial records), inventoried
+every kernel-log consumer, and audited the test-assertion changes.
+
+### 1. Log-output equivalence
+
+The gate-policy golden harness was extended to capture every log record
+emitted during the scripted run — `(logger_name, levelname, rendered
+message)` — with volatile substrings scrubbed (`<uuid>`, `<hex>`,
+`<trial_log>`). The pre-refactor log sequence was captured by running an
+equivalent harness in a `git worktree` at `8304330~1` (the pre-refactor
+commit, with `config.yaml` copied in), and diffed against the current
+code for all four modes.
+
+**Result:** `both_off`, `static_on`, and `native` are **byte-identical**;
+`adaptive_on` differs by exactly one line (classified intentional).
+
+Differences found and their classification:
+
+| Mode | Difference | Class | Fix |
+|------|-----------|-------|-----|
+| static | `static novelty gate: ...` decision line dropped (5×) | UNINTENDED | `StaticPolicy.decide` re-emits it |
+| static | `STATIC novelty gate REJECTED` → `novelty gate REJECTED` | UNINTENDED | manager uses `gate_policy.reject_label` |
+| static | `static retrieve gate: ...` → `retrieve gate: ...` (sim + red) | UNINTENDED | manager uses `gate_policy.log_prefix` |
+| static | extra `retrieve gate: ... dropped all ...; honoring converged arm` on a static wipeout | UNINTENDED | wipeout block guarded by `has_wipeout_failopen` (False for static) — static now logs only `kept 0/N`, as before |
+| adaptive | report_reward summary lost the `bandits=[...]` field | UNINTENDED | manager restores `bandits=%s` (sorted set of credited bandit names) |
+| adaptive | `PolicyTrialLogger writing to <tmp>.jsonl` path differs run-to-run | VOLATILE | scrubbed to `<trial_log>` in the harness |
+| adaptive | extra `LinUCBPolicy ENABLED (...)` init line (logger `aios.memory.gating.linucb_policy`) replacing the manager's old `Adaptive threshold policy ENABLED` | INTENTIONAL | the policy now owns its own init log; the pre-refactor line has **no code consumer** (only old logs/docs reference it), and logger-name changes are acceptable when consumers still work |
+
+The captured log sequence is now stored in the golden fixture and
+asserted by `test_gate_policy_golden_equivalence.py`, so future refactors
+are checked for log output too.
+
+### 2. Log-consumer inventory
+
+| Consumer | Patterns / logger it depends on | Status |
+|----------|--------------------------------|--------|
+| `Cerebrum/benchmarks/shared_memory/kernel_log_parser.py` | `Injected N memories (N own + N shared) for ... user_id=...` (`re.search`, logger-agnostic) | UNAFFECTED — refactor did not touch the injection line |
+| `aios/memory/injection_log_parser.py` | same `Injected N memories ...` pattern | UNAFFECTED |
+| `scripts/verify_retrieve_threshold_causal.py` | `static retrieve gate: similarity_threshold` | RESTORED by the log fix; also set `gate_policy.mode=static` so the base config's `mode=linucb` doesn't override intent |
+| `scripts/verify_novelty_threshold_causal.py` | `novelty gate REJECTED` / `STATIC novelty gate REJECTED` / `gated out by novelty gate` | RESTORED; also `mode` set explicitly + `m.policy → m.gate_policy.policy` |
+| `scripts/verify_three_tier_matched_seed.py` | `Injected N memories`, `after_gate=` | FIXED — `mode` per condition + `m.policy → m.gate_policy.policy` |
+| `scripts/characterize_maxsim_vs_threshold.py` | wraps `_candidate_novelty_probe` (unchanged) | FIXED — `mode=static`; stale comment corrected |
+| `scripts/verify_mem0_reward_attribution.py`, `verify_policy_trial_log.py`, `policy_pilot.py` | not log-line consumers (in-process internal-API harnesses) | out of scope for log equivalence; flagged as broken by the manager-construction API change (diagnostic tooling, not tests/CI/runtime) |
+
+`test_gate_log_consumers.py` pins the exact consumer substrings against
+the golden log sequence.
+
+### 3. Test-assertion audit
+
+`git diff 8304330~1 8304330 -- tests/`: **31 removed** assertions,
+**72 added**, **0 test methods removed**, **0 `assertLogs` removed**.
+Every removed assertion was retargeted with an equivalent-or-stronger
+replacement — **none weakened, nothing to restore**:
+
+- `decision[N]` (tuple index) → `decision.handle[N]` — same index, value,
+  and `assertIs`/`assertEqual` strength. `test_novelty_bootstrap_failopen`
+  additionally added `decision.forced`/`decision.decisive` asserts
+  (strengthened).
+- `assertFalse(_adaptive_gate_active())` + `assertFalse(_static_gate_active())`
+  → `assertFalse(_gates_active())` — the unified guard proves no gate runs.
+- `assertIsNone(m.policy)` → `assertEqual(_gate_policy_mode, "none")` +
+  `assertFalse(hasattr(gate_policy, "policy"))` [+ `assertFalse(records_rewards)`]
+  — equivalent or stronger.
+- `assertEqual(ctx.shape[0], m.policy.context_dim)` →
+  `m.gate_policy.policy.context_dim` — retargeted-equivalent.
+- `assertFalse(m._adaptive_enabled)` →
+  `assertEqual(_gate_policy_mode, "static")` + `assertFalse(records_rewards)`
+  — equivalent (positive mode assert).
+- `assertLogs` target `getLogger("aios.memory.manager")` →
+  `getLogger("aios.memory")` — broadened to the ancestor so the moved
+  `linucb_policy` lines still propagate; still asserts the same messages.
