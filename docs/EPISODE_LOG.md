@@ -35,9 +35,9 @@ their event-specific fields:
 
 | event | emitted from | fields |
 |-------|--------------|--------|
-| `write` | `MemoryManager.address_request` add branch (reject + success sites) | `memory_type`, `gate` (`"novelty"`), `threshold`, `max_sim`, `decision` (`admit`/`reject`), `memory_id`, `content_tokens` (fixed-tokenizer), `extraction_tokens` (native mode only — see token convention) |
+| `write` | `MemoryManager.address_request` add branch (reject + success sites) | `memory_type`, `gate` (`"novelty"`), `threshold`, `max_sim`, `decision` (`admit`/`reject`), `memory_id`, `content_tokens` (fixed-tokenizer), `extraction_tokens` (native mode only — see token convention). `max_sim` is the novelty probe's max similarity to existing memories and `threshold` the resolved gate threshold — both populated under STATIC and LinUCB (sourced from the probe result + `GateDecision.threshold`, not the policy-private handle); both `null` under `none`/`native` (no probe runs). |
 | `retrieval` | `ContextInjector.inject` (after the retrieve gate) | `query_tokens`, `candidates` (each `{id, score, raw_cosine}` — `score` is the value the gate compared against, on the gate's scale), `kept_ids`, `threshold` |
-| `injection` | `ContextInjector.inject` (after the memory block is built) | `injected` (each `{id, text}`), `redundancy_drops` (each `{dropped_id, kept_id, similarity}`), `memory_block_text`, `memory_block_tokens` (fixed-tokenizer) |
+| `injection` | `ContextInjector.inject` (emitted EXACTLY ONCE per injector run — every path, including empty injections and gate-kept-nothing) | `injected` (each `{id, text}`; `[]` for an empty injection), `redundancy_drops`, `redundancy_pairwise`, `memory_block_text`, `memory_block_tokens` (fixed-tokenizer; `0` when empty). `redundancy_drops` = each `{dropped_id, kept_id, similarity}` for the pair that actually triggered the drop; `redundancy_pairwise` = `{a_id, b_id, similarity}` for every pair of injected (kept) memories. Both are `null` (NOT `[]`) when the redundancy gate did not run (mode `none`/`native`), so "not computed" is distinguishable from "gate ran, no pairs". |
 | `response` | `SyscallExecutor.execute_request` chat path | `response_text`, `model`, `provider_prompt_tokens`, `provider_completion_tokens` (provider-reported; `null` when the backend reports none) |
 | `reward` | `MemoryManager.report_reward` | `reward_value`, `judge_scores` (the three judge dimensions), `missing_facts` (empty until Subtask 10) |
 | `store_count` | `MemoryManager.report_reward` | `stored_count` — raw stored memories for the user AFTER the trial, counted directly from the store via an UNGATED path (never gated retrieval). This is the memories-written metric. |
@@ -48,6 +48,33 @@ their event-specific fields:
 retrieve gate that drops everything still reports the TRUE stored count.
 The live check (below) confirms a trial whose writes were all
 gate-rejected still reports the correct stored total.
+
+### Follow-up refinements (write max_sim, always-injection, redundancy detail)
+
+Three completeness fixes to the events above:
+
+- **`write.max_sim` / `write.threshold` under every gating policy.** The
+  novelty probe's `max_sim` is stashed on the decision
+  (`GateDecision._probe_max_sim`) by `_novelty_gate_admits` and read by
+  the write emitter alongside `GateDecision.threshold` (which both the
+  static and LinUCB policies set). Previously only LinUCB populated these
+  (they were read from the policy-private handle); now STATIC carries
+  them too. `none`/`native` never run the probe, so both stay `null`.
+- **An `injection` event is emitted on EVERY injector run.** All of
+  `inject()`'s return paths that actually ran retrieval — the happy path
+  AND every empty early-return (no candidates, all filtered by
+  relevance / user-partition / sharing / token-budget, or the gate
+  keeping nothing) — emit exactly one injection event (empty ones as
+  `injected: []`, `memory_block_tokens: 0`). Only the `auto_inject`
+  disabled path (the injector did not run) emits none. A single
+  `_finish(...)` closure guards against double-emission.
+- **Redundancy detail.** `_dedupe_by_redundancy_detailed` returns, in
+  addition to the (unchanged) kept list, the per-drop triggering pair
+  and the full pairwise cosine over survivors; the injector threads this
+  to the injection event via a `detail_out` dict on
+  `_apply_retrieval_policy`. When the redundancy gate did not run the
+  event records `null` (not `[]`) for both, distinguishing "not
+  computed" from "no pairs". Which memories are kept is unchanged.
 
 ### Reliability
 
@@ -277,7 +304,34 @@ Two harness bugs were found and fixed during the live check (committed
 Cerebrum `3e9c36e`): `MethodPipeline.run_trial` did not accept `run_id`
 (only the inner `AgentPipeline` did); and the reward/store_count
 `user_id` must be the METHOD-SCOPED id (`{base}__{method}`), not the bare
-base, or `store_count` counts an empty base collection.
+base, or `store_count` counts an empty base collection. The follow-up
+then made `MethodPipeline` REPORT the scoped id it actually used
+(`PipelineResult.scoped_user_id`) and had `run_evaluation` use that value
+verbatim in the reward metadata instead of reconstructing it (committed
+Cerebrum `1326c44`, `refactor(harness): use pipeline-reported scoped
+user id`).
+
+### Follow-up live check (tuned + LinUCB, qwen, 1 user × 2 interactions)
+
+Repeated for the write-`max_sim`, always-injection, and redundancy-detail
+fixes:
+
+- **TUNED** (`kernel_shared_tuned`, static, qwen): every trial had all six
+  events including an `injection` event; write events carried the probe
+  `max_sim` under the static policy (admits ~0.0/0.53/0.60 at threshold
+  0.6; rejects ~0.76–0.96) — previously null under static. The tuned qwen
+  retrieve gate (sim 0.9) kept nothing, so injections were empty with
+  `redundancy_drops: []` / `redundancy_pairwise: []` (gate ran, no
+  survivors → `[]`, not null).
+- **LinUCB** (`kernel_shared_adaptive`, qwen): every trial had an
+  `injection` event with one injected memory; write events carried probe
+  `max_sim` + the bandit-selected `threshold`; the injection events
+  carried real `redundancy_drops` with the triggering pair
+  (`{dropped_id, kept_id, similarity≈0.45}`), with `redundancy_pairwise`
+  `[]` because only one memory survived (no pairs).
+
+Config was backed up, restored byte-identical, and the scratch ChromaDB
+collections / episode logs / result dirs were dropped.
 
 ## Known-broken tooling
 

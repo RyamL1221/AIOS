@@ -326,6 +326,21 @@ class ContextInjector:
                         "decision under trial_id=%s for agent=%s",
                         trial_id, agent_name,
                     )
+                # Episode ``injection`` event (Subtask 8 follow-up): the
+                # injector RAN retrieval (it just found zero candidates),
+                # so an injection event must still be emitted — empty
+                # list, zero block tokens. Redundancy detail is null (the
+                # redundancy gate never ran on a zero-candidate set).
+                self._log_injection_episode(
+                    agent_name=agent_name,
+                    user_id=derived_user_id,
+                    trial_id=trial_id,
+                    run_id=run_id,
+                    query=query,
+                    injected=[],
+                    block_text="",
+                    redundancy_detail=None,
+                )
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
@@ -381,6 +396,11 @@ class ContextInjector:
             # candidates and the ids the gate removed (Subtask 8). Copy
             # is shallow (dicts are read-only here).
             _pre_gate_results = list(results)
+            # Redundancy detail for the episode ``injection`` event
+            # (Subtask 8 follow-up). Stays None when the redundancy gate
+            # does NOT run (none / native / gate inactive) so the event
+            # can distinguish "not computed" (null) from "no pairs" ([]).
+            _redundancy_detail = None
             # Retrieve gate via the pluggable gate policy (Subtask 6).
             # ``_gates_active()`` folds in the native-mode bypass and the
             # NonePolicy baseline, so when neither applies the injection
@@ -389,10 +409,12 @@ class ContextInjector:
             # redundancy gates; the injector is the SOLE reward-eligible
             # retrieve gate (record_decisions=True, injector key).
             if mm._gates_active() and results:
+                _redundancy_detail = {}
                 results = mm._apply_retrieval_policy(
                     results, mem_query,
                     record_decisions=True,
                     decision_key_kind="injector",
+                    detail_out=_redundancy_detail,
                 )
                 logger.info(
                     "Injection gate for agent=%s: after_gate=%d "
@@ -414,6 +436,30 @@ class ContextInjector:
                 candidates=_pre_gate_results,
                 kept=results,
             )
+
+            # Single-emission helper for the episode ``injection`` event
+            # (Subtask 8 follow-up). The injector RAN retrieval on every
+            # path from here on (including the empty early returns), so
+            # exactly ONE injection event must be emitted regardless of
+            # which return path is taken — an empty injection is recorded
+            # as injected=[] with memory_block_tokens=0. ``_emitted`` is a
+            # one-element list so the closure can flip it (no nonlocal).
+            _emitted = [False]
+
+            def _finish(injected_list, block_str):
+                if not _emitted[0]:
+                    _emitted[0] = True
+                    self._log_injection_episode(
+                        agent_name=agent_name,
+                        user_id=derived_user_id,
+                        trial_id=trial_id,
+                        run_id=run_id,
+                        query=query,
+                        injected=injected_list,
+                        block_text=block_str,
+                        redundancy_detail=_redundancy_detail,
+                    )
+                return (query, diagnostics)
 
             # ``after_gate`` trace stage (Subtask 2): the memory set that
             # SURVIVED the reward-eligible retrieve gate, recorded BEFORE
@@ -510,7 +556,8 @@ class ContextInjector:
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
-                return (query, diagnostics)
+                # Injector ran → emit an empty injection event once.
+                return _finish([], "")
 
             # --- User-partition filter (defense in depth) ---
             # Exclude any memory whose metadata user_id does
@@ -565,7 +612,8 @@ class ContextInjector:
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
-                return (query, diagnostics)
+                # Injector ran → emit an empty injection event once.
+                return _finish([], "")
 
             # Enforce sharing_policy: exclude cross-agent
             # private memories. Per-user collections contain
@@ -605,7 +653,8 @@ class ContextInjector:
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
-                return (query, diagnostics)
+                # Injector ran → emit an empty injection event once.
+                return _finish([], "")
 
             # Sort by score descending (most relevant first)
             filtered.sort(
@@ -656,7 +705,8 @@ class ContextInjector:
                 diagnostics["prompt_tokens_after"] = (
                     diagnostics["prompt_tokens_before"]
                 )
-                return (query, diagnostics)
+                # Injector ran → emit an empty injection event once.
+                return _finish([], "")
 
             # Record injected_count after all filtering
             diagnostics["injected_count"] = len(filtered)
@@ -719,21 +769,14 @@ class ContextInjector:
                 )
                 diagnostics["injected_memories"] = injected_list
 
-            # Episode ``injection`` event (Subtask 8). Best-effort no-op
-            # when the manager has no wired episode logger (golden
-            # harness). Records the injected ids+texts, the memory-block
-            # text + its fixed-tokenizer count, and best-effort
-            # redundancy drops (ids the gate removed from the merged set).
-            self._log_injection_episode(
-                agent_name=agent_name,
-                user_id=derived_user_id,
-                trial_id=trial_id,
-                run_id=run_id,
-                query=query,
-                injected=filtered,
-                block_text=block,
-            )
-            return (query, diagnostics)
+            # Episode ``injection`` event (Subtask 8). Emitted via the
+            # single-emission ``_finish`` helper so exactly one injection
+            # event is written per injector run (this happy path plus all
+            # the empty early-returns above). Records injected ids+texts,
+            # the memory-block text + fixed-tokenizer count, and the
+            # redundancy detail (drops + full pairwise) captured from the
+            # gate. Best-effort no-op on golden-harness managers.
+            return _finish(filtered, block)
 
         except Exception:
             logger.warning(
@@ -807,7 +850,7 @@ class ContextInjector:
 
     def _log_injection_episode(
         self, *, agent_name, user_id, trial_id, run_id, query,
-        injected, block_text,
+        injected, block_text, redundancy_detail=None,
     ) -> None:
         el = self._episode_logger()
         if el is None:
@@ -823,15 +866,26 @@ class ContextInjector:
                     "id": m.get("memory_id") or m.get("id"),
                     "text": m.get("content", ""),
                 })
+            # Redundancy detail (Subtask 8 follow-up). ``redundancy_detail``
+            # is the dict populated by ``_apply_retrieval_policy`` when the
+            # redundancy gate ran; None when it did NOT (none / native /
+            # gate inactive). Record null (not []) in the "not computed"
+            # case so a consumer can distinguish it from "gate ran, no
+            # drops / no pairs".
+            if redundancy_detail is None:
+                red_drops = None
+                red_pairwise = None
+            else:
+                red_drops = redundancy_detail.get("redundancy_drops", [])
+                red_pairwise = redundancy_detail.get(
+                    "redundancy_pairwise", []
+                )
             el.log_injection(
                 run_id=run_id, trial_id=trial_id, user_id=user_id,
                 llm_core=self._episode_llm_core(),
                 injected=injected_payload,
-                # Redundancy-drop detail is not exposed by the gate
-                # return (the drop pairing lives inside the gate). Left
-                # empty here; the retrieval event's candidates-vs-kept
-                # already shows which ids the gate removed.
-                redundancy_drops=[],
+                redundancy_drops=red_drops,
+                redundancy_pairwise=red_pairwise,
                 memory_block_text=block_text,
                 memory_block_tokens=count_tokens(block_text),
             )

@@ -324,21 +324,28 @@ class EpisodeLogger:
         user_id: Optional[str],
         llm_core: Optional[str],
         injected: List[Dict[str, Any]],
-        redundancy_drops: List[Dict[str, Any]],
-        memory_block_text: str,
-        memory_block_tokens: int,
+        redundancy_drops: Optional[List[Dict[str, Any]]] = None,
+        redundancy_pairwise: Optional[List[Dict[str, Any]]] = None,
+        memory_block_text: str = "",
+        memory_block_tokens: int = 0,
     ) -> None:
         """What was injected and what was dropped.
 
-        ``injected``: list of ``{id, text}`` actually injected.
-        ``redundancy_drops``: list of ``{dropped_id, kept_id,
-        similarity}``. ``memory_block_text`` is the injected block;
-        ``memory_block_tokens`` is its fixed-tokenizer count (primary).
+        ``injected``: list of ``{id, text}`` actually injected (``[]``
+        for an empty injection). ``redundancy_drops``: list of
+        ``{dropped_id, kept_id, similarity}`` (the pair that triggered
+        each drop). ``redundancy_pairwise``: ``{a_id, b_id, similarity}``
+        for every pair of injected memories. Both are ``None`` (not
+        ``[]``) when the redundancy gate did NOT run (mode none/native),
+        so "not computed" is distinguishable from "no pairs".
+        ``memory_block_text`` is the injected block; ``memory_block_tokens``
+        is its fixed-tokenizer count (primary).
         """
         self._emit("injection", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
             "llm_core": llm_core, "injected": injected,
             "redundancy_drops": redundancy_drops,
+            "redundancy_pairwise": redundancy_pairwise,
             "memory_block_text": memory_block_text,
             "memory_block_tokens": memory_block_tokens,
         })

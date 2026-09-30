@@ -635,14 +635,15 @@ class MemoryManager:
         try:
             from aios.memory.learner.episodes import count_tokens
 
-            handle = getattr(novelty_decision, "handle", None)
-            max_sim = getattr(novelty_decision, "max_sim", None)
+            # Source max_sim + threshold from the DECISION, not the
+            # policy-private handle (Subtask 8 follow-up): both static and
+            # LinUCB set ``decision.threshold``, and ``_novelty_gate_admits``
+            # stashes the probe's max_sim as ``decision._probe_max_sim``.
+            # This makes the write event carry both under either policy.
+            # ``novelty_decision`` is None on the none/native path (no
+            # probe ran), so both stay null there.
+            max_sim = getattr(novelty_decision, "_probe_max_sim", None)
             threshold = getattr(novelty_decision, "threshold", None)
-            # Novelty handle layout (see manager recording block):
-            # [.., 4]=max_sim, [5]=threshold when present.
-            if handle and len(handle) > 5:
-                max_sim = handle[4] if max_sim is None else max_sim
-                threshold = handle[5] if threshold is None else threshold
             el.log_write(
                 run_id=self._extract_run_id(query),
                 trial_id=self._extract_trial_id(query),
@@ -708,6 +709,14 @@ class MemoryManager:
         # Stash the task_type on the decision so the policy's inline
         # reject-reward path can log it (provenance) without re-deriving.
         decision._task_type = task_type
+        # Stash the probe's max_sim on the decision so the episode
+        # ``write`` event can report it under BOTH static and LinUCB
+        # (Subtask 8 follow-up). This is the probe value from the
+        # GateContext — NOT the policy-private handle (which only the
+        # LinUCB path populates). ``decision.threshold`` is already set
+        # by both policies. none/native never reach here (no probe runs),
+        # so the write event's max_sim/threshold stay null there.
+        decision._probe_max_sim = max_sim
         # admit is recomputed here (shared comparison) rather than
         # returned by decide, keeping the comparison helper in the
         # manager: admit iff novel enough OR forced by the policy's
@@ -942,7 +951,7 @@ class MemoryManager:
 
     def _apply_retrieval_policy(
         self, search_results: list, query, record_decisions: bool = True,
-        decision_key_kind: str = "syscall",
+        decision_key_kind: str = "syscall", detail_out: dict = None,
     ) -> list:
         """Filter retrieval results via the similarity + redundancy
         gates (Subtask 6: through the pluggable gate policy).
@@ -1125,7 +1134,20 @@ class MemoryManager:
                 GATE_REDUNDANCY, red_ctx_obj, red_decision,
                 fail_open=_red_fail_open,
             )
-        deduped = self._dedupe_by_redundancy(kept, red_threshold)
+        # When the caller wants redundancy detail (the injector, for the
+        # episode ``injection`` event), use the detailed variant — same
+        # keep logic, plus per-drop {dropped_id, kept_id, similarity} and
+        # the full pairwise cosine over survivors. Otherwise use the thin
+        # wrapper (byte-identical to before; golden/syscall paths).
+        if detail_out is not None:
+            deduped, _red_drops, _red_pairwise = (
+                self._dedupe_by_redundancy_detailed(kept, red_threshold)
+            )
+            detail_out["redundancy_drops"] = _red_drops
+            detail_out["redundancy_pairwise"] = _red_pairwise
+            detail_out["redundancy_threshold"] = red_threshold
+        else:
+            deduped = self._dedupe_by_redundancy(kept, red_threshold)
         logger.info(
             "%sretrieve gate: redundancy_threshold=%.3f kept %d/%d",
             getattr(self.gate_policy, "log_prefix", ""),
@@ -1312,30 +1334,91 @@ class MemoryManager:
         drops any whose pairwise cosine similarity to an already-kept
         result exceeds *threshold*; the earlier (higher-ranked) result
         is kept. Ordering of survivors is preserved.
+
+        Thin wrapper over ``_dedupe_by_redundancy_detailed`` returning
+        ONLY the kept list — byte-identical to the pre-follow-up
+        behavior, so all existing callers (and the golden) are
+        unchanged.
         """
-        deduped = []
+        deduped, _drops, _pairwise = self._dedupe_by_redundancy_detailed(
+            results, threshold
+        )
+        return deduped
+
+    def _dedupe_by_redundancy_detailed(
+        self, results: list, threshold: float
+    ) -> "tuple[list, list, list]":
+        """Redundancy dedupe + the drop/pairwise detail for the episode
+        log (Subtask 8 follow-up).
+
+        Identical keep logic to ``_dedupe_by_redundancy`` (walk in order,
+        drop a candidate whose pairwise cosine to an already-kept result
+        exceeds *threshold*, keep the earlier one) — which memories are
+        kept is UNCHANGED. Additionally returns:
+
+          * ``drops``: one ``{dropped_id, kept_id, similarity}`` per
+            dropped candidate, using the KEPT result that actually
+            triggered the drop (the first already-kept result exceeding
+            the threshold) and that pair's cosine.
+          * ``pairwise``: ``{a_id, b_id, similarity}`` for EVERY pair of
+            the KEPT (injected) memories — the full pairwise MiniLM
+            cosine matrix over survivors.
+
+        Returns ``(deduped, drops, pairwise)``.
+        """
+        def _id(m):
+            if not isinstance(m, dict):
+                return None
+            return m.get("memory_id") or m.get("id")
+
+        deduped: list = []
+        drops: list = []
         for r in results:
             content = (
                 r.get("content", "") if isinstance(r, dict) else ""
             )
-            is_redundant = False
+            trigger = None  # (kept_result, cosine) that caused the drop
             for existing in deduped:
                 ex_content = (
                     existing.get("content", "")
                     if isinstance(existing, dict)
                     else ""
                 )
-                if (
-                    content
-                    and ex_content
-                    and self._pairwise_cosine(content, ex_content)
-                    > threshold
-                ):
-                    is_redundant = True
-                    break
-            if not is_redundant:
+                if content and ex_content:
+                    cos = self._pairwise_cosine(content, ex_content)
+                    if cos > threshold:
+                        trigger = (existing, cos)
+                        break
+            if trigger is None:
                 deduped.append(r)
-        return deduped
+            else:
+                kept_result, cos = trigger
+                drops.append({
+                    "dropped_id": _id(r),
+                    "kept_id": _id(kept_result),
+                    "similarity": cos,
+                })
+
+        # Full pairwise cosine over the KEPT (injected) survivors.
+        pairwise: list = []
+        for i in range(len(deduped)):
+            a = deduped[i]
+            a_content = a.get("content", "") if isinstance(a, dict) else ""
+            for j in range(i + 1, len(deduped)):
+                b = deduped[j]
+                b_content = (
+                    b.get("content", "") if isinstance(b, dict) else ""
+                )
+                cos = (
+                    self._pairwise_cosine(a_content, b_content)
+                    if a_content and b_content else 0.0
+                )
+                pairwise.append({
+                    "a_id": _id(a),
+                    "b_id": _id(b),
+                    "similarity": cos,
+                })
+        return deduped, drops, pairwise
 
     def address_request(self, memory_syscall) -> MemoryResponse:
         """

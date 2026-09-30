@@ -388,5 +388,421 @@ class ExtractorRunIdPropagationTest(unittest.TestCase):
         self.assertEqual(captured["llm_core"], "qwen")
 
 
+class WriteEventMaxSimTest(unittest.TestCase):
+    """The write event must carry the novelty probe's max_sim AND the
+    resolved threshold under BOTH static and LinUCB policies (sourced
+    from the decision, not the policy-private handle), and null under
+    none/native (no probe runs)."""
+
+    def _bare_manager(self, directory):
+        from aios.memory.manager import MemoryManager
+        from aios.memory.learner.episodes import EpisodeLogger
+
+        m = MemoryManager.__new__(MemoryManager)
+        m._episode_logger = EpisodeLogger(directory=directory, enabled=True)
+        m._latest_llm_core = "qwen2.5:7b"
+        m._llm_core_warned_users = set()
+        return m
+
+    def _note(self, content="a fact", mtype="profile"):
+        class _Note:
+            def __init__(self, c, mt):
+                self.content = c
+                self.metadata = {"memory_type": mt}
+        return _Note(content, mtype)
+
+    def _query(self, run_id="r", trial_id="t0", user_id="u"):
+        from cerebrum.memory.apis import MemoryQuery
+        return MemoryQuery(
+            operation_type="add_memory",
+            params={"content": "a fact", "metadata": {
+                "run_id": run_id, "trial_id": trial_id,
+                "user_id": user_id, "llm_core": "qwen2.5:7b",
+            }},
+        )
+
+    def test_static_decision_carries_max_sim_and_threshold(self):
+        from aios.memory.gating.static_policy import StaticPolicy
+        from aios.memory.gating.types import GateContext, GATE_NOVELTY
+
+        d = tempfile.mkdtemp(prefix="episode_write_static_")
+        try:
+            m = self._bare_manager(d)
+            policy = StaticPolicy({
+                "enabled": True,
+                "novelty_threshold": {"default": 0.6, "overrides": []},
+                "similarity_threshold": {"default": 0.5, "overrides": []},
+                "redundancy_threshold": {"default": 0.7, "overrides": []},
+            })
+            ctx = GateContext(
+                gate=GATE_NOVELTY, llm_core="qwen2.5:7b",
+                task_type="profile", memory_type="profile",
+                user_id="u", max_sim=0.42, has_type=True,
+            )
+            decision = policy.decide(ctx)
+            # Mirror _novelty_gate_admits: stash the probe max_sim.
+            decision._probe_max_sim = ctx.max_sim
+            m._log_write_episode(
+                query=self._query(), memory_note=self._note(),
+                novelty_decision=decision, decision="admit",
+                memory_id="m1", user_id="u",
+            )
+            m._episode_logger.close()
+            rows = _read_jsonl(os.path.join(d, "r.jsonl"))
+            self.assertEqual(len(rows), 1)
+            w = rows[0]
+            self.assertEqual(w["event"], "write")
+            self.assertAlmostEqual(w["max_sim"], 0.42)
+            self.assertAlmostEqual(w["threshold"], 0.6)  # static default
+        finally:
+            import shutil
+
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_linucb_decision_carries_max_sim_and_threshold(self):
+        from aios.memory.gating.linucb_policy import LinUCBPolicy
+        from aios.memory.gating.types import GateContext, GATE_NOVELTY
+
+        d = tempfile.mkdtemp(prefix="episode_write_linucb_")
+        try:
+            m = self._bare_manager(d)
+            policy = LinUCBPolicy({"enabled": True, "alpha": 1.0})
+            ctx = GateContext(
+                gate=GATE_NOVELTY, llm_core="qwen2.5:7b",
+                task_type="profile", memory_type="profile",
+                user_id="u", max_sim=0.31, has_type=True,
+            )
+            decision = policy.decide(ctx)
+            decision._probe_max_sim = ctx.max_sim
+            m._log_write_episode(
+                query=self._query(), memory_note=self._note(),
+                novelty_decision=decision, decision="admit",
+                memory_id="m1", user_id="u",
+            )
+            m._episode_logger.close()
+            rows = _read_jsonl(os.path.join(d, "r.jsonl"))
+            self.assertEqual(len(rows), 1)
+            w = rows[0]
+            self.assertEqual(w["event"], "write")
+            # max_sim is the probe value, regardless of policy.
+            self.assertAlmostEqual(w["max_sim"], 0.31)
+            # threshold is whatever arm the bandit selected — a real
+            # float from the novelty action space (not None).
+            self.assertIsNotNone(w["threshold"])
+            self.assertIsInstance(w["threshold"], float)
+        finally:
+            import shutil
+
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_none_native_decision_is_null_max_sim_and_threshold(self):
+        # none/native never run the novelty probe: address_request calls
+        # _log_write_episode with novelty_decision=None. Both fields null.
+        d = tempfile.mkdtemp(prefix="episode_write_none_")
+        try:
+            m = self._bare_manager(d)
+            m._log_write_episode(
+                query=self._query(), memory_note=self._note(),
+                novelty_decision=None, decision="admit",
+                memory_id="m1", user_id="u",
+            )
+            m._episode_logger.close()
+            rows = _read_jsonl(os.path.join(d, "r.jsonl"))
+            self.assertEqual(len(rows), 1)
+            w = rows[0]
+            self.assertIsNone(w["max_sim"])
+            self.assertIsNone(w["threshold"])
+        finally:
+            import shutil
+
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class RedundancyDetailTest(unittest.TestCase):
+    """_dedupe_by_redundancy_detailed returns drops (triggering pair) +
+    full pairwise over survivors, without changing which memories are
+    kept; the thin _dedupe_by_redundancy wrapper stays identical."""
+
+    def _mgr(self):
+        from aios.memory.manager import MemoryManager
+
+        m = MemoryManager.__new__(MemoryManager)
+        return m
+
+    def _install_cosine(self, m, table):
+        # Deterministic pairwise cosine keyed by unordered content pair.
+        def _cos(a, b):
+            return table.get(frozenset((a, b)), 0.0)
+        m._pairwise_cosine = staticmethod(_cos)
+        # Bind as instance attr so self._pairwise_cosine(...) works.
+        m._pairwise_cosine = _cos
+
+    def test_detailed_drops_and_pairwise(self):
+        m = self._mgr()
+        # a,b,c,d contents; c is a near-dup of a (cos 0.95 > 0.7).
+        results = [
+            {"memory_id": "a", "content": "alpha"},
+            {"memory_id": "b", "content": "beta"},
+            {"memory_id": "c", "content": "alpha2"},
+            {"memory_id": "d", "content": "delta"},
+        ]
+        table = {
+            frozenset(("alpha", "beta")): 0.10,
+            frozenset(("alpha", "alpha2")): 0.95,   # triggers c drop vs a
+            frozenset(("alpha", "delta")): 0.20,
+            frozenset(("beta", "alpha2")): 0.30,
+            frozenset(("beta", "delta")): 0.15,
+            frozenset(("alpha2", "delta")): 0.25,
+        }
+        self._install_cosine(m, table)
+
+        deduped, drops, pairwise = m._dedupe_by_redundancy_detailed(
+            results, 0.7
+        )
+        kept_ids = [r["memory_id"] for r in deduped]
+        # c dropped (near-dup of a); a, b, d kept — keep logic unchanged.
+        self.assertEqual(kept_ids, ["a", "b", "d"])
+        # The thin wrapper returns the SAME kept list.
+        self.assertEqual(
+            [r["memory_id"] for r in m._dedupe_by_redundancy(results, 0.7)],
+            kept_ids,
+        )
+        # One drop, carrying the triggering pair + its cosine.
+        self.assertEqual(len(drops), 1)
+        self.assertEqual(drops[0]["dropped_id"], "c")
+        self.assertEqual(drops[0]["kept_id"], "a")
+        self.assertAlmostEqual(drops[0]["similarity"], 0.95)
+        # Pairwise over the 3 survivors: C(3,2) = 3 pairs.
+        self.assertEqual(len(pairwise), 3)
+        pair_lookup = {
+            frozenset((p["a_id"], p["b_id"])): p["similarity"]
+            for p in pairwise
+        }
+        self.assertAlmostEqual(pair_lookup[frozenset(("a", "b"))], 0.10)
+        self.assertAlmostEqual(pair_lookup[frozenset(("a", "d"))], 0.20)
+        self.assertAlmostEqual(pair_lookup[frozenset(("b", "d"))], 0.15)
+
+    def test_injection_event_records_drops_and_pairwise(self):
+        from aios.memory.context_injector import ContextInjector
+        from aios.memory.learner.episodes import EpisodeLogger
+
+        d = tempfile.mkdtemp(prefix="episode_inj_detail_")
+        try:
+            ci = ContextInjector.__new__(ContextInjector)
+
+            class _MM:
+                _latest_llm_core = "qwen2.5:7b"
+
+                def __init__(self, el):
+                    self._episode_logger = el
+
+            ci.memory_manager = _MM(
+                EpisodeLogger(directory=d, enabled=True)
+            )
+            detail = {
+                "redundancy_drops": [
+                    {"dropped_id": "c", "kept_id": "a", "similarity": 0.95},
+                ],
+                "redundancy_pairwise": [
+                    {"a_id": "a", "b_id": "b", "similarity": 0.1},
+                ],
+                "redundancy_threshold": 0.7,
+            }
+            ci._log_injection_episode(
+                agent_name="assistant_agent", user_id="u",
+                trial_id="t0", run_id="r",
+                query=None,
+                injected=[{"memory_id": "a", "content": "alpha"}],
+                block_text="User: alpha",
+                redundancy_detail=detail,
+            )
+            ci.memory_manager._episode_logger.close()
+            rows = _read_jsonl(os.path.join(d, "r.jsonl"))
+            self.assertEqual(len(rows), 1)
+            ev = rows[0]
+            self.assertEqual(ev["event"], "injection")
+            self.assertEqual(ev["redundancy_drops"][0]["dropped_id"], "c")
+            self.assertEqual(ev["redundancy_pairwise"][0]["a_id"], "a")
+            self.assertGreater(ev["memory_block_tokens"], 0)
+        finally:
+            import shutil
+
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_injection_event_null_redundancy_when_gate_absent(self):
+        # none/native: no redundancy gate ran -> record NULL, not [].
+        from aios.memory.context_injector import ContextInjector
+        from aios.memory.learner.episodes import EpisodeLogger
+
+        d = tempfile.mkdtemp(prefix="episode_inj_null_")
+        try:
+            ci = ContextInjector.__new__(ContextInjector)
+
+            class _MM:
+                _latest_llm_core = None
+
+                def __init__(self, el):
+                    self._episode_logger = el
+
+            ci.memory_manager = _MM(
+                EpisodeLogger(directory=d, enabled=True)
+            )
+            ci._log_injection_episode(
+                agent_name="assistant_agent", user_id="u",
+                trial_id="t0", run_id="r",
+                query=None,
+                injected=[{"memory_id": "a", "content": "alpha"}],
+                block_text="User: alpha",
+                redundancy_detail=None,
+            )
+            ci.memory_manager._episode_logger.close()
+            rows = _read_jsonl(os.path.join(d, "r.jsonl"))
+            self.assertEqual(len(rows), 1)
+            ev = rows[0]
+            # Null (not []) distinguishes "not computed" from "no pairs".
+            self.assertIsNone(ev["redundancy_drops"])
+            self.assertIsNone(ev["redundancy_pairwise"])
+        finally:
+            import shutil
+
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_empty_injection_event_is_written(self):
+        # Always-emit: an empty injection (injected=[], tokens=0) is still
+        # written when the injector ran but nothing was injected.
+        from aios.memory.context_injector import ContextInjector
+        from aios.memory.learner.episodes import EpisodeLogger
+
+        d = tempfile.mkdtemp(prefix="episode_inj_empty_")
+        try:
+            ci = ContextInjector.__new__(ContextInjector)
+
+            class _MM:
+                _latest_llm_core = "qwen2.5:7b"
+
+                def __init__(self, el):
+                    self._episode_logger = el
+
+            ci.memory_manager = _MM(
+                EpisodeLogger(directory=d, enabled=True)
+            )
+            ci._log_injection_episode(
+                agent_name="assistant_agent", user_id="u",
+                trial_id="t0", run_id="r",
+                query=None,
+                injected=[],
+                block_text="",
+                redundancy_detail={
+                    "redundancy_drops": [], "redundancy_pairwise": [],
+                },
+            )
+            ci.memory_manager._episode_logger.close()
+            rows = _read_jsonl(os.path.join(d, "r.jsonl"))
+            self.assertEqual(len(rows), 1)
+            ev = rows[0]
+            self.assertEqual(ev["event"], "injection")
+            self.assertEqual(ev["injected"], [])
+            self.assertEqual(ev["memory_block_tokens"], 0)
+        finally:
+            import shutil
+
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class AlwaysEmitInjectionIntegrationTest(unittest.TestCase):
+    """Drive ContextInjector.inject() end-to-end with a stub manager
+    where the retrieve gate DROPS ALL candidates, and assert an
+    injection event with an empty list is still written."""
+
+    def test_gate_drops_all_still_emits_injection_event(self):
+        from aios.memory.context_injector import ContextInjector
+        from aios.memory.learner.episodes import EpisodeLogger
+        from cerebrum.llm.apis import LLMQuery
+        from cerebrum.memory.apis import MemoryResponse
+
+        d = tempfile.mkdtemp(prefix="episode_dropall_")
+        try:
+            el = EpisodeLogger(directory=d, enabled=True)
+
+            class _Provider:
+                def retrieve_memory(self, mem_query):
+                    # Own retrieval returns two candidates scoped to the
+                    # request user_id so they pass the user-partition
+                    # filter if they survived the gate (they won't).
+                    uid = (mem_query.params or {}).get("user_id")
+                    return MemoryResponse(
+                        success=True,
+                        search_results=[
+                            {"memory_id": "a", "content": "alpha",
+                             "similarity": 0.8,
+                             "metadata": {"user_id": uid,
+                                          "owner_agent": "assistant_agent"}},
+                            {"memory_id": "b", "content": "beta",
+                             "similarity": 0.7,
+                             "metadata": {"user_id": uid,
+                                          "owner_agent": "assistant_agent"}},
+                        ],
+                    )
+
+            class _MM:
+                _latest_llm_core = "qwen2.5:7b"
+                _mem0_native_mode = False
+                _gate_trace_enabled = False
+                barrier = None  # _await_pending_writes -> BYPASSED
+
+                def __init__(self, provider, ep):
+                    self.provider = provider
+                    self._episode_logger = ep
+
+                def _gates_active(self):
+                    return True
+
+                def _apply_retrieval_policy(
+                    self, results, query, record_decisions=True,
+                    decision_key_kind="syscall", detail_out=None,
+                ):
+                    # Gate DROPS ALL; still populate the redundancy detail
+                    # (empty, since nothing survived) as the real gate does.
+                    if detail_out is not None:
+                        detail_out["redundancy_drops"] = []
+                        detail_out["redundancy_pairwise"] = []
+                        detail_out["redundancy_threshold"] = 0.9
+                    return []
+
+            ci = ContextInjector(
+                memory_manager=_MM(_Provider(), el),
+                config={"auto_inject": True, "relevance_threshold": 0.0,
+                        "max_injected_memories": 5,
+                        "max_memory_tokens": 1500},
+            )
+            q = LLMQuery(
+                messages=[{"role": "user", "content": "hi"}],
+                action_type="chat",
+            )
+            # user_id == agent_name so no cross-agent shared retrieval.
+            ci.inject(
+                "assistant_agent", q, user_id="assistant_agent",
+                trial_id="t0", run_id="r",
+            )
+            el.close()
+
+            rows = _read_jsonl(os.path.join(d, "r.jsonl"))
+            inj = [e for e in rows if e["event"] == "injection"]
+            self.assertEqual(
+                len(inj), 1,
+                "exactly one injection event expected when injector ran",
+            )
+            self.assertEqual(inj[0]["injected"], [])
+            self.assertEqual(inj[0]["memory_block_tokens"], 0)
+            # Retrieval event also present (injector ran retrieval).
+            self.assertTrue(
+                any(e["event"] == "retrieval" for e in rows)
+            )
+        finally:
+            import shutil
+
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
