@@ -435,6 +435,22 @@ def initialize_components() -> dict:
                         components["memory"], memory_config
                     )
                 )
+                # Usage labeler (Subtask 9): post-response OBSERVER that
+                # labels whether each injected memory was used, off the
+                # request path. Reuses the manager's shared MiniLM model
+                # (no new model loaded) and the process episode logger.
+                from aios.memory.learner import (
+                    UsageLabelerRunner, get_episode_logger,
+                )
+                syscall_executor.usage_labeler = (
+                    UsageLabelerRunner.from_config(
+                        memory_config,
+                        get_episode_logger(memory_config),
+                        model_getter=type(
+                            components["memory"]
+                        )._get_redundancy_model,
+                    )
+                )
                 # Hand the executor a direct reference to the
                 # MemoryManager so ``_execute_syscall`` can stamp
                 # ``barrier_seq`` / ``barrier_snapshot`` on memory
@@ -456,6 +472,7 @@ def initialize_components() -> dict:
                 )
                 syscall_executor.context_injector = None
                 syscall_executor.conversation_extractor = None
+                syscall_executor.usage_labeler = None
                 syscall_executor.memory_manager = None
 
         components["tool"] = initialize_tool_manager()

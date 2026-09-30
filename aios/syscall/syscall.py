@@ -897,6 +897,31 @@ class SyscallExecutor:
                         llm_response=llm_response,
                     )
 
+                    # Usage labeler (Subtask 9): score whether each
+                    # injected memory was used, OFF the request path (a
+                    # daemon thread), and emit a ``usage`` episode event.
+                    # The injector exposed the injected {id, text} list on
+                    # the diagnostics; absent/empty -> nothing to label.
+                    usage_labeler = getattr(self, "usage_labeler", None)
+                    if usage_labeler is not None:
+                        injected_texts = []
+                        if self.context_injector:
+                            injected_texts = (
+                                injection_diag.get("injected_texts")
+                                or []
+                            )
+                        usage_labeler.label_async(
+                            injected=injected_texts,
+                            response_text=(
+                                str(assistant_msg)
+                                if assistant_msg is not None else ""
+                            ),
+                            run_id=request_run_id,
+                            trial_id=request_trial_id,
+                            user_id=resolved_uid,
+                            llm_core=_model,
+                        )
+
                 # Surface kernel injection diagnostics on the response
                 # envelope as a top-level sibling (Option D, DESIGN_S19
                 # §4), mirroring the ``token_usage`` sibling pattern

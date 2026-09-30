@@ -447,6 +447,21 @@ class ContextInjector:
             _emitted = [False]
 
             def _finish(injected_list, block_str):
+                # Expose the injected memories' ids+texts on diagnostics
+                # so the post-response usage labeler (Subtask 9) can score
+                # them without re-fetching. Additive key; the injector
+                # golden harness reads only injected_count/source_agents/
+                # memory_types, so this does not affect it.
+                diagnostics["injected_texts"] = [
+                    {
+                        "memory_id": (
+                            m.get("memory_id") or m.get("id")
+                        ),
+                        "text": m.get("content", ""),
+                    }
+                    for m in (injected_list or [])
+                    if isinstance(m, dict)
+                ]
                 if not _emitted[0]:
                     _emitted[0] = True
                     self._log_injection_episode(

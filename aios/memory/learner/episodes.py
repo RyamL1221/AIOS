@@ -418,6 +418,34 @@ class EpisodeLogger:
             "llm_core": llm_core, "stored_count": stored_count,
         })
 
+    def log_usage(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        labels: List[Dict[str, Any]],
+        semantic_threshold: float,
+        lexical_threshold: float,
+        labeler_version: str,
+    ) -> None:
+        """Per-injected-memory usage labels for a trial (Subtask 9).
+
+        ``labels`` is a list of ``{memory_id, semantic, lexical, used}``
+        (one per injected memory; empty when there were no injections or
+        an empty response). The thresholds and ``labeler_version`` are
+        recorded so a label's provenance and decision rule are explicit.
+        Emitted off the request path by the post-response labeler thread.
+        """
+        self._emit("usage", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "labels": labels,
+            "semantic_threshold": semantic_threshold,
+            "lexical_threshold": lexical_threshold,
+            "labeler_version": labeler_version,
+        })
+
 
 # --------------------------------------------------------------------------
 # Process-wide singleton accessor

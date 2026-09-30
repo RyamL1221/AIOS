@@ -15,6 +15,9 @@ Per-trial summary columns:
                        vs. the previous trial's store_count for the same
                        user; the first trial's delta is its store_count)
   * injected         — count of injected memories (from the injection event)
+  * used             — injected memories the usage labeler marked used
+                       (from the usage event; ``-`` when no usage event)
+  * use_ratio        — used / injected (the memories-used ratio per trial)
   * block_tokens     — injected memory-block tokens (fixed tokenizer)
   * extract_tokens   — native extraction PRIMARY tokens (fixed tokenizer of
                        the full extraction prompt), summed across writes
@@ -96,6 +99,7 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
                 "mem_written": None,
                 "store_count": None,
                 "injected": 0,
+                "used": None,
                 "block_tokens": 0,
                 "extract_tokens": 0,
                 "provider_tokens": 0,
@@ -132,6 +136,12 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
             row["reward"] = ev.get("reward_value")
         elif etype == "store_count":
             row["store_count"] = int(ev.get("stored_count", 0) or 0)
+        elif etype == "usage":
+            # Count injected memories the labeler marked used (Subtask 9).
+            row["used"] = sum(
+                1 for lb in (ev.get("labels") or [])
+                if isinstance(lb, dict) and lb.get("used")
+            )
 
     # Compute mem_written as the per-user store_count delta in trial
     # order (the memories-written metric).
@@ -151,16 +161,27 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
 def _print_summary(run_id: str, trials: "OrderedDict[str, dict]") -> None:
     print(f"Episode summary for run {run_id!r} ({len(trials)} trial(s)):")
     header = (
-        f"  {'trial':<10} {'mem_wr':>6} {'inj':>4} {'block_tok':>9} "
+        f"  {'trial':<10} {'mem_wr':>6} {'inj':>4} {'used':>4} "
+        f"{'use_ratio':>9} {'block_tok':>9} "
         f"{'extract_tok':>11} {'prov_tok':>8} {'reward':>7} {'resp':>4}"
     )
     print(header)
     print("  " + "-" * (len(header) - 2))
     for row in trials.values():
+        used = row.get("used")
+        inj = row["injected"]
+        if used is None:
+            ratio = "-"
+        elif inj:
+            ratio = f"{used / inj:.2f}"
+        else:
+            ratio = "0.00"
         print(
             f"  {str(row['trial']):<10} "
             f"{_fmt(row['mem_written']):>6} "
             f"{row['injected']:>4} "
+            f"{_fmt(used):>4} "
+            f"{ratio:>9} "
             f"{row['block_tokens']:>9} "
             f"{row['extract_tokens']:>11} "
             f"{row['provider_tokens']:>8} "

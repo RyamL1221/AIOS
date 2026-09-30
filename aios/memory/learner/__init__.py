@@ -14,6 +14,12 @@ from .episodes import (
     count_tokens,
     get_episode_logger,
 )
+from .usage import (
+    UsageLabeler,
+    UsageLabel,
+    UsageLabelerRunner,
+    LABELER_VERSION,
+)
 
 __all__ = [
     "LearnerStore",
@@ -22,4 +28,8 @@ __all__ = [
     "EpisodeLogger",
     "count_tokens",
     "get_episode_logger",
+    "UsageLabeler",
+    "UsageLabel",
+    "UsageLabelerRunner",
+    "LABELER_VERSION",
 ]
