@@ -33,12 +33,16 @@ _FIXTURE = os.path.join(
     _REPO_ROOT, "tests", "fixtures", "usage_labels.jsonl"
 )
 
-# Recorded chosen-point agreement from the GPT-5.4 validation
-# (u_sem=0.20, u_lex=0.10 → F1≈0.9965 on 429 pairs). The regression
-# allows a small drift so a MiniLM/tokenizer nudge doesn't fail CI, while
-# still catching a real degradation.
-_RECORDED_F1 = 0.996
-_F1_TOLERANCE = 0.02
+# Recorded chosen-point agreement from the Subtask-10 negatives-inclusive
+# GPT-5.4 validation: at u_sem=0.70, u_lex=0.40 the labeler's BALANCED
+# ACCURACY vs the construction-truth labels is ≈0.788 on 721 pairs
+# (349 positives + 372 constructed negatives). Balanced accuracy — not
+# F1 — is the regression metric because the negatives make the classes
+# roughly balanced; F1 alone was base-rate-dominated in Subtask 9. The
+# tolerance allows a small MiniLM/tokenizer drift while still catching a
+# real degradation (and an always-"used" labeler, at 0.5, fails it).
+_RECORDED_BAL_ACC = 0.788
+_BAL_ACC_TOLERANCE = 0.05
 
 
 def _model_getter():
@@ -210,51 +214,95 @@ class UsageEventEmissionTest(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+def _fixture_truth(row):
+    """Ground truth for a fixture row: the CONSTRUCTION label for a
+    constructed negative (authoritative — not-used by construction), else
+    the judge label (positives have no construction label)."""
+    cl = row.get("construction_label")
+    return bool(cl) if cl is not None else bool(row["judge_label"])
+
+
+def _balanced_accuracy(pred, truth):
+    tp = sum(1 for p, t in zip(pred, truth) if p and t)
+    fp = sum(1 for p, t in zip(pred, truth) if p and not t)
+    fn = sum(1 for p, t in zip(pred, truth) if not p and t)
+    tn = sum(1 for p, t in zip(pred, truth) if not p and not t)
+    rec = tp / (tp + fn) if (tp + fn) else 0.0
+    spec = tn / (tn + fp) if (tn + fp) else 0.0
+    return (rec + spec) / 2
+
+
 class FixtureRegressionTest(unittest.TestCase):
-    """Agreement with the GPT-5.4 judge labels on the saved fixture
-    stays at or above the recorded F1 minus a small tolerance."""
+    """The labeler's BALANCED ACCURACY on the saved fixture (positives +
+    constructed negatives) stays within tolerance of the recorded value
+    at the shipped config thresholds — and an always-"used" labeler fails
+    the same check (proving the metric is not base-rate-trivial)."""
 
-    def test_fixture_agreement_at_config_thresholds(self):
-        if not os.path.exists(_FIXTURE):
-            self.skipTest("usage_labels.jsonl fixture not present")
+    def _load(self):
+        rows = [json.loads(x) for x in open(_FIXTURE) if x.strip()]
+        return rows
 
-        rows = [
-            json.loads(x) for x in open(_FIXTURE) if x.strip()
-        ]
-        self.assertGreaterEqual(
-            len(rows), 300,
-            "fixture must have >= 300 judge-labeled pairs",
-        )
-
-        # Read the config thresholds so the test tracks the shipped
-        # decision rule (falls back to the validated values).
+    def _thresholds(self):
         try:
             from aios.config.config_manager import config as _cfg
-            ul_cfg = (_cfg.config.get("memory", {}) or {}).get(
+            ul = (_cfg.config.get("memory", {}) or {}).get(
                 "usage_labeler", {}
             ) or {}
-            u_sem = float(ul_cfg.get("semantic_threshold", 0.20))
-            u_lex = float(ul_cfg.get("lexical_threshold", 0.10))
+            return (float(ul.get("semantic_threshold", 0.70)),
+                    float(ul.get("lexical_threshold", 0.40)))
         except Exception:
-            u_sem, u_lex = 0.20, 0.10
+            return 0.70, 0.40
 
-        truth = [bool(r["judge_label"]) for r in rows]
+    def test_fixture_has_positives_and_enough_negatives(self):
+        if not os.path.exists(_FIXTURE):
+            self.skipTest("usage_labels.jsonl fixture not present")
+        rows = self._load()
+        negs = [r for r in rows if r.get("construction_label") is False]
+        self.assertGreaterEqual(len(rows), 300)
+        self.assertGreaterEqual(
+            len(negs), 150,
+            "fixture must include >= 150 constructed negatives",
+        )
+        # Both negative sources are present.
+        srcs = {r.get("source") for r in rows}
+        self.assertIn("positive", srcs)
+        self.assertIn("diff_user", srcs)
+
+    def test_balanced_accuracy_within_tolerance(self):
+        if not os.path.exists(_FIXTURE):
+            self.skipTest("usage_labels.jsonl fixture not present")
+        rows = self._load()
+        u_sem, u_lex = self._thresholds()
+        truth = [_fixture_truth(r) for r in rows]
         pred = [
             (r["semantic"] >= u_sem or r["lexical"] >= u_lex)
             for r in rows
         ]
-        tp = sum(1 for p, t in zip(pred, truth) if p and t)
-        fp = sum(1 for p, t in zip(pred, truth) if p and not t)
-        fn = sum(1 for p, t in zip(pred, truth) if not p and t)
-        prec = tp / (tp + fp) if (tp + fp) else 0.0
-        rec = tp / (tp + fn) if (tp + fn) else 0.0
-        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
-
+        bal = _balanced_accuracy(pred, truth)
         self.assertGreaterEqual(
-            f1, _RECORDED_F1 - _F1_TOLERANCE,
-            f"usage-labeler F1 regressed: {f1:.4f} < "
-            f"{_RECORDED_F1 - _F1_TOLERANCE:.4f} "
-            f"(recorded {_RECORDED_F1} at u_sem={u_sem}, u_lex={u_lex})",
+            bal, _RECORDED_BAL_ACC - _BAL_ACC_TOLERANCE,
+            f"usage-labeler balanced accuracy regressed: {bal:.4f} < "
+            f"{_RECORDED_BAL_ACC - _BAL_ACC_TOLERANCE:.4f} "
+            f"(recorded {_RECORDED_BAL_ACC} at u_sem={u_sem}, "
+            f"u_lex={u_lex})",
+        )
+
+    def test_always_used_labeler_fails_the_regression(self):
+        # A degenerate labeler that always returns "used" gets balanced
+        # accuracy 0.5 (recall 1.0, specificity 0.0) and MUST fail the
+        # same tolerance check — proving the metric rewards real
+        # discrimination, not the base rate.
+        if not os.path.exists(_FIXTURE):
+            self.skipTest("usage_labels.jsonl fixture not present")
+        rows = self._load()
+        truth = [_fixture_truth(r) for r in rows]
+        always_used = [True] * len(rows)
+        bal = _balanced_accuracy(always_used, truth)
+        self.assertAlmostEqual(bal, 0.5, places=6)
+        self.assertLess(
+            bal, _RECORDED_BAL_ACC - _BAL_ACC_TOLERANCE,
+            "an always-'used' labeler must FAIL the balanced-accuracy "
+            "regression floor",
         )
 
 
