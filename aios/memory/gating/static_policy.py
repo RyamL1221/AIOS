@@ -11,6 +11,7 @@ threshold that empties a retrieval is honored exactly as before.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict
 
 from .base import GatePolicy
@@ -21,6 +22,8 @@ from .types import (
     GateContext,
     GateDecision,
 )
+
+logger = logging.getLogger(__name__)
 
 # Gate name → config block key. Mirrors the keys the old
 # ``_static_novelty_gate_admits`` / ``_apply_static_retrieval_policy``
@@ -38,6 +41,14 @@ class StaticPolicy(GatePolicy):
     mode = "static"
     gates_enabled = True
     records_rewards = False
+    # Log prefix so the manager's shared retrieve-gate + reject lines
+    # read "static ..." / "STATIC ..." exactly as the pre-refactor
+    # `_apply_static_retrieval_policy` / static reject path did.
+    log_prefix = "static "
+    reject_label = "STATIC "
+    # Static has no bootstrap wipeout fail-open, so the manager must NOT
+    # emit the adaptive "honoring converged arm" line for it.
+    has_wipeout_failopen = False
 
     def __init__(self, static_config: Dict[str, Any]):
         """``static_config`` is the ``memory.static_thresholds`` block."""
@@ -50,6 +61,18 @@ class StaticPolicy(GatePolicy):
         threshold = resolve_threshold(
             self._config[key], ctx.llm_core, ctx.task_type
         )
+        # Novelty decisions log a static-worded decision line here (the
+        # retrieve gates are logged by the manager's shared helper using
+        # ``log_prefix``). Mirrors the pre-refactor
+        # ``_static_novelty_gate_admits`` "static novelty gate:" line.
+        if ctx.gate == GATE_NOVELTY:
+            max_sim = ctx.max_sim if ctx.max_sim is not None else 0.0
+            admit = max_sim < threshold
+            logger.info(
+                "static novelty gate: llm=%s task=%s threshold=%.3f "
+                "max_sim=%.3f -> admit=%s",
+                ctx.llm_core, ctx.task_type, threshold, max_sim, admit,
+            )
         return GateDecision(threshold=threshold)
 
     def status(self) -> Dict[str, Any]:

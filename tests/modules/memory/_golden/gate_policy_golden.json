@@ -1,6 +1,103 @@
 [
   {
     "bandit_state": null,
+    "logs": [
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=None, known=set()"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-1, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-2, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-3, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-4, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-5, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] retrieve_memory result: user_id=alex, success=True, result_count=2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=4.0, trial_metadata={'trial_id': 'T1'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=5.0, trial_metadata={'trial_id': 'T2'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=3.0, trial_metadata={'trial_id': 'T3'}"
+      }
+    ],
     "mode": "both_off",
     "steps": [
       {
@@ -110,6 +207,163 @@
   },
   {
     "bandit_state": null,
+    "logs": [
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=None, known=set()"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.static_policy",
+        "message": "static novelty gate: llm=qwen2.5:7b task=profile threshold=0.600 max_sim=0.000 -> admit=True"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-1, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.static_policy",
+        "message": "static novelty gate: llm=qwen2.5:7b task=task_context threshold=0.700 max_sim=0.000 -> admit=True"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-2, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "WARNING",
+        "logger": "aios.memory.manager",
+        "message": "No llm_core resolvable for a gated memory op (user_id=alex); defaulting to 'unknown'. Per-model thresholds will NOT apply to this op. Pass llm_core in the request params to fix."
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.static_policy",
+        "message": "static novelty gate: llm=unknown task=conversation threshold=0.700 max_sim=0.000 -> admit=True"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-3, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.static_policy",
+        "message": "static novelty gate: llm=qwen2.5:7b task=profile threshold=0.600 max_sim=0.990 -> admit=False"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: STATIC novelty gate REJECTED candidate (user_id=alex); not written"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.static_policy",
+        "message": "static novelty gate: llm=qwen2.5:7b task=newtype threshold=0.700 max_sim=0.990 -> admit=False"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: STATIC novelty gate REJECTED candidate (user_id=alex); not written"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "static retrieve gate: similarity_threshold=0.500 kept 3/4"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "static retrieve gate: redundancy_threshold=0.900 kept 2/3"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "static retrieve gate: similarity_threshold=0.500 kept 0/2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "static retrieve gate: redundancy_threshold=0.900 kept 0/0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] retrieve_memory result: user_id=alex, success=True, result_count=2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "static retrieve gate: similarity_threshold=0.500 kept 1/2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "static retrieve gate: redundancy_threshold=0.900 kept 1/1"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=4.0, trial_metadata={'trial_id': 'T1'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=5.0, trial_metadata={'trial_id': 'T2'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=3.0, trial_metadata={'trial_id': 'T3'}"
+      }
+    ],
     "mode": "static_on",
     "steps": [
       {
@@ -3121,6 +3375,473 @@
         ]
       }
     },
+    "logs": [
+      {
+        "level": "INFO",
+        "logger": "aios.memory.policy",
+        "message": "PolicyManager initialized: bandits=['novelty_threshold', 'similarity_threshold', 'redundancy_threshold'], context_dim=8, alpha=1.000, run_id=<hex>"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.policy_log",
+        "message": "PolicyTrialLogger writing to <trial_log>"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "LinUCBPolicy ENABLED (alpha=1.000, trial_log=<trial_log>, reject_reward=2.000, run_id=<hex>)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=None, known=set()"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=profile -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=profile threshold=0.100 max_sim=0.000 -> admit=True"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-1, error=None"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.manager",
+        "message": "Recorded novelty decision for memory_id=mem-1: ('novelty_threshold', 0, array([1., 0., 0., 0., 1., 0., 0., 1.]), None, 0.0, 0.1, False, False)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=task_context -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=task_context threshold=0.100 max_sim=0.000 -> admit=True"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-2, error=None"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.manager",
+        "message": "Recorded novelty decision for memory_id=mem-2: ('novelty_threshold', 0, array([1., 0., 0., 0., 0., 1., 0., 1.]), None, 0.0, 0.1, False, False)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "WARNING",
+        "logger": "aios.memory.manager",
+        "message": "No llm_core resolvable for a gated memory op (user_id=alex); defaulting to 'unknown'. Per-model thresholds will NOT apply to this op. Pass llm_core in the request params to fix."
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=unknown task=conversation -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=unknown task=conversation threshold=0.100 max_sim=0.000 -> admit=True"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-3, error=None"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.manager",
+        "message": "Recorded novelty decision for memory_id=mem-3: ('novelty_threshold', 0, array([0., 0., 0., 1., 0., 0., 1., 1.]), None, 0.0, 0.1, False, False)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=profile -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=profile threshold=0.100 max_sim=0.990 -> admit=False"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[novelty_threshold]: arm=0 raw_reward=0.0000 normalized=0.0000"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty reject reward applied: arm=0 max_sim=0.990 reward=2.000 applied=0.000 task_type=profile (inline; percentile-scaled, sampled-in p=1.00)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: novelty gate REJECTED candidate (user_id=alex); not written"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=newtype -> value=0.200 arm=1"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate BOOTSTRAP FAIL-OPEN: task_type=newtype bootstrapping (0 existing memories of this type for this user); admitting first write despite threshold=0.200 max_sim=0.990"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=newtype threshold=0.200 max_sim=0.990 -> admit=True"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-4, error=None"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.manager",
+        "message": "Recorded novelty decision for memory_id=mem-4: ('novelty_threshold', 1, array([1., 0., 0., 0., 0., 0., 1., 1.]), None, 0.99, 0.2, True, False)"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[similarity_threshold]: llm=qwen2.5:7b task= -> value=0.000 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: similarity_threshold=0.000 kept 4/4"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[redundancy_threshold]: llm=qwen2.5:7b task= -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: redundancy_threshold=0.100 kept 3/4"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[similarity_threshold]: llm=qwen2.5:7b task= -> value=0.000 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: similarity_threshold=0.000 kept 2/2"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[redundancy_threshold]: llm=qwen2.5:7b task= -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: redundancy_threshold=0.100 kept 2/2"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[similarity_threshold]: llm=qwen2.5:7b task= -> value=0.000 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: similarity_threshold=0.000 kept 0/0"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[redundancy_threshold]: llm=qwen2.5:7b task= -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: redundancy_threshold=0.100 kept 0/0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] retrieve_memory result: user_id=alex, success=True, result_count=2"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[similarity_threshold]: llm=qwen2.5:7b task= -> value=0.000 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: similarity_threshold=0.000 kept 2/2"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[redundancy_threshold]: llm=qwen2.5:7b task= -> value=0.100 arm=0"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "retrieve gate: redundancy_threshold=0.100 kept 2/2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=4.0, trial_metadata={'trial_id': 'T1'}"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[similarity_threshold]: arm=0 raw_reward=2.0000 normalized=0.4000"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[redundancy_threshold]: arm=0 raw_reward=2.0000 normalized=0.4000"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: reward applied to 2 arm(s) for trial_id=T1 reward=4.0 bandits=['redundancy_threshold', 'similarity_threshold'] memory_ids=['__injector__T1']"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: applied 2 bandit update(s); pending_decisions now tracks 6 memory_id(s)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=5.0, trial_metadata={'trial_id': 'T2'}"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[similarity_threshold]: arm=0 raw_reward=2.5000 normalized=0.5000"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[redundancy_threshold]: arm=0 raw_reward=2.5000 normalized=0.5000"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: reward applied to 2 arm(s) for trial_id=T2 reward=5.0 bandits=['redundancy_threshold', 'similarity_threshold'] memory_ids=['__injector__T2']"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: applied 2 bandit update(s); pending_decisions now tracks 5 memory_id(s)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=3.0, trial_metadata={'trial_id': 'T3'}"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[similarity_threshold]: arm=0 raw_reward=1.5000 normalized=0.3000"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[redundancy_threshold]: arm=0 raw_reward=1.5000 normalized=0.3000"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: reward applied to 2 arm(s) for trial_id=T3 reward=3.0 bandits=['redundancy_threshold', 'similarity_threshold'] memory_ids=['__injector__T3']"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: applied 2 bandit update(s); pending_decisions now tracks 4 memory_id(s)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=profile -> value=0.200 arm=1"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=profile threshold=0.200 max_sim=0.990 -> admit=False"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty reject subsampled OUT (p=0.500): arm=1 max_sim=0.990 (history still updated, no bandit update)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: novelty gate REJECTED candidate (user_id=alex); not written"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=profile -> value=0.200 arm=1"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=profile threshold=0.200 max_sim=0.990 -> admit=False"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "update[novelty_threshold]: arm=1 raw_reward=0.0000 normalized=0.0000"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty reject reward applied: arm=1 max_sim=0.990 reward=2.000 applied=0.000 task_type=profile (inline; percentile-scaled, sampled-in p=0.50)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: novelty gate REJECTED candidate (user_id=alex); not written"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=profile -> value=0.300 arm=2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=profile threshold=0.300 max_sim=0.990 -> admit=False"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty reject subsampled OUT (p=0.500): arm=2 max_sim=0.990 (history still updated, no bandit update)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: novelty gate REJECTED candidate (user_id=alex); not written"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.policy",
+        "message": "select_threshold[novelty_threshold]: llm=qwen2.5:7b task=profile -> value=0.300 arm=2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty gate: llm=qwen2.5:7b task=profile threshold=0.300 max_sim=0.990 -> admit=False"
+      },
+      {
+        "level": "DEBUG",
+        "logger": "aios.memory.gating.linucb_policy",
+        "message": "novelty reject subsampled OUT (p=0.500): arm=2 max_sim=0.990 (history still updated, no bandit update)"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: novelty gate REJECTED candidate (user_id=alex); not written"
+      }
+    ],
     "mode": "adaptive_on",
     "steps": [
       {
@@ -3729,6 +4450,103 @@
   },
   {
     "bandit_state": null,
+    "logs": [
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=None, known=set()"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-1, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-2, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-3, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-4, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "add_memory: agent=assistant_agent, uid_from_metadata=alex, latest_user_id=alex, known={'alex'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "Registered user_id=alex (latest=alex, known={'alex'})"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] add_memory result: user_id=alex, success=True, memory_id=mem-5, error=None"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "[MEM0_DEBUG] retrieve_memory result: user_id=alex, success=True, result_count=2"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=4.0, trial_metadata={'trial_id': 'T1'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=5.0, trial_metadata={'trial_id': 'T2'}"
+      },
+      {
+        "level": "INFO",
+        "logger": "aios.memory.manager",
+        "message": "report_reward: memory_ids_involved=[], reward_value=3.0, trial_metadata={'trial_id': 'T3'}"
+      }
+    ],
     "mode": "native",
     "steps": [
       {

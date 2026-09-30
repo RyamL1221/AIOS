@@ -50,6 +50,23 @@ class GatePolicy(ABC):
     #: a decision in the pending-reward ledger.
     records_rewards: bool = False
 
+    #: Prefix the manager prepends to its shared retrieve-gate log lines
+    #: so static reads "static retrieve gate: ..." exactly as the
+    #: pre-refactor ``_apply_static_retrieval_policy`` did. Empty for
+    #: none/linucb ("retrieve gate: ...").
+    log_prefix: str = ""
+
+    #: Label the manager uses in the add-path reject log line so static
+    #: reads "STATIC novelty gate REJECTED ..." as before. Empty for
+    #: none/linucb ("novelty gate REJECTED ...").
+    reject_label: str = ""
+
+    #: Whether this policy has a total-wipeout bootstrap fail-open on the
+    #: retrieve path. True only for linucb; when False the manager must
+    #: not emit the adaptive "dropped all ... honoring converged arm"
+    #: line (static had no such branch pre-refactor).
+    has_wipeout_failopen: bool = True
+
     @abstractmethod
     def decide(self, ctx: GateContext) -> GateDecision:
         """Return the gate decision for ``ctx`` (threshold or keep_ids).

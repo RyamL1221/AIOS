@@ -42,9 +42,55 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
+import re
 import tempfile
 from typing import Any, List, Optional
+
+
+# ---------------------------------------------------------------------
+# Log capture (Subtask 6 follow-up: golden also checks log output)
+# ---------------------------------------------------------------------
+
+# Volatile substrings scrubbed from log messages so the captured
+# sequence is deterministic across runs (mem ids, hex run_ids, memory
+# ids like "mem-3" are stable here, but real uuids / addresses are not).
+_HEX32 = re.compile(r"\b[0-9a-f]{32}\b")
+_UUID = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+    r"[0-9a-f]{4}-[0-9a-f]{12}\b"
+)
+
+
+_TMP_JSONL = re.compile(r"/[^\s]*\.jsonl")
+
+
+def _scrub(msg: str) -> str:
+    msg = _UUID.sub("<uuid>", msg)
+    msg = _HEX32.sub("<hex>", msg)
+    # NamedTemporaryFile trial_log path is volatile across runs.
+    msg = _TMP_JSONL.sub("<trial_log>", msg)
+    return msg
+
+
+class _LogCapture(logging.Handler):
+    """Collects (logger_name, levelname, rendered_message) per record."""
+
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.records: List[dict] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            msg = str(record.msg)
+        self.records.append({
+            "logger": record.name,
+            "level": record.levelname,
+            "message": _scrub(msg),
+        })
 
 
 # ---------------------------------------------------------------------
@@ -302,6 +348,18 @@ def run_mode(mode: str) -> dict:
         _deterministic_pairwise_cosine
     )
 
+    # Capture every log record emitted during the scripted run so the
+    # golden also checks LOG OUTPUT equivalence (Subtask 6 follow-up).
+    # Attach to the ``aios`` logger root so we catch aios.memory.manager,
+    # aios.memory.gating.*, and aios.memory.providers.* alike. Records
+    # are normalized (rendered message + level + logger name; volatile
+    # ids scrubbed) so the sequence is deterministic and diffable.
+    log_capture = _LogCapture()
+    aios_logger = logging.getLogger("aios")
+    _prev_level = aios_logger.level
+    aios_logger.setLevel(logging.DEBUG)
+    aios_logger.addHandler(log_capture)
+
     steps: List[dict] = []
     try:
         m = _make_manager(mode, trial_log_path)
@@ -489,11 +547,14 @@ def run_mode(mode: str) -> dict:
             "steps": steps,
             "bandit_state": bandit_state,
             "trial_records": trial_records,
+            "logs": list(log_capture.records),
         }
     finally:
         # ``_orig_cosine`` is the raw staticmethod object from __dict__,
         # so restore it directly (no re-wrap needed / no double-wrap).
         MemoryManager._pairwise_cosine = _orig_cosine
+        aios_logger.removeHandler(log_capture)
+        aios_logger.setLevel(_prev_level)
         try:
             os.unlink(trial_log_path)
         except OSError:

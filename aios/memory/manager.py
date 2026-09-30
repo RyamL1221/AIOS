@@ -898,8 +898,18 @@ class MemoryManager:
         # update count (see the recording block below and DESIGN_S15
         # addendum). ``fail_open`` on the select event keeps its original
         # select-time meaning; this is a distinct, additive signal.
+        # Total-wipeout bootstrap fail-open — ONLY for a policy that has
+        # one (linucb). Static/none skip this block entirely so no
+        # "dropped all ... honoring converged arm" / "failing open" line
+        # is emitted (matching the pre-refactor
+        # ``_apply_static_retrieval_policy``, which had no wipeout branch
+        # and simply reported ``kept 0/N``).
         sim_wipeout_kept = False
-        if search_results and not kept:
+        if (
+            getattr(self.gate_policy, "has_wipeout_failopen", True)
+            and search_results
+            and not kept
+        ):
             if not self.gate_policy.bootstrap_ready(sim_decision):
                 logger.info(
                     "retrieve gate: similarity_threshold=%.3f would drop "
@@ -932,8 +942,11 @@ class MemoryManager:
                 GATE_SIMILARITY, sim_ctx_obj, sim_decision,
                 fail_open=_sim_fail_open, wipeout_kept=sim_wipeout_kept,
             )
+        # The ``log_prefix`` ("" for none/linucb, "static " for static)
+        # restores the pre-refactor "static retrieve gate: ..." wording.
         logger.info(
-            "retrieve gate: similarity_threshold=%.3f kept %d/%d",
+            "%sretrieve gate: similarity_threshold=%.3f kept %d/%d",
+            getattr(self.gate_policy, "log_prefix", ""),
             sim_threshold,
             len(kept),
             len(search_results),
@@ -955,7 +968,8 @@ class MemoryManager:
             )
         deduped = self._dedupe_by_redundancy(kept, red_threshold)
         logger.info(
-            "retrieve gate: redundancy_threshold=%.3f kept %d/%d",
+            "%sretrieve gate: redundancy_threshold=%.3f kept %d/%d",
+            getattr(self.gate_policy, "log_prefix", ""),
             red_threshold,
             len(deduped),
             len(kept),
@@ -1290,9 +1304,14 @@ class MemoryManager:
                     self.barrier.release(
                         barrier_user_id, barrier_seq, success=True
                     )
+                    # ``reject_label`` ("" for none/linucb, "STATIC " for
+                    # static) restores the pre-refactor
+                    # "add_memory: STATIC novelty gate REJECTED ..."
+                    # wording on the static path.
                     logger.info(
-                        "add_memory: novelty gate REJECTED "
+                        "add_memory: %snovelty gate REJECTED "
                         "candidate (user_id=%s); not written",
+                        getattr(self.gate_policy, "reject_label", ""),
                         barrier_user_id,
                     )
                     return MemoryResponse(
@@ -1673,12 +1692,22 @@ class MemoryManager:
         )
         if updates > 0:
             reward_trial_id = trial_metadata.get("trial_id")
+            # ``bandits=`` field restored (Subtask 6 follow-up): the
+            # sorted set of bandit names credited this trial, matching
+            # the pre-refactor summary line. Derived from the collected
+            # decisions' handles ([0] = bandit_name).
+            touched_bandits = sorted({
+                d.handle[0]
+                for d in collected
+                if getattr(d, "handle", None)
+            })
             logger.info(
                 "report_reward: reward applied to %d arm(s) for "
-                "trial_id=%s reward=%s memory_ids=%s",
+                "trial_id=%s reward=%s bandits=%s memory_ids=%s",
                 updates,
                 reward_trial_id,
                 reward_value,
+                touched_bandits,
                 touched_ids,
             )
         logger.info(

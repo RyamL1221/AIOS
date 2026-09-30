@@ -77,6 +77,15 @@ class GatePolicyGoldenEquivalence(unittest.TestCase):
                 _canonical(golden["trial_records"]),
                 f"policy_trials records differ for mode={mode}",
             )
+            # Log output (level + logger + scrubbed message per record).
+            # Subtask 6 follow-up: guards against future refactors
+            # silently changing gate log lines (the static prefix, the
+            # "honoring converged arm" wording, dropped trace lines).
+            self.assertEqual(
+                _canonical(cur.get("logs")),
+                _canonical(golden.get("logs")),
+                f"log output differs for mode={mode}",
+            )
 
 
 if __name__ == "__main__":
