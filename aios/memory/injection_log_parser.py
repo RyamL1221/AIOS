@@ -8,7 +8,13 @@ queries cannot confirm injection occurred.
 
 The log format parsed is:
     Injected %d memories (%d own + %d shared)
-    for agent=%s, user_id=%s
+    for agent=%s, resolved_user_id=%s
+
+The user-id key was renamed from ``user_id=`` to ``resolved_user_id=``
+on 2026-06-27 (commit afc9727, "fix(memory): prevent agent name
+fallback for shared memory user_id"). The parser accepts BOTH forms:
+the current ``resolved_user_id=`` and the legacy ``user_id=`` so old
+saved logs still parse.
 """
 from __future__ import annotations
 
@@ -34,10 +40,13 @@ class InjectionRecord:
 # Module-level compiled regex for the injection log line.
 # Uses re.search (not re.match) so Python logging prefixes
 # (timestamps, module names, log levels) are tolerated.
+# ``agent=(.+?)`` is non-greedy so it does not swallow the
+# ", resolved_user_id=" separator; the user-id key accepts both the
+# current ``resolved_user_id=`` and the legacy ``user_id=`` form.
 _INJECTION_PATTERN = re.compile(
     r"Injected (\d+) memories "
     r"\((\d+) own \+ (\d+) shared\) "
-    r"for agent=(.+), user_id=(.+)"
+    r"for agent=(.+?), (?:resolved_user_id|user_id)=(.+)"
 )
 
 

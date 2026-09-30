@@ -517,3 +517,77 @@ class TestPreservationExistingKernelPaths:
             "MemoryManager attributes changed after "
             "importing injection_log_parser"
         )
+
+
+# =================================================================
+# Property 3 (Subtask 8): resolved_user_id= format + real saved logs
+# =================================================================
+import glob
+import os
+
+_REPO_ROOT = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "..")
+)
+
+
+class TestResolvedUserIdFormat:
+    """The parser accepts the current ``resolved_user_id=`` form and the
+    legacy ``user_id=`` form, and extracts entries from real saved
+    kernel logs (kernel.log.s6_*)."""
+
+    def test_parses_resolved_user_id_line(self):
+        from aios.memory.injection_log_parser import parse_injection_line
+
+        line = (
+            "2026-09-29 23:00:00,000 - aios.memory.context_injector - "
+            "INFO - Injected 1 memories (0 own + 1 shared) for "
+            "agent=assistant_agent, resolved_user_id=emma_thompson_S6"
+        )
+        rec = parse_injection_line(line)
+        assert rec is not None
+        assert rec.injected_count == 1
+        assert rec.own_count == 0
+        assert rec.shared_count == 1
+        assert rec.agent_name == "assistant_agent"
+        assert rec.user_id == "emma_thompson_S6"
+
+    def test_still_parses_legacy_user_id_line(self):
+        from aios.memory.injection_log_parser import parse_injection_line
+
+        line = (
+            "Injected 5 memories (3 own + 2 shared) for "
+            "agent=assistant_agent, user_id=elena_mitchell"
+        )
+        rec = parse_injection_line(line)
+        assert rec is not None
+        assert rec.injected_count == 5
+        assert rec.own_count == 3
+        assert rec.shared_count == 2
+        assert rec.user_id == "elena_mitchell"
+
+    def test_extracts_from_real_saved_s6_logs(self):
+        """The fixed parser must extract >=1 record from the real
+        saved kernel.log.s6_* logs that use resolved_user_id=. Logs
+        with no injections (e.g. the static run) legitimately yield 0,
+        so we require that at least one s6 log produces records AND
+        that every produced record has a non-empty resolved user_id."""
+        from aios.memory.injection_log_parser import parse_injection_lines
+
+        logs = sorted(glob.glob(os.path.join(_REPO_ROOT, "kernel.log.s6_*")))
+        if not logs:
+            pytest.skip("no saved kernel.log.s6_* logs present")
+
+        total = 0
+        for path in logs:
+            with open(path, errors="replace") as f:
+                recs = parse_injection_lines(f.read())
+            total += len(recs)
+            for r in recs:
+                # The whole point of the fix: the captured id is the
+                # real resolved_user_id, non-empty.
+                assert r.user_id and r.user_id.strip()
+                assert r.agent_name
+        assert total > 0, (
+            "fixed parser extracted 0 records from all saved s6 logs; "
+            "resolved_user_id= lines were not matched"
+        )
