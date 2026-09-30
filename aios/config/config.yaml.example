@@ -119,8 +119,8 @@ memory:
   # Thresholds are validated against a GPT-5.4 judge (docs/USAGE_LABELER.md).
   usage_labeler:
     enabled: true
-    semantic_threshold: 0.45
-    lexical_threshold: 0.30
+    semantic_threshold: 0.20
+    lexical_threshold: 0.10
 
   # Personalization settings (all opt-in, disabled by default)
   # auto_extract: saves conversation turns as memories after each chat LLM call
