@@ -50,12 +50,22 @@ class ModeDerivationTest(unittest.TestCase):
             "linucb",
         )
 
-    def test_explicit_mode_wins_over_flags(self):
-        # Explicit mode overrides whatever the legacy flags say.
+    def test_explicit_mode_wins_over_matching_flag(self):
+        # Explicit mode is authoritative when a legacy flag MATCHES it
+        # (Subtask 7 tightened this: a DISAGREEING flag now conflicts —
+        # see ModeLegacyFlagConflictTest).
+        self.assertEqual(
+            derive_mode({
+                "gate_policy": {"mode": "linucb"},
+                "adaptive_policy": {"enabled": True},
+            }),
+            "linucb",
+        )
+        # And when the disagreeing flag is OFF, the mode still wins.
         self.assertEqual(
             derive_mode({
                 "gate_policy": {"mode": "none"},
-                "adaptive_policy": {"enabled": True},
+                "adaptive_policy": {"enabled": False},
             }),
             "none",
         )
@@ -76,16 +86,120 @@ class BothFlagsStartupFailureTest(unittest.TestCase):
             })
         self.assertIn("mutually exclusive", str(ctx.exception))
 
-    def test_both_flags_on_with_explicit_mode_ok(self):
-        # An explicit mode resolves the conflict — no error.
-        self.assertEqual(
+    def test_both_flags_on_with_explicit_mode_now_conflicts(self):
+        # Subtask 7: an explicit mode no longer silently absorbs BOTH
+        # legacy flags — the one that disagrees with the mode conflicts.
+        # mode=linucb agrees with adaptive but DISAGREES with static, so
+        # this now fails (previously it resolved to linucb).
+        with self.assertRaises(GatePolicyConfigError):
             derive_mode({
                 "gate_policy": {"mode": "linucb"},
                 "adaptive_policy": {"enabled": True},
                 "static_thresholds": {"enabled": True},
+            })
+
+    def test_explicit_mode_with_only_matching_flag_ok(self):
+        # mode=linucb + only the matching adaptive flag on = valid.
+        self.assertEqual(
+            derive_mode({
+                "gate_policy": {"mode": "linucb"},
+                "adaptive_policy": {"enabled": True},
+                "static_thresholds": {"enabled": False},
             }),
             "linucb",
         )
+
+
+class ModeLegacyFlagConflictTest(unittest.TestCase):
+    """Explicit mode + a DISAGREEING legacy flag → startup failure
+    (Subtask 7 carry-over)."""
+
+    def test_static_mode_with_adaptive_flag_conflicts(self):
+        with self.assertRaises(GatePolicyConfigError) as ctx:
+            derive_mode({
+                "gate_policy": {"mode": "static"},
+                "adaptive_policy": {"enabled": True},
+            })
+        self.assertIn("Conflicting gate configuration", str(ctx.exception))
+
+    def test_linucb_mode_with_static_flag_conflicts(self):
+        with self.assertRaises(GatePolicyConfigError) as ctx:
+            derive_mode({
+                "gate_policy": {"mode": "linucb"},
+                "static_thresholds": {"enabled": True},
+            })
+        self.assertIn("Conflicting gate configuration", str(ctx.exception))
+
+    def test_none_mode_with_adaptive_flag_conflicts(self):
+        with self.assertRaises(GatePolicyConfigError):
+            derive_mode({
+                "gate_policy": {"mode": "none"},
+                "adaptive_policy": {"enabled": True},
+            })
+
+    def test_none_mode_with_static_flag_conflicts(self):
+        with self.assertRaises(GatePolicyConfigError):
+            derive_mode({
+                "gate_policy": {"mode": "none"},
+                "static_thresholds": {"enabled": True},
+            })
+
+    # --- Valid combinations: matching / off / unset flags ---
+
+    def test_linucb_mode_with_matching_adaptive_flag_ok(self):
+        self.assertEqual(
+            derive_mode({
+                "gate_policy": {"mode": "linucb"},
+                "adaptive_policy": {"enabled": True},
+            }),
+            "linucb",
+        )
+
+    def test_static_mode_with_matching_static_flag_ok(self):
+        self.assertEqual(
+            derive_mode({
+                "gate_policy": {"mode": "static"},
+                "static_thresholds": {"enabled": True},
+            }),
+            "static",
+        )
+
+    def test_static_mode_with_adaptive_flag_off_ok(self):
+        self.assertEqual(
+            derive_mode({
+                "gate_policy": {"mode": "static"},
+                "adaptive_policy": {"enabled": False},
+            }),
+            "static",
+        )
+
+    def test_linucb_mode_with_static_flag_off_ok(self):
+        self.assertEqual(
+            derive_mode({
+                "gate_policy": {"mode": "linucb"},
+                "static_thresholds": {"enabled": False},
+            }),
+            "linucb",
+        )
+
+    def test_none_mode_with_no_flags_ok(self):
+        self.assertEqual(
+            derive_mode({"gate_policy": {"mode": "none"}}), "none"
+        )
+
+    def test_current_config_yaml_is_consistent(self):
+        # The shipped config.yaml must not trip the conflict check.
+        import os
+        import yaml
+        here = os.path.dirname(os.path.abspath(__file__))
+        root = os.path.abspath(os.path.join(here, "..", "..", ".."))
+        cfg_path = os.path.join(root, "aios", "config", "config.yaml")
+        if not os.path.exists(cfg_path):
+            self.skipTest("config.yaml not present")
+        mem = yaml.safe_load(open(cfg_path))["memory"]
+        # Should not raise, and (currently) resolves to linucb.
+        mode = derive_mode(mem)
+        self.assertIn(mode, ("none", "static", "linucb"))
 
 
 class LearnerNotImplementedTest(unittest.TestCase):

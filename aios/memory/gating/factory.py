@@ -16,6 +16,10 @@ Explicit ``mode``:
   - ``none`` / ``static`` / ``linucb`` → the matching policy.
   - ``learner``                        → FAIL "not implemented yet"
     (arrives in a later subtask).
+  - A legacy flag that DISAGREES with an explicit mode (e.g.
+    ``mode: static`` with ``adaptive_policy.enabled: true``) → FAIL at
+    startup naming the conflict (Subtask 7 carry-over). A matching or
+    off/unset legacy flag is fine — the explicit mode is authoritative.
 
 Native mode: the caller (MemoryManager) forces ``NonePolicy`` regardless
 of configuration, keeping the Subtask-3 native bypass + startup WARNING.
@@ -64,6 +68,44 @@ def derive_mode(memory_config: Dict[str, Any]) -> str:
             raise GatePolicyConfigError(
                 f"memory.gate_policy.mode={mode!r} is invalid; "
                 f"valid modes: {list(_VALID_MODES)}"
+            )
+        # Conflict detection (Subtask 7 carry-over): when the mode is set
+        # EXPLICITLY, a legacy flag that DISAGREES with it is almost
+        # certainly a stale config left over from the pre-mode era, and
+        # silently ignoring it would hide a real misconfiguration. Fail
+        # loudly, naming the conflict. A legacy flag that MATCHES the
+        # mode (or is off/unset) is fine — the mode is authoritative.
+        #   - static  disagrees with adaptive_policy.enabled: true
+        #   - linucb  disagrees with static_thresholds.enabled: true
+        #   - none    disagrees with EITHER flag on
+        conflicts = []
+        if mode == "static" and adaptive_on:
+            conflicts.append(
+                "memory.gate_policy.mode='static' but "
+                "memory.adaptive_policy.enabled=true"
+            )
+        if mode == "linucb" and static_on:
+            conflicts.append(
+                "memory.gate_policy.mode='linucb' but "
+                "memory.static_thresholds.enabled=true"
+            )
+        if mode == "none" and adaptive_on:
+            conflicts.append(
+                "memory.gate_policy.mode='none' but "
+                "memory.adaptive_policy.enabled=true"
+            )
+        if mode == "none" and static_on:
+            conflicts.append(
+                "memory.gate_policy.mode='none' but "
+                "memory.static_thresholds.enabled=true"
+            )
+        if conflicts:
+            raise GatePolicyConfigError(
+                "Conflicting gate configuration: "
+                + "; ".join(conflicts)
+                + ". The explicit gate_policy.mode is authoritative; "
+                "set the disagreeing legacy flag to match the mode (or "
+                "turn it off / remove it) to resolve this."
             )
         return mode
 
