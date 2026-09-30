@@ -89,6 +89,18 @@ memory:
   gate_policy:
     mode: "none"
 
+  # Gate-learner sidecar store (Subtask 7). A persistent SQLite store,
+  # OUTSIDE Mem0, that holds everything the future gate learner learns
+  # (per-memory / per-fact-type / redundancy-pair statistics, the
+  # retrieval-skip training set, and versioned parameter snapshots). It
+  # is NOT wired into any request path yet — creating it has no effect
+  # on gate behavior. `sidecar_path` is the SQLite file (its parent dir,
+  # .aios_state/, is gitignored); `namespace` scopes every row so
+  # multiple experiments can share one file without cross-contamination.
+  gate_learner:
+    sidecar_path: ".aios_state/gate_learner.sqlite"
+    namespace: "default"
+
   # Personalization settings (all opt-in, disabled by default)
   # auto_extract: saves conversation turns as memories after each chat LLM call
   # auto_inject: retrieves relevant memories and prepends them before each chat LLM call

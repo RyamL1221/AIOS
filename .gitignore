@@ -213,6 +213,9 @@ aios/config/config.yaml
 proc/
 root/
 
+# Gate-learner sidecar store (Subtask 7) — persistent SQLite state
+.aios_state/
+
 # ignore cerebrum
 Cerebrum/*
 
