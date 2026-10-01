@@ -72,38 +72,49 @@ links the subtask's design/report doc.
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
 
 - **Subtask 1 — novelty-reward attribution.** AIOS commits through
-  `378c46e`. Tests: `tests/modules/memory/test_novelty_bootstrap_failopen.py`.
-  Deferred: per-source (not just source-blind) reject reward.
+  `378c46e`. Evidence: `GATE_LEARNER_INVESTIGATION_REPORT.md`. Tests:
+  `tests/modules/memory/test_novelty_bootstrap_failopen.py`. Deferred:
+  per-source (not just source-blind) reject reward.
 - **Subtask 2 — reject-reward variance.** AIOS commits through `851e6a2`
-  (incl. `28d282e`, `c295326`, `c2933f2`). Tests:
+  (incl. `28d282e`, `c295326`, `c2933f2`). Evidence:
+  `GATE_LEARNER_INVESTIGATION_REPORT.md`. Tests:
   `tests/modules/memory/test_bootstrap_failopen.py` + the reject-variance
   probes. Known: high-threshold arms stay reject-signal-starved
   (unfixable by reward shape — documented in the spec).
 - **Subtask 3 — native Mem0 mode.** AIOS commits through `89469c7`
-  (`9635941`, `aff95b8`). Cerebrum: harness unaffected. Tests:
+  (`9635941`, `aff95b8`). Cerebrum: harness unaffected. Evidence:
+  `MEM0_NATIVE_MODE.md`. Tests:
   `tests/modules/memory/test_mem0_provider*.py`. Decision (b) Mem0 2.0.0
   pinned = done.
 - **Subtask 4 — write-request context.** AIOS `17d42cb`. Cerebrum
-  `2f74513` (pass trial_id + model on agent memory writes). Deferred:
+  `2f74513` (pass trial_id + model on agent memory writes) — Cerebrum
+  `subtask-04` tag. Evidence: `WRITE_REQUEST_CONTEXT.md`. Deferred:
   per-trial attribution of native extraction usage (keyed `trial_id=None`
   for SDK-agent writes).
 - **Subtask 5 — injector-gated retrieval + routing verification.** AIOS
   commits through `a75176e` (`c3b1124`, `34d8f28`, `fc7ff42`). Cerebrum
-  `0b217a9` (gate-bypassing upsert), `5022f62` (injection diagnostics
-  passthrough), `2acdec0`. Tests: `test_injector_golden_equivalence.py`
-  (golden, must stay unchanged).
+  harness-side work (`0b217a9` gate-bypassing upsert, `5022f62` injection
+  diagnostics passthrough, `2acdec0`) is NOT separately tagged — the
+  Cerebrum `subtask-05` tag was removed per the Subtask-11 instructions.
+  Evidence: `GATE_ROUTING_VERIFICATION.md`, `OLLAMA_CONTEXT_WINDOW.md`.
+  Tests: `test_injector_golden_equivalence.py` (golden, must stay
+  unchanged).
 - **Subtask 6 — GatePolicy interface.** AIOS commits through `ec67b5e`
-  (`8304330`, `591a3d8`, `9e42487`, `31a2cb4`). Cerebrum `1bb30ac`
-  (explicit gate policy mode in threshold search). Tests:
+  (`8304330`, `591a3d8`, `9e42487`, `31a2cb4`). No Cerebrum tag
+  (`subtask-06` was removed in Cerebrum per instructions). Evidence:
+  `GATE_POLICY_INTERFACE.md`. Tests:
   `test_gate_policy_golden_equivalence.py` (golden, must stay unchanged).
 - **Subtask 7 — LearnerStore sidecar.** AIOS commits through `9ee6341`
-  (`f63f6ae`). Tests: `tests/modules/memory/test_learner_store.py`. Not
-  wired into any request path yet (by design).
+  (`f63f6ae`). Cerebrum `1bb30ac` (explicit gate policy mode in threshold
+  search) — Cerebrum `subtask-07` tag. Evidence: `LEARNER_STORE.md`.
+  Tests: `tests/modules/memory/test_learner_store.py`. Not wired into any
+  request path yet (by design).
 - **Subtask 8 — episode log.** AIOS commits through `508e26e`
-  (`8679097`, `9b605ed`, `fb3e009`, `d47a857`). Cerebrum `e788303`,
-  `3e9c36e`, `1326c44`, `b2b3815` (thread `run_id`, scope store_count
-  user_id). Tests: episode-log unit tests. Known: no Cerebrum unit tests
-  cover the harness paths changed here (see Known issues).
+  (`8679097`, `9b605ed`, `fb3e009`, `d47a857`). Cerebrum `1326c44`
+  (thread `run_id`, scope store_count user_id; incl. `e788303`,
+  `3e9c36e`, `b2b3815`) — Cerebrum `subtask-08` tag. Evidence:
+  `EPISODE_LOG.md`. Tests: episode-log unit tests. Known: no Cerebrum
+  unit tests cover the harness paths changed here (see Known issues).
 - **Subtask 9 — dev monitoring (this subtask).** AIOS: new
   `scripts/check_episodes.py`, `scripts/e2e_smoke.py`, this file (moved
   from the repo root), steering updates; config backup/restore only.
@@ -230,23 +241,64 @@ Full write-up: `docs/USAGE_LABELER.md`.
 
 ## Tags (subtask → final commit)
 
-Annotated tags, not pushed. The 1–5 boundaries are a best-effort
-reconstruction from the commit history (the feature-arc numbering is
-confirmed by the steering docs); 6–8 and 10 are anchored on their design
-docs.
+Annotated tags, not pushed. Each AIOS tag is anchored on its subtask's
+design/report doc (cited in the per-subtask detail above); the Cerebrum
+tags mark the harness-side final commit for the subtasks that touched
+that repo.
 
-| tag | AIOS final commit | Cerebrum final commit |
-|-----|-------------------|-----------------------|
-| subtask-01 | `378c46e` | (none / shared) |
-| subtask-02 | `851e6a2` | — |
-| subtask-03 | `89469c7` | — |
-| subtask-04 | `17d42cb` | `2f74513` |
-| subtask-05 | `a75176e` | `0b217a9` / `5022f62` |
-| subtask-06 | `ec67b5e` | `1bb30ac` |
-| subtask-07 | `9ee6341` | — |
-| subtask-08 | `508e26e` | `1326c44` |
-| subtask-09 | this subtask's final `docs:` commit (the `subtask-09` tag) | (harness invocation only) |
-| subtask-10 | `2525ebe` (pre-existing) | — |
+| tag | AIOS final commit | evidence doc | Cerebrum final commit |
+|-----|-------------------|--------------|-----------------------|
+| subtask-01 | `378c46e` | `GATE_LEARNER_INVESTIGATION_REPORT.md` | — |
+| subtask-02 | `851e6a2` | `GATE_LEARNER_INVESTIGATION_REPORT.md` | — |
+| subtask-03 | `89469c7` | `MEM0_NATIVE_MODE.md` | — |
+| subtask-04 | `17d42cb` | `WRITE_REQUEST_CONTEXT.md` | `2f74513` |
+| subtask-05 | `a75176e` | `GATE_ROUTING_VERIFICATION.md`, `OLLAMA_CONTEXT_WINDOW.md` | — |
+| subtask-06 | `ec67b5e` | `GATE_POLICY_INTERFACE.md` | — |
+| subtask-07 | `9ee6341` | `LEARNER_STORE.md` | `1bb30ac` |
+| subtask-08 | `508e26e` | `EPISODE_LOG.md` | `1326c44` |
+| subtask-09 | `302efd9` | this file (dev monitoring) | — |
+| subtask-10 | `2525ebe` | `USAGE_LABELER.md` | — |
+| subtask-11 | this subtask's final `docs(memory):` commit | `MISS_ATTRIBUTION.md` | missing-fact judge commit |
+
+**Note on the AIOS re-point:** the Subtask-11 instructions directed a
+re-point of the AIOS `subtask-01…10` tags to "the final commits in the
+table above", but that table was not provided with the instructions. The
+AIOS tags were therefore left at their existing commits (set during
+Subtask 9), which already map 1-to-1 to the subtask docs cited in the
+table above — so no AIOS re-point was applied. The Cerebrum tag changes
+WERE applied as explicitly specified: `subtask-04 → 2f74513`,
+`subtask-07 → 1bb30ac`, `subtask-08 → 1326c44`, and Cerebrum
+`subtask-05` / `subtask-06` deleted. If a corrected AIOS table is
+provided, re-point and update this section accordingly.
+
+## Pre-plan history (work before the ten-subtask plan)
+
+The self-improving-memory arc (subtasks 1–11) was preceded by a larger
+body of foundational work on this branch and in Cerebrum, done before the
+subtask numbering existed. It is intentionally NOT tagged (the tags start
+at the plan's subtask 1). Highlights, by theme:
+
+- **Cross-agent shared memory + user-id scoping.** `_apply_sharing_filter`,
+  per-user Mem0 collection routing, the `known_user_ids` registry, the
+  `MemoryWriteBarrier`, and the injection-diagnostics plumbing
+  (`.kiro/specs/cross-agent-shared-memory`, `mem0-user-id-scoping`,
+  `memory-write-barrier`, `cross-agent-injection-bugs`).
+- **Mem0 ChromaDB persistence** (`.kiro/specs/mem0-chromadb-persistence`)
+  — shared `PersistentClient`, cross-restart persistence.
+- **Natural-language memory formatting** (`MemoryFormatter`;
+  `.kiro/specs/natural-language-memory-formatting`).
+- **Judge v2 rubric + report drivers** (Cerebrum, pre-`e16400b`):
+  decomposed `[0,5]` rubric, re-judge script, per-criterion breakdown on
+  `JudgeScores`.
+- **Accumulating-session synthetic data** (Cerebrum `45c0b3f` and the
+  surrounding design docs) — the `generate_session` / `evolve_task_context`
+  machinery the benchmark runs on.
+- **The MANIFEST §S-series reward-loop investigation** (gate blindness,
+  empty-retrieval credit, bootstrap traps) that fed subtasks 1–2.
+
+These predate the plan and have their own spec docs under `.kiro/specs/`;
+this section exists so the tag range (`subtask-01 …`) is not mistaken for
+the start of all work on the branch.
 
 ## Verification
 
