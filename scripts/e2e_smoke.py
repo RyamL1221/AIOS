@@ -21,8 +21,11 @@ For each selected mode (``none`` | ``static`` | ``linucb`` | ``native``):
      for the scoped user.
   6. Scan the run's kernel log for ERROR lines / tracebacks.
   7. In a ``finally`` block (so it happens even on failure): stop the
-     kernel, drop scratch Chroma collections for the run, and restore the
-     config BYTE-IDENTICAL.
+     kernel — it runs in its own process group, which is SIGTERMed, given
+     10 seconds, then SIGKILLed, and the ``no_kernel_leftover`` check
+     verifies no kernel process from the run remains — drop scratch
+     Chroma collections for the run, and restore the config
+     BYTE-IDENTICAL.
 
 All artifacts land under ``logs/smoke/<ts>/``. A mode x check table is
 printed; the process exits nonzero on any failure.
@@ -213,39 +216,165 @@ def wait_kernel_ready(timeout_s: float = 90.0) -> bool:
     return False
 
 
-def start_kernel(log_path: str) -> subprocess.Popen:
+def _ps_table() -> List[Tuple[int, int, str]]:
+    """``(pid, ppid, command)`` for every process."""
+    try:
+        out = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,command="], capture_output=True,
+            text=True, timeout=10,
+        ).stdout
+    except Exception:
+        return []
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]),
+                         parts[2] if len(parts) > 2 else ""))
+    return rows
+
+
+def _process_tree(root_pid: int) -> set:
+    """``root_pid`` plus every live descendant (by parent chain) — the
+    processes that belong to this run's kernel, including any that left
+    its process group."""
+    children: Dict[int, List[int]] = {}
+    for pid, ppid, _ in _ps_table():
+        children.setdefault(ppid, []).append(pid)
+    tree, stack = {root_pid}, [root_pid]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            if child not in tree:
+                tree.add(child)
+                stack.append(child)
+    return tree
+
+
+def _alive_pids(pids) -> List[int]:
+    live = {pid for pid, _, _ in _ps_table()}
+    return sorted(p for p in pids if p in live)
+
+
+def _kernel_launch_pids() -> set:
+    """Pids of processes launched as the kernel app, i.e. with a
+    ``runtime.launch:<app>`` argument (``uvicorn runtime.launch:app``).
+    Used only to REPORT a leftover, never to pick what to signal."""
+    return {
+        pid for pid, _, command in _ps_table()
+        if any(arg.startswith("runtime.launch:") for arg in command.split())
+    }
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_group_gone(proc: subprocess.Popen, pgid: int,
+                     timeout_s: float) -> bool:
+    """Poll until no process is left in ``pgid`` (reaping the leader so a
+    zombie does not keep the group alive). True when the group is gone."""
+    deadline = time.time() + timeout_s
+    while True:
+        proc.poll()
+        if not _group_alive(pgid):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
+def start_kernel(log_path: str,
+                 cmd: Optional[List[str]] = None) -> subprocess.Popen:
+    """Start the kernel in ITS OWN process group (``start_new_session``
+    makes it a session + group leader, so pgid == pid) so teardown can
+    signal the kernel and everything it spawned as one unit. ``cmd``
+    overrides the launch command (tests use a fake kernel)."""
+    preexisting = _kernel_launch_pids()
     log_fh = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "runtime.launch:app",
-         "--host", "0.0.0.0", "--port", "8000"],
+        cmd or [sys.executable, "-m", "uvicorn", "runtime.launch:app",
+                "--host", "0.0.0.0", "--port", "8000"],
         cwd=_ROOT, stdout=log_fh, stderr=subprocess.STDOUT,
         start_new_session=True,
     )
     proc._log_fh = log_fh  # type: ignore[attr-defined]
+    # Captured NOW: once the leader exits and is reaped, getpgid(pid)
+    # fails, and children it left behind could no longer be signalled.
+    proc._pgid = proc.pid  # type: ignore[attr-defined]
+    # Kernel processes that were already running are not ours to judge.
+    proc._preexisting = preexisting  # type: ignore[attr-defined]
     return proc
 
 
-def stop_kernel(proc: Optional[subprocess.Popen]) -> None:
+def stop_kernel(proc: Optional[subprocess.Popen],
+                term_wait_s: float = 10.0) -> Tuple[bool, str]:
+    """Reap the kernel's whole process group and verify nothing is left.
+
+    SIGTERM the group, wait up to ``term_wait_s`` for every member to
+    exit, then SIGKILL the group. A descendant that left the group (e.g.
+    by calling setsid) is SIGKILLed by pid. Only the kernel's own process
+    tree is ever signalled. Returns the ``no_kernel_leftover`` check:
+    ``(True, ...)`` only when the group is gone, none of the tree's
+    processes is alive, and no kernel launch that was not already
+    running before this run remains.
+    """
     if proc is None:
-        return
+        return True, "no kernel was started"
+    pgid = getattr(proc, "_pgid", proc.pid)
+    preexisting = getattr(proc, "_preexisting", set())
+    # Snapshot the tree BEFORE signalling: once the leader dies its
+    # children are re-parented and can no longer be traced to it.
+    tree = _process_tree(proc.pid)
+    how = "exited on SIGTERM"
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        how = "already exited"
     except Exception:
         try:
             proc.terminate()
         except Exception:
             pass
-    try:
-        proc.wait(timeout=20)
-    except Exception:
+    if not _wait_group_gone(proc, pgid, term_wait_s):
+        how = f"SIGKILLed after {term_wait_s:g}s"
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            os.killpg(pgid, signal.SIGKILL)
         except Exception:
             pass
+        _wait_group_gone(proc, pgid, 5.0)
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
     try:
         proc._log_fh.close()  # type: ignore[attr-defined]
     except Exception:
         pass
+
+    strays = _alive_pids(tree)
+    if strays:
+        how += f"; {len(strays)} descendant(s) outside the group SIGKILLed"
+        for pid in strays:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+        deadline = time.time() + 5.0
+        while time.time() < deadline and _alive_pids(tree):
+            time.sleep(0.2)
+    leftover = sorted(set(_alive_pids(tree))
+                      | (_kernel_launch_pids() - preexisting))
+    if _group_alive(pgid) or leftover:
+        return False, (
+            f"kernel processes remain after teardown: pgid {pgid} "
+            f"alive={_group_alive(pgid)}, pids={leftover}")
+    return True, f"process group {pgid} reaped ({how}); no kernel process left"
 
 
 def gating_matches(mode: str) -> Tuple[bool, str]:
@@ -406,28 +535,50 @@ def store_count_crosscheck(episode_log: str) -> Tuple[bool, str]:
 def _check_miss_pass(episode_log: str) -> Tuple[bool, str]:
     """Confirm the missing-fact pass exercised the miss path: some reward
     reported missing_facts and the matching miss events are present and
-    count-consistent. If NO trial had any missing facts (the judge found
-    none this short run), that's an acceptable no-op pass."""
+    count-consistent, every miss event carries a STRING trial_id, and
+    every miss carries the value evidence (the fact's ``fact_value`` and,
+    when it matched something, a valid ``match_rule``). If NO trial had
+    any missing facts (the judge found none this short run), that's an
+    acceptable no-op pass."""
     import json
+    from aios.memory.learner.attribution import MATCH_RULES
     total_missing = 0
-    total_miss_events = 0
+    misses = []
     try:
         for line in open(episode_log, encoding="utf-8"):
             d = json.loads(line)
             if d.get("event") == "reward":
                 total_missing += len(d.get("missing_facts") or [])
             elif d.get("event") == "miss":
-                total_miss_events += 1
+                misses.append(d)
     except Exception as e:
         return False, f"could not read episode log: {e}"
     if total_missing == 0:
         return True, "judge ran; no missing facts found this run (no-op ok)"
-    if total_miss_events != total_missing:
+    if len(misses) != total_missing:
         return False, (
-            f"{total_miss_events} miss events but {total_missing} missing "
+            f"{len(misses)} miss events but {total_missing} missing "
             "facts reported")
+    problems = []
+    rules: Dict[str, int] = {}
+    for m in misses:
+        if not isinstance(m.get("trial_id"), str):
+            problems.append(f"non-string trial_id {m.get('trial_id')!r}")
+        if not m.get("fact_value"):
+            problems.append(f"fact {m.get('fact_id')!r} has no fact_value")
+        rule = m.get("match_rule")
+        if m.get("attribution") == "never_written":
+            if rule is not None:
+                problems.append(f"never_written with match_rule {rule!r}")
+        elif rule not in MATCH_RULES:
+            problems.append(f"invalid match_rule {rule!r}")
+        rules[str(rule)] = rules.get(str(rule), 0) + 1
+    if problems:
+        return False, "; ".join(problems[:5])
     return True, (
-        f"{total_miss_events} miss events for {total_missing} missing facts")
+        f"{len(misses)} miss events for {total_missing} missing facts; "
+        "string trial_ids; fact_value on all; match_rule "
+        + ", ".join(f"{k}={v}" for k, v in sorted(rules.items())))
 
 
 def drop_scratch_collections(run_id: str, user_ids: Optional[List[str]] = None) -> int:
@@ -501,6 +652,7 @@ def scan_kernel_log(log_path: str) -> Tuple[bool, str]:
 CHECK_NAMES = (
     "config_consistent", "gating_status", "harness", "episode_invariants",
     "store_count_crosscheck", "kernel_log_clean", "miss_events_present",
+    "no_kernel_leftover",
 )
 
 
@@ -599,9 +751,11 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
 
         return results
     finally:
-        # 7. Teardown — always: stop kernel, drop scratch collections,
-        # restore config byte-identical.
-        stop_kernel(proc)
+        # 7. Teardown — always: reap the kernel's process group (and
+        # verify nothing of it is left), drop scratch collections, restore
+        # config byte-identical.
+        if proc is not None:
+            results["no_kernel_leftover"] = stop_kernel(proc)
         try:
             episode_log = os.path.join(EPISODE_DIR, f"{run_id}.jsonl")
             uids = (_user_ids_in_log(episode_log)
