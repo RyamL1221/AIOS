@@ -33,11 +33,24 @@ default 0.70 / 0.35). A fact "matches" a text when
 ``semantic >= u_sem OR lexical >= u_lex`` — the same rule the labeler uses
 for "used". The matched memory id and the score are recorded as evidence.
 
+VALUE matching (Subtask 11 follow-up). The fact text is a templated
+sentence ("The user prefers the tool Jira.") while a stored profile memory
+is raw JSON, so the sentence's lexical overlap is diluted by the template
+words and a fact whose value IS stored still fell through to
+``never_written``. When a fact carries a ``value`` (the bare value, e.g.
+"Jira"), a candidate ALSO matches if the value appears in its text:
+case-insensitive, as a whole word for a single-word value (so "Git" does
+not match "GitHub") or as an exact substring for a multi-word value.
+Values shorter than ``_MIN_VALUE_CHARS`` are not value-matched (a
+whole-word "Go" or "C" hits ordinary prose). Which rule matched
+(``semantic`` / ``lexical`` / ``value``) is recorded as ``match_rule``.
+
 This is a PURE function (no I/O, no logger-into-request-path). The online
 subscriber and the offline fold tool both call :func:`attribute_misses`.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -58,6 +71,64 @@ ATTRIBUTION_CATEGORIES = (
     CAT_NEVER_WRITTEN,
 )
 
+# Which rule produced a match (the ``match_rule`` evidence field).
+RULE_SEMANTIC = "semantic"
+RULE_LEXICAL = "lexical"
+RULE_VALUE = "value"
+MATCH_RULES = (RULE_SEMANTIC, RULE_LEXICAL, RULE_VALUE)
+
+# Values shorter than this are not value-matched.
+_MIN_VALUE_CHARS = 3
+
+# Cerebrum's fact templates (benchmarks/shared_memory/facts.py) as
+# (prefix, suffix) per category — used ONLY to recover the bare value
+# offline for logs written before the payload carried ``value``.
+_FACT_TEMPLATES: Dict[str, Tuple[str, str]] = {
+    "profile_name": ("The user's name is ", "."),
+    "profile_tool": ("The user prefers the tool ", "."),
+    "profile_language": (
+        "The user's preferred programming language is ", "."),
+    "profile_style": ("The user prefers a ", " response style."),
+    "task_project": ("The user's current project is ", "."),
+    "task_experiment": ("The user's active experiment is ", "."),
+    "task_blocker": ("The user is blocked by: ", ""),
+    "task_next_step": ("The user's next step is: ", ""),
+}
+
+
+def derive_fact_value(fact_text: Optional[str],
+                      category: Optional[str]) -> Optional[str]:
+    """Recover a fact's bare value from its templated text (offline use,
+    for logs whose ``missing_facts`` predate the ``value`` field).
+
+    Returns ``None`` when the category has no template or the text does
+    not fit it.
+    """
+    template = _FACT_TEMPLATES.get(category or "")
+    text = (fact_text or "").strip()
+    if template is None or not text:
+        return None
+    prefix, suffix = template
+    if not text.startswith(prefix) or not text.endswith(suffix):
+        return None
+    value = text[len(prefix):len(text) - len(suffix)].strip()
+    return value or None
+
+
+def value_in_text(value: Optional[str], text: Optional[str]) -> bool:
+    """True when ``value`` appears in ``text`` (case-insensitive): as a
+    whole word for a single-word value, as an exact substring for a
+    multi-word value. Whitespace runs are collapsed on both sides."""
+    v = " ".join((value or "").split()).casefold()
+    t = " ".join((text or "").split()).casefold()
+    if len(v) < _MIN_VALUE_CHARS or not t:
+        return False
+    if " " in v:
+        return v in t
+    return re.search(
+        r"(?<![0-9a-z_])" + re.escape(v) + r"(?![0-9a-z_])", t
+    ) is not None
+
 
 @dataclass
 class MissAttribution:
@@ -69,6 +140,12 @@ class MissAttribution:
     attribution: str              # one of ATTRIBUTION_CATEGORIES
     matched_memory_id: Optional[str] = None
     match_score: Optional[float] = None  # the max(sem,lex) of the match
+    match_rule: Optional[str] = None     # one of MATCH_RULES
+    fact_value: Optional[str] = None     # the bare value, when known
+    # The matched candidate's text (for a write_gate match, the rejected
+    # write's text — its memory_id is null). Analysis only; NOT in the
+    # miss event.
+    matched_text: Optional[str] = None
 
     def to_event(self) -> Dict[str, Any]:
         return {
@@ -78,6 +155,8 @@ class MissAttribution:
             "attribution": self.attribution,
             "matched_memory_id": self.matched_memory_id,
             "match_score": self.match_score,
+            "match_rule": self.match_rule,
+            "fact_value": self.fact_value,
         }
 
 
@@ -202,17 +281,34 @@ def _stored_memories(prior_write_events: List[Dict[str, Any]],
 # Core attribution
 # --------------------------------------------------------------------------
 def _best_match(fact_text: str, items, scorer: Scorer,
-                u_sem: float, u_lex: float):
-    """Return (memory_id, score) of the first item whose text matches the
-    fact (semantic >= u_sem OR lexical >= u_lex), choosing the highest
-    max(sem,lex) among matches. Returns None when nothing matches."""
+                u_sem: float, u_lex: float,
+                fact_value: Optional[str] = None):
+    """Return (memory_id, score, rule, text) of the best item matching the
+    fact, or None when nothing matches.
+
+    An item matches on the SENTENCE (semantic >= u_sem OR lexical >=
+    u_lex) or, when the fact has a value, on the VALUE (see
+    :func:`value_in_text`). ``score`` is always max(sem,lex) of the fact
+    sentence against the item. Sentence matches outrank value-only
+    matches; within each, the highest score wins."""
     best = None
+    best_key = None
     for mem_id, text in items:
         sem, lex = scorer(fact_text, text)
-        if sem >= u_sem or lex >= u_lex:
-            score = max(sem, lex)
-            if best is None or score > best[1]:
-                best = (mem_id, score)
+        score = max(sem, lex)
+        if sem >= u_sem and sem >= lex:
+            rule = RULE_SEMANTIC
+        elif lex >= u_lex:
+            rule = RULE_LEXICAL
+        elif sem >= u_sem:
+            rule = RULE_SEMANTIC
+        elif value_in_text(fact_value, text):
+            rule = RULE_VALUE
+        else:
+            continue
+        key = (rule != RULE_VALUE, score)
+        if best is None or key > best_key:
+            best, best_key = (mem_id, score, rule, text), key
     return best
 
 
@@ -232,8 +328,9 @@ def attribute_misses(
             injection/response/reward/...).
         prior_write_events: write events for the SAME user from earlier
             trials (the accumulated stored set + prior rejects).
-        missing_facts: list of ``{fact_id, text, category}`` (as sent in
-            the reward event's ``missing_facts``).
+        missing_facts: list of ``{fact_id, text, category, value}`` (as
+            sent in the reward event's ``missing_facts``). ``value`` is
+            optional; without it only the sentence rules apply.
         scorer: optional (fact_text, cand_text)->(sem,lex) override (for
             tests). Defaults to the usage-labeler-backed scorer.
         semantic_threshold / lexical_threshold: optional overrides;
@@ -280,6 +377,7 @@ def attribute_misses(
         fid = fact.get("fact_id")
         ftext = fact.get("text", "") or ""
         fcat = fact.get("category")
+        fvalue = fact.get("value") or None
         ladder = [
             (CAT_INJECTED_UNUSED, injected),
             (CAT_INJECTION_GATE, cand_injection_gate),
@@ -289,19 +387,23 @@ def attribute_misses(
         ]
         attributed = None
         for category, items in ladder:
-            match = _best_match(ftext, items, scorer, u_sem, u_lex)
+            match = _best_match(ftext, items, scorer, u_sem, u_lex,
+                                fact_value=fvalue)
             if match is not None:
                 attributed = MissAttribution(
                     fact_id=fid, fact_text=ftext, fact_category=fcat,
                     attribution=category,
                     matched_memory_id=match[0],
                     match_score=round(match[1], 6),
+                    match_rule=match[2],
+                    fact_value=fvalue,
+                    matched_text=match[3],
                 )
                 break
         if attributed is None:
             attributed = MissAttribution(
                 fact_id=fid, fact_text=ftext, fact_category=fcat,
-                attribution=CAT_NEVER_WRITTEN,
+                attribution=CAT_NEVER_WRITTEN, fact_value=fvalue,
             )
         results.append(attributed)
     return results

@@ -80,7 +80,8 @@ def _load_events(path: str) -> List[Dict[str, Any]]:
 
 
 def fold_run(
-    events: List[Dict[str, Any]], attribute_offline: bool = False
+    events: List[Dict[str, Any]], attribute_offline: bool = False,
+    derive_values: bool = True,
 ) -> "OrderedDict[str, dict]":
     """Fold an event list into ``{trial_id: summary_row}`` in first-seen
     trial order.
@@ -177,13 +178,14 @@ def fold_run(
         prev_by_user[uid] = sc
 
     if attribute_offline:
-        _attribute_offline(events, trials)
+        _attribute_offline(events, trials, derive_values=derive_values)
 
     return trials
 
 
 def _attribute_offline(
-    events: List[Dict[str, Any]], trials: "OrderedDict[str, dict]"
+    events: List[Dict[str, Any]], trials: "OrderedDict[str, dict]",
+    derive_values: bool = True,
 ) -> None:
     """Re-run ``attribute_misses`` from the raw events (offline parity
     with the online subscriber), OVERWRITING each trial's ``miss_counts``.
@@ -193,13 +195,20 @@ def _attribute_offline(
     Uses the same pure function the online subscriber uses — the ONLY
     difference is where the events come from (a saved log vs. the live
     stream).
+
+    ``derive_values=False`` disables the template-based value recovery
+    (sentence-only matching — the pre-value-matching behavior, kept for
+    before/after comparison). Each attributed trial row also gets
+    ``miss_attributions`` (the ``MissAttribution`` objects).
     """
     try:
         _here = os.path.dirname(os.path.abspath(__file__))
         _root = os.path.abspath(os.path.join(_here, ".."))
         if _root not in sys.path:
             sys.path.insert(0, _root)
-        from aios.memory.learner.attribution import attribute_misses
+        from aios.memory.learner.attribution import (
+            attribute_misses, derive_fact_value,
+        )
     except Exception as e:  # attribution unavailable → leave online counts
         print(f"(offline attribution unavailable: {e})", file=sys.stderr)
         return
@@ -231,6 +240,16 @@ def _attribute_offline(
                  if id(e) not in this_write_ids]
         missing = (reward.get("missing_facts") if reward else None) or []
         if missing:
+            # Logs written before the payload carried ``value`` (the saved
+            # s11 runs): recover it from the fact text via the category's
+            # template so value matching applies to them too.
+            if derive_values:
+                missing = [
+                    f if f.get("value") else {
+                        **f, "value": derive_fact_value(
+                            f.get("text"), f.get("category"))}
+                    for f in missing
+                ]
             atts = attribute_misses(
                 trial_events=trial_events,
                 prior_write_events=prior,
@@ -240,6 +259,7 @@ def _attribute_offline(
             for a in atts:
                 counts[a.attribution] = counts.get(a.attribution, 0) + 1
             row["miss_counts"] = counts
+            row["miss_attributions"] = atts
         # Register this trial's writes into the user's prior-write pool.
         user_writes.setdefault(uid, []).extend(
             e for e in trial_events if e.get("event") == "write")
@@ -329,6 +349,14 @@ def main() -> int:
             "log that has reward.missing_facts but no miss events."
         ),
     )
+    ap.add_argument(
+        "--no-value-match", action="store_true",
+        help=(
+            "With --attribute-offline: do not recover fact values from the "
+            "fact text, i.e. match on the sentence only (the behavior "
+            "before value matching; for before/after comparison)."
+        ),
+    )
     args = ap.parse_args()
 
     path = _resolve_path(args.path, args.run_id)
@@ -337,10 +365,13 @@ def main() -> int:
 
     run_id = os.path.splitext(os.path.basename(path))[0]
     events = _load_events(path)
-    trials = fold_run(events, attribute_offline=args.attribute_offline)
+    trials = fold_run(events, attribute_offline=args.attribute_offline,
+                      derive_values=not args.no_value_match)
 
     if args.json:
-        print(json.dumps(list(trials.values()), indent=2, default=str))
+        rows = [{k: v for k, v in r.items() if k != "miss_attributions"}
+                for r in trials.values()]
+        print(json.dumps(rows, indent=2, default=str))
     else:
         _print_summary(run_id, trials)
     return 0

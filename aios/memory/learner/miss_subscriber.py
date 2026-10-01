@@ -37,6 +37,28 @@ _REWARD = "reward"
 _TRIAL_SCOPED = ("write", "retrieval", "injection", "response", "usage")
 
 
+def _norm_tid(trial_id: Any) -> Any:
+    """Normalize a trial_id for buffer keying.
+
+    Trial-scoped events (write/retrieval/injection) reach the kernel
+    through the request envelope, which stringifies ``trial_id`` (e.g.
+    ``"0"``), while the ``reward`` event arrives from the harness with a
+    native ``int`` ``trial_id`` (e.g. ``0``). Keying the per-trial buffer
+    on the raw value split a single trial across two keys (``"0"`` vs
+    ``0``), so the reward lookup found an EMPTY event list and
+    ``attribute_misses`` ran with no retrieval candidates — every fact
+    that matched a stored memory then fell through to ``retrieval_miss``
+    instead of ``retrieval_gate`` (the similarity gate had actually
+    surfaced-then-dropped it). Coercing to ``str`` (``None`` preserved)
+    makes the two sides join. See docs/MISS_ATTRIBUTION.md.
+
+    ``EpisodeLogger._emit`` now writes ``trial_id`` as a string at the
+    source, so live events already agree; this stays as a safety net for
+    events replayed from logs written before that change.
+    """
+    return None if trial_id is None else str(trial_id)
+
+
 class MissAttributionSubscriber:
     """Buffers trial events and emits ``miss`` events on reward.
 
@@ -70,7 +92,7 @@ class MissAttributionSubscriber:
         if etype == "miss":
             return
         run_id = event.get("run_id")
-        trial_id = event.get("trial_id")
+        trial_id = _norm_tid(event.get("trial_id"))
         user_id = event.get("user_id")
 
         if etype in _TRIAL_SCOPED:
@@ -88,7 +110,10 @@ class MissAttributionSubscriber:
     # ------------------------------------------------------------------
     def _on_reward(self, reward_event: Dict[str, Any]) -> None:
         run_id = reward_event.get("run_id")
-        trial_id = reward_event.get("trial_id")
+        # The reward's trial_id arrives as a native int from the harness;
+        # trial-scoped events were buffered under the stringified id. Key
+        # both sides through _norm_tid so they join (see _norm_tid).
+        trial_id = _norm_tid(reward_event.get("trial_id"))
         user_id = reward_event.get("user_id")
         missing = reward_event.get("missing_facts") or []
 
@@ -128,6 +153,8 @@ class MissAttributionSubscriber:
                 attribution=att.attribution,
                 matched_memory_id=att.matched_memory_id,
                 match_score=att.match_score,
+                match_rule=att.match_rule,
+                fact_value=att.fact_value,
             )
 
 

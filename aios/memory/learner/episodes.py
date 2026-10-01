@@ -30,7 +30,9 @@ TOKEN-ACCOUNTING CONVENTION (authoritative; later subtasks follow this):
 Six event types (``event`` field): ``write``, ``retrieval``,
 ``injection``, ``response``, ``reward``, ``store_count``. Every event
 carries the common envelope: ``run_id``, ``trial_id``, ``user_id``,
-``llm_core``, ``event``, ``ts`` (epoch seconds).
+``llm_core``, ``event``, ``ts`` (epoch seconds). ``trial_id`` is always
+written as a string (``None`` stays ``None``), whatever type the caller
+passed.
 
 Reliability contract: writes are thread-safe (one lock per logger),
 flushed per event, and NEVER raise into the request path — any failure
@@ -221,6 +223,14 @@ class EpisodeLogger:
             # Common envelope keys (besides run_id, already set).
             for key in ("trial_id", "user_id", "llm_core"):
                 record[key] = fields.get(key)
+            # trial_id is ALWAYS written as a string (None stays None).
+            # The request envelope stringifies it ("0") while the harness
+            # sends a native int on reward/store_count (0); normalizing
+            # here means every reader that joins a trial's events (the
+            # miss subscriber, the offline fold, the invariant checker,
+            # the fast loop) sees one type. See docs/MISS_ATTRIBUTION.md.
+            if record["trial_id"] is not None:
+                record["trial_id"] = str(record["trial_id"])
             # Event-specific payload (everything else).
             for key, value in fields.items():
                 if key in _COMMON_KEYS:
@@ -442,6 +452,8 @@ class EpisodeLogger:
         attribution: str,
         matched_memory_id: Optional[str] = None,
         match_score: Optional[float] = None,
+        match_rule: Optional[str] = None,
+        fact_value: Optional[str] = None,
     ) -> None:
         """One missing fact attributed to a loss category (Subtask 11).
 
@@ -450,7 +462,10 @@ class EpisodeLogger:
         ``miss`` event is written, carrying the loss ``attribution`` (one
         of ``aios.memory.learner.attribution.ATTRIBUTION_CATEGORIES``) and
         the matched memory id + score as evidence (both ``None`` for
-        ``never_written``). Off the request path.
+        ``never_written``). ``match_rule`` records which rule matched
+        (``semantic`` / ``lexical`` / ``value``; ``None`` for
+        ``never_written``) and ``fact_value`` the fact's bare value when
+        the judge payload carried one. Off the request path.
         """
         self._emit("miss", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
@@ -459,6 +474,8 @@ class EpisodeLogger:
             "attribution": attribution,
             "matched_memory_id": matched_memory_id,
             "match_score": match_score,
+            "match_rule": match_rule,
+            "fact_value": fact_value,
         })
 
     def log_usage(

@@ -162,6 +162,60 @@ class EventFieldsTest(unittest.TestCase):
         )
         self.assertEqual(seen, ["reward"])
 
+    def _log_every_event_type(self, trial_id):
+        common = dict(run_id="r", trial_id=trial_id, user_id="u",
+                      llm_core="qwen")
+        self.el.log_write(
+            **common, memory_type="profile", gate="novelty", threshold=0.7,
+            max_sim=0.1, decision="admit", memory_id="m1", content_tokens=5,
+        )
+        self.el.log_retrieval(
+            **common, query_tokens=3, candidates=[], kept_ids=[],
+            threshold=0.5,
+        )
+        self.el.log_injection(**common, injected=[])
+        self.el.log_response(
+            **common, response_text="hi", model="qwen",
+            provider_prompt_tokens=1, provider_completion_tokens=1,
+        )
+        self.el.log_reward(**common, reward_value=1.0)
+        self.el.log_store_count(**common, stored_count=1)
+        self.el.log_miss(
+            **common, fact_id="f", fact_text="t", fact_category="c",
+            attribution="never_written",
+        )
+        self.el.log_usage(
+            **common, labels=[], semantic_threshold=0.7,
+            lexical_threshold=0.35, labeler_version="v",
+        )
+
+    def test_every_event_type_writes_string_trial_id(self):
+        """trial_id is normalized to a string AT THE SOURCE (Subtask 11
+        follow-up): the harness sends an int on reward/store_count while
+        the request envelope sends a string, and every reader that joins
+        events by trial used to patch that up itself. An int in must be a
+        string in the file and in what subscribers see."""
+        seen = []
+        self.el.subscribe(seen.append)
+        self._log_every_event_type(0)
+        self.el.close()
+
+        rows = _read_jsonl(self._path("r"))
+        self.assertEqual(
+            {r["event"] for r in rows},
+            {"write", "retrieval", "injection", "response", "reward",
+             "store_count", "miss", "usage"},
+        )
+        for r in rows + seen:
+            self.assertIsInstance(r["trial_id"], str, r["event"])
+            self.assertEqual(r["trial_id"], "0", r["event"])
+
+    def test_none_trial_id_stays_none(self):
+        self._log_every_event_type(None)
+        self.el.close()
+        for r in _read_jsonl(self._path("r")):
+            self.assertIsNone(r["trial_id"], r["event"])
+
 
 class RunIdFallbackTest(unittest.TestCase):
     def setUp(self):
