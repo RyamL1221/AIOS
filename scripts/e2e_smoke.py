@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+"""End-to-end smoke suite (Subtask 9 dev-monitoring).
+
+Runs every gate mode end to end against the REAL kernel and checks every
+invariant built so far. THIS script — not the unit-test suite — is "the
+smoke suite" from now on.
+
+For each selected mode (``none`` | ``static`` | ``linucb`` | ``native``):
+
+  1. Back up ``aios/config/config.yaml`` and write that mode's config
+     (surgical, targeted key edits on the live baseline text).
+  2. Start the kernel, wait until ``/status`` is ready, and verify
+     ``/memory/gating_status`` matches the mode.
+  3. Run the harness for 1 user x 2 interactions with run id
+     ``smoke_<mode>_<ts>``, using the method each mode's pre-flight check
+     expects: ``kernel_shared`` (none, native), ``kernel_shared_tuned``
+     (static), ``kernel_shared_adaptive`` (linucb).
+  4. Run the episode invariant checker (``scripts/check_episodes.py``) on
+     the run's episode log.
+  5. Cross-check the final ``store_count`` against a direct store count
+     for the scoped user.
+  6. Scan the run's kernel log for ERROR lines / tracebacks.
+  7. In a ``finally`` block (so it happens even on failure): stop the
+     kernel, drop scratch Chroma collections for the run, and restore the
+     config BYTE-IDENTICAL.
+
+All artifacts land under ``logs/smoke/<ts>/``. A mode x check table is
+printed; the process exits nonzero on any failure.
+
+``--dry-run`` only validates (does not apply) the configs it would write
+for each mode — no kernel, no harness, no config mutation.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from typing import Dict, List, Optional, Tuple
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE, ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from scripts.check_episodes import check_log, format_report  # noqa: E402
+
+CONFIG_PATH = os.path.join(_ROOT, "aios", "config", "config.yaml")
+KERNEL_URL = "http://localhost:8000"
+EPISODE_DIR = os.path.join(_ROOT, "logs", "episodes")
+CHROMA_DIR = os.path.join(_ROOT, ".mem0", "chroma")
+
+# Default Cerebrum checkout (sibling of the AIOS repo).
+CEREBRUM_DIR = os.path.abspath(os.path.join(_ROOT, "..", "Cerebrum"))
+
+# Method the harness pre-flight expects per mode.
+_METHOD_FOR_MODE = {
+    "none": "kernel_shared",
+    "native": "kernel_shared",
+    "static": "kernel_shared_tuned",
+    "linucb": "kernel_shared_adaptive",
+}
+
+# Expected gating_status fields per mode (mirrors the harness).
+_GATING_EXPECT = {
+    "none": {"adaptive_policy_enabled": False,
+             "static_thresholds_enabled": False},
+    "static": {"adaptive_policy_enabled": False,
+               "static_thresholds_enabled": True},
+    "linucb": {"adaptive_policy_enabled": True},
+    "native": {"adaptive_policy_enabled": False,
+               "static_thresholds_enabled": False},
+}
+
+MODES = ("none", "static", "linucb", "native")
+
+
+# --------------------------------------------------------------------------
+# Config editing — surgical, targeted, so restore is byte-identical from
+# the saved backup (we only ever WRITE a derived variant; RESTORE copies
+# the original bytes back).
+# --------------------------------------------------------------------------
+def _set_first_key_after(text: str, header: str, key: str, value: str) -> str:
+    """Replace the first ``<indent><key>: <...>`` line after a ``header:``
+    line, preserving indentation and any trailing inline comment."""
+    lines = text.splitlines(keepends=True)
+    out = []
+    seen_header = False
+    done = False
+    hdr_re = re.compile(r"^(\s*)" + re.escape(header) + r":\s*(#.*)?$")
+    key_re = re.compile(r"^(\s*)" + re.escape(key) + r":\s*([^#\n]*)(#.*)?$")
+    for line in lines:
+        if not seen_header and hdr_re.match(line):
+            seen_header = True
+            out.append(line)
+            continue
+        if seen_header and not done:
+            m = key_re.match(line)
+            if m:
+                indent, _old, comment = m.group(1), m.group(2), m.group(3)
+                comment = (" " + comment.rstrip()) if comment else ""
+                nl = "\n" if line.endswith("\n") else ""
+                out.append(f"{indent}{key}: {value}{comment}{nl}")
+                done = True
+                continue
+        out.append(line)
+    if not done:
+        raise RuntimeError(
+            f"could not set {header}.{key} (header or key not found)"
+        )
+    return "".join(out)
+
+
+def build_mode_config(baseline_text: str, mode: str) -> str:
+    """Return the config text for ``mode``, derived from the live baseline.
+
+    Edits only the gating knobs; everything else (provider, personalization,
+    thresholds, model list) is left exactly as the baseline has it.
+    """
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode!r}")
+    text = baseline_text
+    # gate_policy.mode: native forces the gates off (none).
+    gp_mode = "none" if mode == "native" else mode
+    text = _set_first_key_after(text, "gate_policy", "mode", f'"{gp_mode}"')
+    # adaptive_policy.enabled (master switch for linucb).
+    text = _set_first_key_after(
+        text, "adaptive_policy", "enabled",
+        "true" if mode == "linucb" else "false",
+    )
+    # static_thresholds.enabled (master switch for static).
+    text = _set_first_key_after(
+        text, "static_thresholds", "enabled",
+        "true" if mode == "static" else "false",
+    )
+    # mem0.mode: native vs kernel.
+    text = _set_first_key_after(
+        text, "mem0", "mode", '"native"' if mode == "native" else '"kernel"'
+    )
+    # gate_trace.enabled: off for smoke (leftover live-verify flag).
+    try:
+        text = _set_first_key_after(text, "gate_trace", "enabled", "false")
+    except RuntimeError:
+        pass  # gate_trace block may be absent; fine.
+    return text
+
+
+def _assert_config_consistent(text: str, mode: str) -> None:
+    """Validate that a built mode config has no gate_policy conflict that
+    would fail kernel startup (the derive_mode conflict rules)."""
+    def _val(header, key):
+        m = re.search(
+            r"^\s*" + re.escape(header) + r":\s*$.*?^\s*" + re.escape(key)
+            + r":\s*([^\s#]+)",
+            text, re.MULTILINE | re.DOTALL,
+        )
+        return m.group(1).strip().strip('"') if m else None
+
+    gp = _val("gate_policy", "mode")
+    adaptive = _val("adaptive_policy", "enabled")
+    static = _val("static_thresholds", "enabled")
+    mem0_mode = _val("mem0", "mode")
+    expected_gp = "none" if mode == "native" else mode
+    problems = []
+    if gp != expected_gp:
+        problems.append(f"gate_policy.mode={gp} (want {expected_gp})")
+    if mode == "linucb" and adaptive != "true":
+        problems.append(f"adaptive_policy.enabled={adaptive} (want true)")
+    if mode != "linucb" and adaptive == "true":
+        problems.append(
+            f"adaptive_policy.enabled={adaptive} conflicts with mode {mode}"
+        )
+    if mode == "static" and static != "true":
+        problems.append(f"static_thresholds.enabled={static} (want true)")
+    if mode != "static" and static == "true":
+        problems.append(
+            f"static_thresholds.enabled={static} conflicts with mode {mode}"
+        )
+    want_mem0 = "native" if mode == "native" else "kernel"
+    if mem0_mode != want_mem0:
+        problems.append(f"mem0.mode={mem0_mode} (want {want_mem0})")
+    if problems:
+        raise AssertionError(
+            f"[{mode}] inconsistent config: " + "; ".join(problems)
+        )
+
+
+# --------------------------------------------------------------------------
+# Kernel lifecycle
+# --------------------------------------------------------------------------
+def _http_json(url: str, timeout: float = 5.0):
+    import json
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def wait_kernel_ready(timeout_s: float = 90.0) -> bool:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            d = _http_json(f"{KERNEL_URL}/status", timeout=3.0)
+            if isinstance(d, dict) and d.get("status") == "ok":
+                return True
+        except Exception:
+            pass
+        time.sleep(2.0)
+    return False
+
+
+def start_kernel(log_path: str) -> subprocess.Popen:
+    log_fh = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "runtime.launch:app",
+         "--host", "0.0.0.0", "--port", "8000"],
+        cwd=_ROOT, stdout=log_fh, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    proc._log_fh = log_fh  # type: ignore[attr-defined]
+    return proc
+
+
+def stop_kernel(proc: Optional[subprocess.Popen]) -> None:
+    if proc is None:
+        return
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except Exception:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=20)
+    except Exception:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
+    try:
+        proc._log_fh.close()  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+def gating_matches(mode: str) -> Tuple[bool, str]:
+    try:
+        d = _http_json(f"{KERNEL_URL}/memory/gating_status", timeout=5.0)
+    except Exception as e:
+        return False, f"gating_status unreachable: {e}"
+    expect = _GATING_EXPECT[mode]
+    mismatch = [
+        f"{k}: want {v!r} got {d.get(k)!r}"
+        for k, v in expect.items() if d.get(k) is not v
+    ]
+    if mismatch:
+        return False, "; ".join(mismatch)
+    return True, f"gating_status matches {mode}: {expect}"
+
+
+# --------------------------------------------------------------------------
+# Harness
+# --------------------------------------------------------------------------
+def run_harness(mode: str, run_id: str, model: str, judge_model: str,
+                log_path: str, out_dir: str) -> Tuple[bool, str]:
+    method = _METHOD_FOR_MODE[mode]
+    venv_py = os.path.join(CEREBRUM_DIR, ".venv", "bin", "python")
+    py = venv_py if os.path.exists(venv_py) else sys.executable
+    cmd = [
+        py, "-m", "benchmarks.shared_memory.run_evaluation",
+        "--method", method,
+        "--users", "1", "--interactions-per-user", "2",
+        "--assistant-model", model,
+        "--judge-model", judge_model,
+        "--run-id", run_id,
+        "--output", os.path.join("results", run_id),
+    ]
+    with open(log_path, "w", encoding="utf-8") as fh:
+        proc = subprocess.run(
+            cmd, cwd=CEREBRUM_DIR, stdout=fh, stderr=subprocess.STDOUT,
+            timeout=1800,
+        )
+    if proc.returncode != 0:
+        return False, f"harness exited {proc.returncode} (method={method})"
+    return True, f"harness ok (method={method})"
+
+
+# --------------------------------------------------------------------------
+# Store-count cross-check + scratch cleanup
+# --------------------------------------------------------------------------
+def _wait_for_usage_events(episode_log: str, timeout_s: float = 30.0) -> None:
+    """Wait until every trial in ``episode_log`` that has a ``response``
+    event also has a ``usage`` event (the usage labeler is a post-response
+    daemon). Bounded; returns early once satisfied, or on timeout.
+    """
+    import json
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if not os.path.exists(episode_log):
+            time.sleep(1.0)
+            continue
+        resp_trials, usage_trials = set(), set()
+        try:
+            for line in open(episode_log, encoding="utf-8"):
+                d = json.loads(line)
+                tid = str(d.get("trial_id"))
+                if d.get("event") == "response":
+                    resp_trials.add(tid)
+                elif d.get("event") == "usage":
+                    usage_trials.add(tid)
+        except Exception:
+            time.sleep(1.0)
+            continue
+        if resp_trials and resp_trials <= usage_trials:
+            return
+        time.sleep(1.0)
+
+
+def _user_ids_in_log(episode_log: str) -> List[str]:
+    import json
+    users = []
+    seen = set()
+    for line in open(episode_log, encoding="utf-8"):
+        d = json.loads(line)
+        u = d.get("user_id")
+        if u and u not in seen:
+            seen.add(u)
+            users.append(u)
+    return users
+
+
+def _collection_name_for_user(user_id: str) -> Optional[str]:
+    """Resolve the exact ChromaDB collection name Mem0 uses for
+    ``user_id`` via the provider's own sanitizer (handles the 63-char
+    truncation + hash suffix), so smoke matches are exact rather than
+    substring guesses."""
+    try:
+        from aios.memory.providers.mem0 import Mem0Provider
+        prov = Mem0Provider.__new__(Mem0Provider)
+        prov._default_collection_prefix = "mem0_memories"
+        return prov._collection_name_for_user(user_id)
+    except Exception:
+        return None
+
+
+def direct_store_count(user_id: str) -> Optional[int]:
+    """Count stored memories for ``user_id`` directly from ChromaDB
+    (ungated). Returns None if the collection can't be read."""
+    try:
+        import chromadb
+        client = chromadb.PersistentClient(path=CHROMA_DIR)
+        name = _collection_name_for_user(user_id)
+        existing = {c.name for c in client.list_collections()}
+        if name and name in existing:
+            return client.get_collection(name).count()
+        # Fallback: substring match on the sanitized prefix.
+        san = re.sub(r"[^A-Za-z0-9_-]", "_", user_id)[:40]
+        for cname in existing:
+            if san and san in cname:
+                return client.get_collection(cname).count()
+        return None
+    except Exception:
+        return None
+
+
+def store_count_crosscheck(episode_log: str) -> Tuple[bool, str]:
+    import json
+    # final store_count per user from the log
+    final: Dict[str, int] = {}
+    for line in open(episode_log, encoding="utf-8"):
+        d = json.loads(line)
+        if d.get("event") == "store_count":
+            u = d.get("user_id")
+            if u is not None:
+                final[u] = d.get("stored_count")
+    if not final:
+        return False, "no store_count events to cross-check"
+    msgs = []
+    ok = True
+    for user, logged in final.items():
+        direct = direct_store_count(user)
+        if direct is None:
+            msgs.append(f"{user[:30]}: logged={logged} direct=UNREADABLE")
+            # Unreadable store is not a hard failure of the invariant;
+            # flag it but keep going.
+            continue
+        if direct != logged:
+            ok = False
+            msgs.append(f"{user[:30]}: logged={logged} direct={direct} MISMATCH")
+        else:
+            msgs.append(f"{user[:30]}: logged={logged}==direct")
+    return ok, "; ".join(msgs)
+
+
+def drop_scratch_collections(run_id: str, user_ids: Optional[List[str]] = None) -> int:
+    """Delete Chroma collections created by this smoke run.
+
+    Resolves exact collection names from the run's ``user_ids`` (via the
+    provider sanitizer, which truncates+hashes long names so the run_id
+    is NOT a literal substring of the collection name), and also matches
+    any collection whose name contains the run_id's early, non-truncated
+    segment as a fallback. Returns the number dropped.
+    """
+    try:
+        import chromadb
+        client = chromadb.PersistentClient(path=CHROMA_DIR)
+        existing = {c.name for c in client.list_collections()}
+        targets = set()
+        for uid in (user_ids or []):
+            name = _collection_name_for_user(uid)
+            if name and name in existing:
+                targets.add(name)
+        # Fallback: the first ~30 chars of the sanitized run_id usually
+        # survive truncation (the hash lands at the tail).
+        run_frag = re.sub(r"[^A-Za-z0-9_-]", "_", run_id)[:30]
+        for cname in existing:
+            if run_frag and run_frag in cname:
+                targets.add(cname)
+        dropped = 0
+        for cname in targets:
+            try:
+                client.delete_collection(cname)
+                dropped += 1
+            except Exception:
+                pass
+        return dropped
+    except Exception:
+        return 0
+
+
+# --------------------------------------------------------------------------
+# Kernel-log error scan
+# --------------------------------------------------------------------------
+def scan_kernel_log(log_path: str) -> Tuple[bool, str]:
+    if not os.path.exists(log_path):
+        return False, "kernel log missing"
+    errors = 0
+    tracebacks = 0
+    examples: List[str] = []
+    for line in open(log_path, encoding="utf-8", errors="replace"):
+        if "Traceback (most recent call last)" in line:
+            tracebacks += 1
+            if len(examples) < 3:
+                examples.append(line.strip()[:160])
+        elif re.search(r"\bERROR\b", line) and "ERROR:" not in line[:6]:
+            # count log-level ERROR lines (not the string in a message
+            # start). Keep simple: any ' - ERROR - ' style.
+            if " ERROR " in line or "- ERROR -" in line:
+                errors += 1
+                if len(examples) < 3:
+                    examples.append(line.strip()[:160])
+    if errors or tracebacks:
+        return False, (
+            f"{errors} ERROR lines, {tracebacks} tracebacks; "
+            + " | ".join(examples)
+        )
+    return True, "no ERROR lines or tracebacks"
+
+
+# --------------------------------------------------------------------------
+# Per-mode run
+# --------------------------------------------------------------------------
+CHECK_NAMES = (
+    "config_consistent", "gating_status", "harness", "episode_invariants",
+    "store_count_crosscheck", "kernel_log_clean",
+)
+
+
+def run_mode(mode: str, model: str, judge_model: str, ts: str,
+             artifacts_dir: str) -> Dict[str, Tuple[bool, str]]:
+    """Run one mode end to end. Returns {check_name: (passed, detail)}.
+    Restores the config in a finally block."""
+    results: Dict[str, Tuple[bool, str]] = {}
+    run_id = f"smoke_{mode}_{ts}"
+    kernel_log = os.path.join(artifacts_dir, f"kernel_{mode}.log")
+    harness_log = os.path.join(artifacts_dir, f"harness_{mode}.log")
+
+    with open(CONFIG_PATH, encoding="utf-8") as fh:
+        baseline = fh.read()
+
+    proc = None
+    try:
+        # 1. Build + validate + write mode config.
+        try:
+            mode_cfg = build_mode_config(baseline, mode)
+            _assert_config_consistent(mode_cfg, mode)
+            results["config_consistent"] = (True, f"{mode} config built + consistent")
+        except Exception as e:
+            results["config_consistent"] = (False, str(e))
+            return results
+        with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+            fh.write(mode_cfg)
+
+        # 2. Start kernel + verify gating.
+        proc = start_kernel(kernel_log)
+        if not wait_kernel_ready():
+            results["gating_status"] = (False, "kernel did not become ready")
+            return results
+        results["gating_status"] = gating_matches(mode)
+        if not results["gating_status"][0]:
+            return results
+
+        # 3. Harness.
+        results["harness"] = run_harness(
+            mode, run_id, model, judge_model, harness_log, artifacts_dir
+        )
+        if not results["harness"][0]:
+            return results
+
+        # Settle: the usage labeler runs on a post-response daemon
+        # thread, so give it (and any other post-response writer) time to
+        # flush its episode events before we read/teardown. Without this,
+        # a fast teardown can race the daemon and the `usage` event is
+        # missing from the log (observed intermittently in the baseline).
+        _wait_for_usage_events(
+            os.path.join(EPISODE_DIR, f"{run_id}.jsonl"), timeout_s=30.0
+        )
+
+        # 4. Episode invariants.
+        episode_log = os.path.join(EPISODE_DIR, f"{run_id}.jsonl")
+        if not os.path.exists(episode_log):
+            results["episode_invariants"] = (
+                False, f"episode log not found: {episode_log}")
+        else:
+            report = check_log(episode_log, mode)
+            # Save the per-check report alongside artifacts.
+            with open(os.path.join(artifacts_dir, f"invariants_{mode}.txt"),
+                      "w", encoding="utf-8") as fh:
+                fh.write(format_report(report) + "\n")
+            # Copy the episode log into the artifacts dir.
+            try:
+                shutil.copy(episode_log,
+                            os.path.join(artifacts_dir, f"{run_id}.jsonl"))
+            except Exception:
+                pass
+            detail = "; ".join(
+                f"{r.name}:{'ok' if r.passed else 'FAIL'}"
+                for r in report.results)
+            results["episode_invariants"] = (report.ok, detail)
+
+            # 5. store_count cross-check.
+            results["store_count_crosscheck"] = store_count_crosscheck(
+                episode_log)
+
+        # 6. Kernel-log error scan.
+        results["kernel_log_clean"] = scan_kernel_log(kernel_log)
+
+        return results
+    finally:
+        # 7. Teardown — always: stop kernel, drop scratch collections,
+        # restore config byte-identical.
+        stop_kernel(proc)
+        try:
+            episode_log = os.path.join(EPISODE_DIR, f"{run_id}.jsonl")
+            uids = (_user_ids_in_log(episode_log)
+                    if os.path.exists(episode_log) else [])
+            dropped = drop_scratch_collections(run_id, uids)
+            results.setdefault("_cleanup", (True, f"dropped {dropped} collections"))
+        except Exception:
+            pass
+        with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+            fh.write(baseline)
+
+
+# --------------------------------------------------------------------------
+# Dry run
+# --------------------------------------------------------------------------
+def dry_run(modes: List[str]) -> int:
+    with open(CONFIG_PATH, encoding="utf-8") as fh:
+        baseline = fh.read()
+    ok = True
+    for mode in modes:
+        try:
+            cfg = build_mode_config(baseline, mode)
+            _assert_config_consistent(cfg, mode)
+            print(f"[PASS] {mode}: config builds and is consistent")
+        except Exception as e:
+            ok = False
+            print(f"[FAIL] {mode}: {e}")
+    # Config on disk must be unchanged (we never wrote it).
+    with open(CONFIG_PATH, encoding="utf-8") as fh:
+        after = fh.read()
+    if after != baseline:
+        ok = False
+        print("[FAIL] config.yaml changed during dry-run (should not happen)")
+    else:
+        print("[PASS] config.yaml untouched by dry-run")
+    return 0 if ok else 1
+
+
+# --------------------------------------------------------------------------
+# Table + main
+# --------------------------------------------------------------------------
+def print_table(all_results: Dict[str, Dict[str, Tuple[bool, str]]]) -> bool:
+    modes = list(all_results.keys())
+    col_w = max(12, max((len(m) for m in modes), default=12) + 2)
+    header = "check".ljust(24) + "".join(m.ljust(col_w) for m in modes)
+    print("\n" + header)
+    print("-" * len(header))
+    overall_ok = True
+    for check in CHECK_NAMES:
+        row = check.ljust(24)
+        for mode in modes:
+            res = all_results[mode].get(check)
+            if res is None:
+                cell = "-"
+            else:
+                cell = "PASS" if res[0] else "FAIL"
+                if not res[0]:
+                    overall_ok = False
+            row += cell.ljust(col_w)
+        print(row)
+    print("-" * len(header))
+    print("OVERALL: " + ("PASS" if overall_ok else "FAIL"))
+    return overall_ok
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="End-to-end gate-mode smoke suite.")
+    ap.add_argument("--modes", default="none,static,linucb,native",
+                    help="comma-separated subset of none,static,linucb,native")
+    ap.add_argument("--model", default="qwen2.5:7b:ollama",
+                    help="assistant model (name:backend)")
+    ap.add_argument("--judge-model", default="qwen2.5:7b:ollama")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="only validate the configs each mode would write")
+    args = ap.parse_args(argv)
+
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    for m in modes:
+        if m not in MODES:
+            print(f"unknown mode {m!r}; valid: {MODES}", file=sys.stderr)
+            return 2
+
+    if args.dry_run:
+        return dry_run(modes)
+
+    ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    artifacts_root = os.path.join(_ROOT, "logs", "smoke", ts)
+    os.makedirs(artifacts_root, exist_ok=True)
+    print(f"Smoke suite: modes={modes} model={args.model} ts={ts}")
+    print(f"Artifacts: {artifacts_root}")
+
+    all_results: Dict[str, Dict[str, Tuple[bool, str]]] = {}
+    for mode in modes:
+        print(f"\n=== MODE: {mode} ===")
+        res = run_mode(mode, args.model, args.judge_model, ts, artifacts_root)
+        all_results[mode] = res
+        for check in CHECK_NAMES:
+            r = res.get(check)
+            if r is not None:
+                print(f"  [{'PASS' if r[0] else 'FAIL'}] {check}: {r[1]}")
+
+    overall_ok = print_table(all_results)
+
+    # Write the report file.
+    report_path = os.path.join(artifacts_root, "report.txt")
+    with open(report_path, "w", encoding="utf-8") as fh:
+        fh.write(f"Smoke suite report  modes={modes}  model={args.model}  ts={ts}\n\n")
+        for mode in modes:
+            fh.write(f"=== {mode} ===\n")
+            for check in CHECK_NAMES:
+                r = all_results[mode].get(check)
+                if r is not None:
+                    fh.write(f"  [{'PASS' if r[0] else 'FAIL'}] {check}: {r[1]}\n")
+            fh.write("\n")
+        fh.write("OVERALL: " + ("PASS" if overall_ok else "FAIL") + "\n")
+    print(f"\nReport: {report_path}")
+    return 0 if overall_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

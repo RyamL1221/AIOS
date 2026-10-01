@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Episode-log invariant checker (Subtask 9 dev-monitoring).
+
+Given a run-scoped episode log (``logs/episodes/<run_id>.jsonl``, written
+by ``aios/memory/learner/episodes.py``) and the gate mode it was produced
+under, assert every structural invariant the pipeline is supposed to hold.
+Used standalone (``python scripts/check_episodes.py <log> --mode static``)
+and imported by ``scripts/e2e_smoke.py``.
+
+The gate mode is one of ``none`` | ``static`` | ``linucb`` | ``native``.
+Mode drives the mode-conditional checks (gate-signal nullness, redundancy
+detail, extraction tokens).
+
+Invariants checked (each is an independent, named check; the set is easy
+to extend — add a function to ``_CHECKS``):
+
+* ``required_events`` — every trial_id has at least one of each required
+  event (``write``, ``retrieval``, ``injection``, ``response``,
+  ``usage``, ``reward``, ``store_count``). The required set is the module
+  constant ``REQUIRED_EVENTS`` — extend it there.
+* ``write_gate_signal`` — ``max_sim`` and ``threshold`` on every ``write``
+  event are non-null under ``static``/``linucb`` and null under
+  ``none``/``native``.
+* ``redundancy_detail`` — ``redundancy_pairwise`` on every ``injection``
+  event is a list under ``static``/``linucb`` and null under
+  ``none``/``native``.
+* ``extraction_tokens`` — a positive extraction token count appears only
+  in ``native`` mode (and must NOT appear in the other three).
+* ``response_tokens`` — every ``response`` event has a positive provider
+  prompt-or-completion token count.
+* ``reward_range`` — every ``reward`` event's ``reward_value`` and each
+  judge score lie within the judge's ``[1, 5]`` range.
+* ``store_count_monotonic`` — within a single user's session the
+  ``store_count`` never decreases (ordered by trial_id).
+
+Exit code: 0 if every check passes, 1 if any fails.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional
+
+# Gate modes.
+MODES = ("none", "static", "linucb", "native")
+
+# Modes in which the gates actually run (so gate signals are populated).
+_GATED_MODES = ("static", "linucb")
+
+# Events every trial must have at least one of. Extend here.
+REQUIRED_EVENTS = (
+    "write",
+    "retrieval",
+    "injection",
+    "response",
+    "usage",
+    "reward",
+    "store_count",
+)
+
+# Events required ONLY when a precondition holds for that trial. The usage
+# labeler emits a ``usage`` event per trial ONLY when at least one memory
+# was injected (nothing to label otherwise) — so a trial whose injection
+# was empty legitimately has no ``usage`` event. Map: event -> predicate
+# over the trial's events; when the predicate is False, the event is not
+# required for that trial.
+def _trial_injected_something(trial_events: List[Dict[str, Any]]) -> bool:
+    for e in trial_events:
+        if e.get("event") == "injection" and (e.get("injected") or []):
+            return True
+    return False
+
+
+CONDITIONAL_EVENTS = {
+    "usage": _trial_injected_something,
+}
+
+# The judge's score range (holistic reward + per-dimension judge scores).
+JUDGE_MIN = 1.0
+JUDGE_MAX = 5.0
+
+
+# --------------------------------------------------------------------------
+# Result types
+# --------------------------------------------------------------------------
+@dataclass
+class CheckResult:
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+@dataclass
+class CheckReport:
+    log_path: str
+    mode: str
+    results: List[CheckResult] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return all(r.passed for r in self.results)
+
+    def add(self, name: str, passed: bool, detail: str = "") -> None:
+        self.results.append(CheckResult(name, passed, detail))
+
+
+# --------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------
+def load_events(log_path: str) -> List[Dict[str, Any]]:
+    """Load a JSONL episode log into a list of event dicts."""
+    events: List[Dict[str, Any]] = []
+    with open(log_path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            events.append(json.loads(line))
+    return events
+
+
+def _norm_trial(tid: Any) -> Optional[str]:
+    """Canonicalize a trial id for grouping.
+
+    The agent/injector events carry ``trial_id`` as a string (e.g.
+    ``"0"``) while the harness report path emits it as an int (``0``);
+    both denote the same trial, so group on the string form. ``None``
+    stays ``None``.
+    """
+    if tid is None:
+        return None
+    return str(tid)
+
+
+def _by_trial(events: List[Dict[str, Any]]) -> Dict[Any, List[Dict[str, Any]]]:
+    out: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
+    for e in events:
+        out[_norm_trial(e.get("trial_id"))].append(e)
+    return out
+
+
+# --------------------------------------------------------------------------
+# Individual checks. Each takes (events, mode) and returns (passed, detail).
+# --------------------------------------------------------------------------
+def _check_required_events(events, mode):
+    by_trial = _by_trial(events)
+    if not by_trial:
+        return False, "no events / no trials in log"
+    missing: List[str] = []
+    for tid, evs in by_trial.items():
+        present = {e.get("event") for e in evs}
+        gap = []
+        for ev in REQUIRED_EVENTS:
+            if ev in present:
+                continue
+            # Conditionally-required events are only required when their
+            # precondition holds for this trial.
+            pred = CONDITIONAL_EVENTS.get(ev)
+            if pred is not None and not pred(evs):
+                continue
+            gap.append(ev)
+        if gap:
+            missing.append(f"trial {tid!r} missing {gap}")
+    if missing:
+        return False, "; ".join(missing)
+    return True, f"{len(by_trial)} trials, all required events present"
+
+
+def _check_write_gate_signal(events, mode):
+    writes = [e for e in events if e.get("event") == "write"]
+    if not writes:
+        return False, "no write events"
+    gated = mode in _GATED_MODES
+    bad: List[str] = []
+    for e in writes:
+        ms, th = e.get("max_sim"), e.get("threshold")
+        if gated:
+            if ms is None or th is None:
+                bad.append(
+                    f"trial {e.get('trial_id')!r} mem {e.get('memory_id')!r}: "
+                    f"max_sim={ms} threshold={th} (expected non-null)"
+                )
+        else:
+            if ms is not None or th is not None:
+                bad.append(
+                    f"trial {e.get('trial_id')!r} mem {e.get('memory_id')!r}: "
+                    f"max_sim={ms} threshold={th} (expected null)"
+                )
+    if bad:
+        return False, "; ".join(bad[:5]) + (
+            f" (+{len(bad) - 5} more)" if len(bad) > 5 else ""
+        )
+    kind = "non-null" if gated else "null"
+    return True, f"{len(writes)} write events, gate signals {kind} as expected"
+
+
+def _check_redundancy_detail(events, mode):
+    injections = [e for e in events if e.get("event") == "injection"]
+    if not injections:
+        return False, "no injection events"
+    gated = mode in _GATED_MODES
+    bad: List[str] = []
+    for e in injections:
+        detail = e.get("redundancy_pairwise")
+        if gated:
+            if not isinstance(detail, list):
+                bad.append(
+                    f"trial {e.get('trial_id')!r}: redundancy_pairwise="
+                    f"{type(detail).__name__} (expected list)"
+                )
+        else:
+            if detail is not None:
+                bad.append(
+                    f"trial {e.get('trial_id')!r}: redundancy_pairwise="
+                    f"{type(detail).__name__} (expected null)"
+                )
+    if bad:
+        return False, "; ".join(bad[:5])
+    kind = "list" if gated else "null"
+    return True, f"{len(injections)} injection events, redundancy detail {kind}"
+
+
+def _extraction_count(e: Dict[str, Any]) -> float:
+    """Total extraction tokens on a write event (0 when absent/empty).
+
+    ``extraction_tokens`` (native only) is a dict carrying the fixed-
+    tokenizer ``prompt_tokens`` (primary) plus provider usage. We treat
+    the write as having extraction when any numeric token field is > 0.
+    """
+    et = e.get("extraction_tokens")
+    if not isinstance(et, dict):
+        return 0.0
+    total = 0.0
+    for v in et.values():
+        if isinstance(v, (int, float)):
+            total += v
+        elif isinstance(v, dict):  # nested provider-usage dict
+            for vv in v.values():
+                if isinstance(vv, (int, float)):
+                    total += vv
+    return total
+
+
+def _check_extraction_tokens(events, mode):
+    writes = [e for e in events if e.get("event") == "write"]
+    with_extraction = [e for e in writes if _extraction_count(e) > 0]
+    if mode == "native":
+        if not with_extraction:
+            return False, (
+                "native mode: no write event has extraction_tokens > 0"
+            )
+        return True, (
+            f"{len(with_extraction)}/{len(writes)} writes carry extraction "
+            "tokens (native)"
+        )
+    # Non-native: extraction tokens must never be positive.
+    if with_extraction:
+        ids = [e.get("memory_id") for e in with_extraction[:5]]
+        return False, (
+            f"mode {mode}: {len(with_extraction)} writes have extraction "
+            f"tokens > 0 (expected none); e.g. {ids}"
+        )
+    return True, f"no extraction tokens in {mode} mode as expected"
+
+
+def _check_response_tokens(events, mode):
+    responses = [e for e in events if e.get("event") == "response"]
+    if not responses:
+        return False, "no response events"
+    bad: List[str] = []
+    for e in responses:
+        pt = e.get("provider_prompt_tokens") or 0
+        ct = e.get("provider_completion_tokens") or 0
+        if (pt + ct) <= 0:
+            bad.append(
+                f"trial {e.get('trial_id')!r}: prompt={pt} completion={ct}"
+            )
+    if bad:
+        return False, "; ".join(bad[:5])
+    return True, f"{len(responses)} responses, all with provider tokens > 0"
+
+
+def _check_reward_range(events, mode):
+    rewards = [e for e in events if e.get("event") == "reward"]
+    if not rewards:
+        return False, "no reward events"
+    bad: List[str] = []
+    for e in rewards:
+        rv = e.get("reward_value")
+        if rv is not None and not (JUDGE_MIN <= rv <= JUDGE_MAX):
+            bad.append(
+                f"trial {e.get('trial_id')!r}: reward_value={rv} "
+                f"out of [{JUDGE_MIN},{JUDGE_MAX}]"
+            )
+        for k, v in (e.get("judge_scores") or {}).items():
+            if isinstance(v, (int, float)) and not (
+                JUDGE_MIN <= v <= JUDGE_MAX
+            ):
+                bad.append(
+                    f"trial {e.get('trial_id')!r}: {k}={v} "
+                    f"out of [{JUDGE_MIN},{JUDGE_MAX}]"
+                )
+    if bad:
+        return False, "; ".join(bad[:5])
+    return True, (
+        f"{len(rewards)} rewards, all within [{JUDGE_MIN},{JUDGE_MAX}]"
+    )
+
+
+def _trial_sort_key(tid: Any):
+    """Sort trial ids numerically when possible, else lexicographically."""
+    try:
+        return (0, int(tid))
+    except (TypeError, ValueError):
+        return (1, str(tid))
+
+
+def _check_store_count_monotonic(events, mode):
+    scs = [e for e in events if e.get("event") == "store_count"]
+    if not scs:
+        return False, "no store_count events"
+    # Group by user, order by trial_id, assert non-decreasing.
+    by_user: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
+    for e in scs:
+        by_user[e.get("user_id")].append(e)
+    bad: List[str] = []
+    for user, evs in by_user.items():
+        evs_sorted = sorted(evs, key=lambda e: _trial_sort_key(e.get("trial_id")))
+        prev = None
+        for e in evs_sorted:
+            cur = e.get("stored_count")
+            if prev is not None and cur is not None and cur < prev:
+                bad.append(
+                    f"user {user!r}: store_count {prev} -> {cur} "
+                    f"at trial {e.get('trial_id')!r} (decreased)"
+                )
+            if cur is not None:
+                prev = cur
+    if bad:
+        return False, "; ".join(bad[:5])
+    return True, (
+        f"{len(scs)} store_count events across {len(by_user)} users, "
+        "non-decreasing"
+    )
+
+
+# Ordered registry of (name, fn). Extend by appending.
+_CHECKS: List[tuple] = [
+    ("required_events", _check_required_events),
+    ("write_gate_signal", _check_write_gate_signal),
+    ("redundancy_detail", _check_redundancy_detail),
+    ("extraction_tokens", _check_extraction_tokens),
+    ("response_tokens", _check_response_tokens),
+    ("reward_range", _check_reward_range),
+    ("store_count_monotonic", _check_store_count_monotonic),
+]
+
+
+# --------------------------------------------------------------------------
+# Public API
+# --------------------------------------------------------------------------
+def check_events(
+    events: List[Dict[str, Any]], mode: str, log_path: str = "<events>"
+) -> CheckReport:
+    """Run every invariant check over ``events`` for ``mode``.
+
+    Returns a :class:`CheckReport`; ``report.ok`` is True iff all pass.
+    """
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}; got {mode!r}")
+    report = CheckReport(log_path=log_path, mode=mode)
+    for name, fn in _CHECKS:
+        try:
+            passed, detail = fn(events, mode)
+        except Exception as exc:  # a check crash is a failure, not an abort
+            passed, detail = False, f"check raised: {type(exc).__name__}: {exc}"
+        report.add(name, passed, detail)
+    return report
+
+
+def check_log(log_path: str, mode: str) -> CheckReport:
+    """Load ``log_path`` and run :func:`check_events`."""
+    events = load_events(log_path)
+    return check_events(events, mode, log_path=log_path)
+
+
+def format_report(report: CheckReport) -> str:
+    lines = [f"Episode-log checks: {report.log_path} (mode={report.mode})"]
+    for r in report.results:
+        mark = "PASS" if r.passed else "FAIL"
+        lines.append(f"  [{mark}] {r.name}: {r.detail}")
+    lines.append(f"  => {'ALL PASS' if report.ok else 'FAILED'}")
+    return "\n".join(lines)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Check an episode log's invariants.")
+    ap.add_argument("log", help="path to logs/episodes/<run_id>.jsonl")
+    ap.add_argument("--mode", required=True, choices=MODES,
+                    help="gate mode the log was produced under")
+    args = ap.parse_args(argv)
+
+    report = check_log(args.log, args.mode)
+    print(format_report(report))
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
