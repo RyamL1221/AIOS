@@ -848,6 +848,11 @@ class ContextInjector:
                     "score": m.get("similarity"),
                     # Raw cosine where the provider exposes it.
                     "raw_cosine": m.get("raw_cosine"),
+                    # Subtask 11: candidate text, so miss-attribution can
+                    # match a missing fact to a retrieved-but-dropped
+                    # candidate (retrieval_gate / injection_gate / the
+                    # retrieval_miss distinction).
+                    "text": m.get("content", "") or m.get("text", ""),
                 })
             kept_ids = [
                 (m.get("memory_id") or m.get("id"))

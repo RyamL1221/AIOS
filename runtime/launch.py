@@ -442,15 +442,30 @@ def initialize_components() -> dict:
                 from aios.memory.learner import (
                     UsageLabelerRunner, get_episode_logger,
                 )
+                _ep_logger = get_episode_logger(memory_config)
                 syscall_executor.usage_labeler = (
                     UsageLabelerRunner.from_config(
                         memory_config,
-                        get_episode_logger(memory_config),
+                        _ep_logger,
                         model_getter=type(
                             components["memory"]
                         )._get_redundancy_model,
                     )
                 )
+                # Miss-attribution subscriber (Subtask 11): the first
+                # EpisodeLogger subscriber. It buffers each trial's events
+                # and, when a reward with missing_facts arrives, emits one
+                # ``miss`` event per missing fact (off the request path,
+                # never raises). Registered once, here, on the process
+                # episode logger.
+                try:
+                    from aios.memory.learner.miss_subscriber import (
+                        register_miss_subscriber,
+                    )
+                    register_miss_subscriber(_ep_logger)
+                except Exception as _mse:
+                    print(f"⚠️ miss-attribution subscriber setup "
+                          f"failed (non-fatal): {_mse}")
                 # Hand the executor a direct reference to the
                 # MemoryManager so ``_execute_syscall`` can stamp
                 # ``barrier_seq`` / ``barrier_snapshot`` on memory

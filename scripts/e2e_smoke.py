@@ -267,7 +267,9 @@ def gating_matches(mode: str) -> Tuple[bool, str]:
 # Harness
 # --------------------------------------------------------------------------
 def run_harness(mode: str, run_id: str, model: str, judge_model: str,
-                log_path: str, out_dir: str) -> Tuple[bool, str]:
+                log_path: str, out_dir: str,
+                missing_facts: str = "off",
+                missing_facts_model: Optional[str] = None) -> Tuple[bool, str]:
     method = _METHOD_FOR_MODE[mode]
     venv_py = os.path.join(CEREBRUM_DIR, ".venv", "bin", "python")
     py = venv_py if os.path.exists(venv_py) else sys.executable
@@ -280,6 +282,10 @@ def run_harness(mode: str, run_id: str, model: str, judge_model: str,
         "--run-id", run_id,
         "--output", os.path.join("results", run_id),
     ]
+    if missing_facts and missing_facts != "off":
+        cmd += ["--missing-facts", missing_facts]
+        if missing_facts_model:
+            cmd += ["--missing-facts-model", missing_facts_model]
     with open(log_path, "w", encoding="utf-8") as fh:
         proc = subprocess.run(
             cmd, cwd=CEREBRUM_DIR, stdout=fh, stderr=subprocess.STDOUT,
@@ -397,6 +403,33 @@ def store_count_crosscheck(episode_log: str) -> Tuple[bool, str]:
     return ok, "; ".join(msgs)
 
 
+def _check_miss_pass(episode_log: str) -> Tuple[bool, str]:
+    """Confirm the missing-fact pass exercised the miss path: some reward
+    reported missing_facts and the matching miss events are present and
+    count-consistent. If NO trial had any missing facts (the judge found
+    none this short run), that's an acceptable no-op pass."""
+    import json
+    total_missing = 0
+    total_miss_events = 0
+    try:
+        for line in open(episode_log, encoding="utf-8"):
+            d = json.loads(line)
+            if d.get("event") == "reward":
+                total_missing += len(d.get("missing_facts") or [])
+            elif d.get("event") == "miss":
+                total_miss_events += 1
+    except Exception as e:
+        return False, f"could not read episode log: {e}"
+    if total_missing == 0:
+        return True, "judge ran; no missing facts found this run (no-op ok)"
+    if total_miss_events != total_missing:
+        return False, (
+            f"{total_miss_events} miss events but {total_missing} missing "
+            "facts reported")
+    return True, (
+        f"{total_miss_events} miss events for {total_missing} missing facts")
+
+
 def drop_scratch_collections(run_id: str, user_ids: Optional[List[str]] = None) -> int:
     """Delete Chroma collections created by this smoke run.
 
@@ -467,12 +500,14 @@ def scan_kernel_log(log_path: str) -> Tuple[bool, str]:
 # --------------------------------------------------------------------------
 CHECK_NAMES = (
     "config_consistent", "gating_status", "harness", "episode_invariants",
-    "store_count_crosscheck", "kernel_log_clean",
+    "store_count_crosscheck", "kernel_log_clean", "miss_events_present",
 )
 
 
 def run_mode(mode: str, model: str, judge_model: str, ts: str,
-             artifacts_dir: str) -> Dict[str, Tuple[bool, str]]:
+             artifacts_dir: str, missing_facts: str = "off",
+             missing_facts_model: Optional[str] = None,
+             ) -> Dict[str, Tuple[bool, str]]:
     """Run one mode end to end. Returns {check_name: (passed, detail)}.
     Restores the config in a finally block."""
     results: Dict[str, Tuple[bool, str]] = {}
@@ -505,9 +540,12 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
         if not results["gating_status"][0]:
             return results
 
-        # 3. Harness.
+        # 3. Harness (optionally with the missing-fact judge pass so the
+        #    miss events + miss_events invariant are exercised).
         results["harness"] = run_harness(
-            mode, run_id, model, judge_model, harness_log, artifacts_dir
+            mode, run_id, model, judge_model, harness_log, artifacts_dir,
+            missing_facts=missing_facts,
+            missing_facts_model=missing_facts_model,
         )
         if not results["harness"][0]:
             return results
@@ -546,6 +584,15 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             # 5. store_count cross-check.
             results["store_count_crosscheck"] = store_count_crosscheck(
                 episode_log)
+
+            # 5b. Miss-events pass (Subtask 11): only when the missing-fact
+            # judge ran. The miss_events invariant (count == missing_facts,
+            # valid categories) is already asserted inside episode_invariants
+            # above; here we additionally confirm the pass actually exercised
+            # the path — i.e. some trial reported missing_facts and the
+            # subscriber emitted the matching miss events.
+            if missing_facts and missing_facts != "off":
+                results["miss_events_present"] = _check_miss_pass(episode_log)
 
         # 6. Kernel-log error scan.
         results["kernel_log_clean"] = scan_kernel_log(kernel_log)
@@ -627,6 +674,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--model", default="qwen2.5:7b:ollama",
                     help="assistant model (name:backend)")
     ap.add_argument("--judge-model", default="qwen2.5:7b:ollama")
+    ap.add_argument("--missing-facts", default="off",
+                    help="exercise the Subtask-11 missing-fact pass: "
+                         "off|all|sample:<p> (passed to the harness)")
+    ap.add_argument("--missing-facts-model", default=None,
+                    help="model for the missing-fact judge (default: the "
+                         "harness judge model)")
     ap.add_argument("--dry-run", action="store_true",
                     help="only validate the configs each mode would write")
     args = ap.parse_args(argv)
@@ -649,7 +702,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     all_results: Dict[str, Dict[str, Tuple[bool, str]]] = {}
     for mode in modes:
         print(f"\n=== MODE: {mode} ===")
-        res = run_mode(mode, args.model, args.judge_model, ts, artifacts_root)
+        res = run_mode(mode, args.model, args.judge_model, ts, artifacts_root,
+                       missing_facts=args.missing_facts,
+                       missing_facts_model=args.missing_facts_model)
         all_results[mode] = res
         for check in CHECK_NAMES:
             r = res.get(check)

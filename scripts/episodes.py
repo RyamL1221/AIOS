@@ -79,7 +79,9 @@ def _load_events(path: str) -> List[Dict[str, Any]]:
     return events
 
 
-def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
+def fold_run(
+    events: List[Dict[str, Any]], attribute_offline: bool = False
+) -> "OrderedDict[str, dict]":
     """Fold an event list into ``{trial_id: summary_row}`` in first-seen
     trial order.
 
@@ -88,6 +90,15 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
     ``user_id`` (so a shared user across trials yields per-trial deltas,
     not cumulative totals). Trials with no store_count event report
     ``None``.
+
+    ``miss_counts`` (Subtask 11) is a per-category count of attributed
+    missing facts for the trial. By default it is folded from the recorded
+    ``miss`` events (emitted online by the attribution subscriber). When
+    ``attribute_offline`` is True, the SAME ``attribute_misses`` function
+    is instead re-run here from the trial's events + the reward's
+    ``missing_facts`` + the user's prior writes — so a log that has
+    ``missing_facts`` but no ``miss`` events (offline-only fold) still gets
+    a category breakdown.
     """
     trials: "OrderedDict[str, dict]" = OrderedDict()
 
@@ -105,6 +116,8 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
                 "provider_tokens": 0,
                 "reward": None,
                 "response": False,
+                "n_missing": 0,
+                "miss_counts": {},
             }
         return trials[trial_id]
 
@@ -134,6 +147,9 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
             row["provider_tokens"] = int(pt) + int(ct)
         elif etype == "reward":
             row["reward"] = ev.get("reward_value")
+            # Subtask 11: how many missing facts the judge reported for
+            # this trial (the denominator the invariant checker uses).
+            row["n_missing"] = len(ev.get("missing_facts") or [])
         elif etype == "store_count":
             row["store_count"] = int(ev.get("stored_count", 0) or 0)
         elif etype == "usage":
@@ -142,6 +158,11 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
                 1 for lb in (ev.get("labels") or [])
                 if isinstance(lb, dict) and lb.get("used")
             )
+        elif etype == "miss":
+            # Subtask 11: per-category attributed-miss counts, folded from
+            # the online attribution subscriber's miss events.
+            cat = ev.get("attribution") or "unknown"
+            row["miss_counts"][cat] = row["miss_counts"].get(cat, 0) + 1
 
     # Compute mem_written as the per-user store_count delta in trial
     # order (the memories-written metric).
@@ -155,7 +176,73 @@ def fold_run(events: List[Dict[str, Any]]) -> "OrderedDict[str, dict]":
         row["mem_written"] = sc - prev
         prev_by_user[uid] = sc
 
+    if attribute_offline:
+        _attribute_offline(events, trials)
+
     return trials
+
+
+def _attribute_offline(
+    events: List[Dict[str, Any]], trials: "OrderedDict[str, dict]"
+) -> None:
+    """Re-run ``attribute_misses`` from the raw events (offline parity
+    with the online subscriber), OVERWRITING each trial's ``miss_counts``.
+
+    Groups events by (user_id, trial_id), accumulates per-user prior
+    writes in trial order, and attributes each reward's ``missing_facts``.
+    Uses the same pure function the online subscriber uses — the ONLY
+    difference is where the events come from (a saved log vs. the live
+    stream).
+    """
+    try:
+        _here = os.path.dirname(os.path.abspath(__file__))
+        _root = os.path.abspath(os.path.join(_here, ".."))
+        if _root not in sys.path:
+            sys.path.insert(0, _root)
+        from aios.memory.learner.attribution import attribute_misses
+    except Exception as e:  # attribution unavailable → leave online counts
+        print(f"(offline attribution unavailable: {e})", file=sys.stderr)
+        return
+
+    # Per-trial event buckets (trial-scoped events) + per-user prior writes.
+    trial_scoped = {"write", "retrieval", "injection", "response", "usage"}
+    by_trial: Dict[str, List[dict]] = {}
+    reward_by_trial: Dict[str, dict] = {}
+    for ev in events:
+        tid = ev.get("trial_id")
+        if tid is None:
+            continue
+        tid = str(tid)
+        etype = ev.get("event")
+        if etype in trial_scoped:
+            by_trial.setdefault(tid, []).append(ev)
+        elif etype == "reward":
+            reward_by_trial[tid] = ev
+
+    # Accumulate prior writes per user as we walk trials in first-seen order.
+    user_writes: Dict[str, List[dict]] = {}
+    for tid, row in trials.items():
+        reward = reward_by_trial.get(tid)
+        trial_events = by_trial.get(tid, [])
+        uid = row.get("user_id") or "<none>"
+        this_write_ids = {id(e) for e in trial_events
+                          if e.get("event") == "write"}
+        prior = [e for e in user_writes.get(uid, [])
+                 if id(e) not in this_write_ids]
+        missing = (reward.get("missing_facts") if reward else None) or []
+        if missing:
+            atts = attribute_misses(
+                trial_events=trial_events,
+                prior_write_events=prior,
+                missing_facts=missing,
+            )
+            counts: Dict[str, int] = {}
+            for a in atts:
+                counts[a.attribution] = counts.get(a.attribution, 0) + 1
+            row["miss_counts"] = counts
+        # Register this trial's writes into the user's prior-write pool.
+        user_writes.setdefault(uid, []).extend(
+            e for e in trial_events if e.get("event") == "write")
 
 
 def _print_summary(run_id: str, trials: "OrderedDict[str, dict]") -> None:
@@ -189,6 +276,26 @@ def _print_summary(run_id: str, trials: "OrderedDict[str, dict]") -> None:
             f"{'yes' if row['response'] else 'no':>4}"
         )
 
+    # Subtask 11: per-trial miss attribution breakdown + run totals.
+    any_miss = any(r.get("miss_counts") or r.get("n_missing")
+                   for r in trials.values())
+    if any_miss:
+        print("\n  Miss attribution (per trial):")
+        totals: "OrderedDict[str, int]" = OrderedDict()
+        for row in trials.values():
+            mc = row.get("miss_counts") or {}
+            n_missing = row.get("n_missing", 0)
+            if not mc and not n_missing:
+                continue
+            parts = ", ".join(f"{k}={v}" for k, v in sorted(mc.items()))
+            print(f"    trial {str(row['trial']):<8} "
+                  f"missing={n_missing}  attributed[{parts or '-'}]")
+            for k, v in mc.items():
+                totals[k] = totals.get(k, 0) + v
+        if totals:
+            print("  Miss attribution (run totals): "
+                  + ", ".join(f"{k}={v}" for k, v in sorted(totals.items())))
+
 
 def _fmt(v: Any) -> str:
     if v is None:
@@ -214,6 +321,14 @@ def main() -> int:
         "--json", action="store_true",
         help="Emit the folded rows as JSON instead of a table.",
     )
+    ap.add_argument(
+        "--attribute-offline", action="store_true",
+        help=(
+            "Re-run miss attribution offline from the raw events (Subtask "
+            "11) instead of folding the recorded miss events. Useful for a "
+            "log that has reward.missing_facts but no miss events."
+        ),
+    )
     args = ap.parse_args()
 
     path = _resolve_path(args.path, args.run_id)
@@ -222,7 +337,7 @@ def main() -> int:
 
     run_id = os.path.splitext(os.path.basename(path))[0]
     events = _load_events(path)
-    trials = fold_run(events)
+    trials = fold_run(events, attribute_offline=args.attribute_offline)
 
     if args.json:
         print(json.dumps(list(trials.values()), indent=2, default=str))

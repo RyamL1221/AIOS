@@ -659,6 +659,11 @@ class MemoryManager:
                     getattr(memory_note, "content", "") or ""
                 ),
                 extraction_tokens=extraction_tokens,
+                # Subtask 11: raw candidate text on every write, including
+                # rejects — the only record of rejected content until the
+                # shadow store (Subtask 12). Used by miss-attribution to
+                # match a missing fact to a write_gate loss.
+                memory_text=getattr(memory_note, "content", "") or "",
             )
         except Exception:  # pragma: no cover - defensive
             pass

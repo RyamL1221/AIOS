@@ -116,7 +116,7 @@ class GoodLogPassesTest(unittest.TestCase):
             for expected in (
                 "required_events", "write_gate_signal", "redundancy_detail",
                 "extraction_tokens", "response_tokens", "reward_range",
-                "store_count_monotonic",
+                "store_count_monotonic", "miss_events",
             ):
                 self.assertIn(expected, names)
 
@@ -260,6 +260,76 @@ class ModeValidationTest(unittest.TestCase):
     def test_bad_mode_raises(self):
         with self.assertRaises(ValueError):
             check_events(good_log("none"), "bogus")
+
+
+def _add_miss_facts_and_events(events, trial_id, n_facts, n_miss,
+                               attribution="write_gate"):
+    """Set trial ``trial_id``'s reward to have ``n_facts`` missing facts
+    and append ``n_miss`` miss events for it."""
+    for e in events:
+        if e.get("event") == "reward" and str(e.get("trial_id")) == trial_id:
+            e["missing_facts"] = [
+                {"fact_id": f"f{i}", "text": f"fact {i}",
+                 "category": "profile_name"}
+                for i in range(n_facts)
+            ]
+    for i in range(n_miss):
+        events.append({
+            "run_id": "r", "trial_id": trial_id, "user_id": "u1",
+            "llm_core": "qwen2.5:7b", "event": "miss",
+            "fact_id": f"f{i}", "fact_text": f"fact {i}",
+            "fact_category": "profile_name", "attribution": attribution,
+            "matched_memory_id": "m", "match_score": 0.9,
+        })
+    return events
+
+
+class MissEventsCheckTest(unittest.TestCase):
+    """The Subtask-11 miss_events invariant: a reward with N missing facts
+    has exactly N valid miss events (and judge-off runs pass trivially)."""
+
+    def _only_failed(self, events, mode):
+        report = check_events(events, mode)
+        return {r.name for r in report.results if not r.passed}
+
+    def test_judge_off_passes(self):
+        # good_log has missing_facts=[] and no miss events → trivially ok.
+        report = check_events(good_log("static"), "static")
+        self.assertTrue(report.ok)
+        me = [r for r in report.results if r.name == "miss_events"][0]
+        self.assertTrue(me.passed)
+
+    def test_matching_miss_events_pass(self):
+        events = good_log("static")
+        _add_miss_facts_and_events(events, "0", n_facts=2, n_miss=2)
+        report = check_events(events, "static")
+        self.assertTrue(
+            report.ok,
+            "; ".join(f"{r.name}:{r.detail}"
+                      for r in report.results if not r.passed),
+        )
+
+    def test_too_few_miss_events_fails_only_miss(self):
+        events = good_log("static")
+        _add_miss_facts_and_events(events, "0", n_facts=2, n_miss=1)
+        self.assertEqual(self._only_failed(events, "static"), {"miss_events"})
+
+    def test_too_many_miss_events_fails_only_miss(self):
+        events = good_log("static")
+        _add_miss_facts_and_events(events, "0", n_facts=1, n_miss=2)
+        self.assertEqual(self._only_failed(events, "static"), {"miss_events"})
+
+    def test_invalid_attribution_fails_only_miss(self):
+        events = good_log("static")
+        _add_miss_facts_and_events(events, "0", n_facts=1, n_miss=1,
+                                   attribution="bogus_category")
+        self.assertEqual(self._only_failed(events, "static"), {"miss_events"})
+
+    def test_miss_without_missing_facts_fails(self):
+        # A miss event but the reward reported zero missing facts.
+        events = good_log("static")
+        _add_miss_facts_and_events(events, "0", n_facts=0, n_miss=1)
+        self.assertEqual(self._only_failed(events, "static"), {"miss_events"})
 
 
 if __name__ == "__main__":

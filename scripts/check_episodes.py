@@ -50,6 +50,18 @@ MODES = ("none", "static", "linucb", "native")
 # Modes in which the gates actually run (so gate signals are populated).
 _GATED_MODES = ("static", "linucb")
 
+# Valid miss-attribution categories (Subtask 11). Mirrors
+# aios.memory.learner.attribution.ATTRIBUTION_CATEGORIES; duplicated here
+# so the checker stays importable without the aios package on the path.
+_VALID_ATTRIBUTIONS = (
+    "injected_unused",
+    "injection_gate",
+    "retrieval_gate",
+    "retrieval_miss",
+    "write_gate",
+    "never_written",
+)
+
 # Events every trial must have at least one of. Extend here.
 REQUIRED_EVENTS = (
     "write",
@@ -347,6 +359,54 @@ def _check_store_count_monotonic(events, mode):
     )
 
 
+def _check_miss_events(events, mode):
+    """Miss-attribution invariant (Subtask 11).
+
+    For each trial whose ``reward`` event carries N missing facts, the
+    trial must have EXACTLY N ``miss`` events, each with a valid
+    ``attribution`` category. A reward with no missing facts must have no
+    miss events. Trials with no reward (or no missing_facts key) and no
+    miss events are vacuously fine — so a run produced WITHOUT the
+    missing-fact judge (the default) passes this check trivially.
+    """
+    by_trial = _by_trial(events)
+    if not by_trial:
+        # No trials: nothing to check (other checks report emptiness).
+        return True, "no trials"
+    bad: List[str] = []
+    checked = 0
+    for tid, evs in by_trial.items():
+        rewards = [e for e in evs if e.get("event") == "reward"]
+        misses = [e for e in evs if e.get("event") == "miss"]
+        # Expected miss count = number of missing_facts on the reward(s).
+        n_expected = 0
+        for r in rewards:
+            n_expected += len(r.get("missing_facts") or [])
+        if n_expected == 0 and not misses:
+            continue  # trivially fine (judge off / no misses)
+        checked += 1
+        if len(misses) != n_expected:
+            bad.append(
+                f"trial {tid!r}: {len(misses)} miss events but reward "
+                f"reported {n_expected} missing facts"
+            )
+        for m in misses:
+            att = m.get("attribution")
+            if att not in _VALID_ATTRIBUTIONS:
+                bad.append(
+                    f"trial {tid!r}: miss event has invalid attribution "
+                    f"{att!r}"
+                )
+    if bad:
+        return False, "; ".join(bad[:5])
+    if checked == 0:
+        return True, "no missing facts in this run (judge off / no misses)"
+    return True, (
+        f"{checked} trial(s) with misses: miss-event count matches "
+        "missing_facts and all categories valid"
+    )
+
+
 # Ordered registry of (name, fn). Extend by appending.
 _CHECKS: List[tuple] = [
     ("required_events", _check_required_events),
@@ -356,6 +416,7 @@ _CHECKS: List[tuple] = [
     ("response_tokens", _check_response_tokens),
     ("reward_range", _check_reward_range),
     ("store_count_monotonic", _check_store_count_monotonic),
+    ("miss_events", _check_miss_events),
 ]
 
 

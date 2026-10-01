@@ -271,6 +271,7 @@ class EpisodeLogger:
         memory_id: Optional[str],
         content_tokens: int,
         extraction_tokens: Optional[Dict[str, Any]] = None,
+        memory_text: Optional[str] = None,
     ) -> None:
         """A write decision at the novelty (add) gate.
 
@@ -280,6 +281,13 @@ class EpisodeLogger:
         extraction usage: fixed-tokenizer ``prompt_tokens`` of the full
         extraction prompt (primary) plus the provider-reported usage
         (secondary).
+
+        ``memory_text`` is the candidate's raw content — recorded on
+        EVERY write, including REJECTED ones (Subtask 11). Until the
+        shadow store exists (Subtask 12), the write event is the only
+        record of rejected content, which miss-attribution needs to match
+        a missing fact to a ``write_gate`` loss. Defaults to ``None`` so
+        callers that don't supply it (and golden captures) are unaffected.
         """
         self._emit("write", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
@@ -288,6 +296,7 @@ class EpisodeLogger:
             "decision": decision, "memory_id": memory_id,
             "content_tokens": content_tokens,
             "extraction_tokens": extraction_tokens,
+            "memory_text": memory_text,
         })
 
     def log_retrieval(
@@ -305,9 +314,11 @@ class EpisodeLogger:
         """Retrieval candidates + gate decision.
 
         Each candidate dict: ``id``, ``score`` (the value the gate
-        compared against, on the gate's scale) and ``raw_cosine`` where
-        available. ``kept_ids`` are the ids the gate kept; ``threshold``
-        is the similarity threshold applied.
+        compared against, on the gate's scale), ``raw_cosine`` where
+        available, and ``text`` (the candidate's content — added in
+        Subtask 11 so miss-attribution can match a missing fact to a
+        retrieved-but-dropped candidate). ``kept_ids`` are the ids the
+        gate kept; ``threshold`` is the similarity threshold applied.
         """
         self._emit("retrieval", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
@@ -416,6 +427,38 @@ class EpisodeLogger:
         self._emit("store_count", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
             "llm_core": llm_core, "stored_count": stored_count,
+        })
+
+    def log_miss(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        fact_id: Optional[str],
+        fact_text: Optional[str],
+        fact_category: Optional[str],
+        attribution: str,
+        matched_memory_id: Optional[str] = None,
+        match_score: Optional[float] = None,
+    ) -> None:
+        """One missing fact attributed to a loss category (Subtask 11).
+
+        Emitted by the attribution subscriber: for each fact the
+        missing-fact judge flagged as relevant-but-absent, exactly one
+        ``miss`` event is written, carrying the loss ``attribution`` (one
+        of ``aios.memory.learner.attribution.ATTRIBUTION_CATEGORIES``) and
+        the matched memory id + score as evidence (both ``None`` for
+        ``never_written``). Off the request path.
+        """
+        self._emit("miss", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "fact_id": fact_id,
+            "fact_text": fact_text, "fact_category": fact_category,
+            "attribution": attribution,
+            "matched_memory_id": matched_memory_id,
+            "match_score": match_score,
         })
 
     def log_usage(
