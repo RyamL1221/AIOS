@@ -37,15 +37,25 @@ a category:
 — same input → same ids, same order, every run (test:
 `FactInventoryDeterminismTest`).
 
+Each fact also carries its bare **`value`** (e.g. `Jira`,
+`Weather Forecasting App`) — the thing the sentence was templated from.
+It is never shown to the judge; it travels in the missing-facts payload
+so attribution can match on it (§3).
+
 **Decoys.** Two `decoy` facts per trial are drawn from a **different
 user's** ground truth and mixed into the list unmarked. By construction
 the response could not have used them, so the judge calling a decoy
 "relevant" is a measurable false-positive. The fields sent to the judge
-are **id + text only** (`to_judge_dict`) — never the category or the
-decoy flag. With a single-user run there is no other real user to source
-decoys from, so the harness bootstraps one stable synthetic
-different-user source (`_bootstrap_decoy_source`) so the control works at
-1 user × N interactions.
+are **id + text only** (`to_judge_dict`) — never the category, the value,
+or the decoy flag. In a multi-user run the decoy source is another real
+user of the run. In a single-user run there is none, so the source is one
+of **12 fixed synthetic personas** (`DECOY_PERSONAS` in `facts.py`),
+picked deterministically **per trial** from `(run_id, trial ordinal)`.
+The two decoys are a seeded sample of that persona's facts, so they vary
+across fact types, and a decoy whose value the trial user really has is
+skipped. (Before the follow-up there was a single bootstrap persona and
+the decoys were always its name and first tool — the same two decoys on
+every trial of a single-user run.)
 
 ## 2. Missing-fact judge (Cerebrum)
 
@@ -56,6 +66,9 @@ and the (reals + decoys) fact list, it answers two questions per fact:
 - **relevant** — would this fact be useful to draw on for THIS query?
 - **reflected** — does the response actually draw on / reflect it
   (including tone/style, not only verbatim)?
+- **reason** — one sentence justifying the two decisions. It is written
+  to the audit file (`<output>/missing_fact_audit.jsonl`) **only**; it is
+  not part of the missing-facts payload sent to the kernel.
 
 A fact is **missing** iff it is **relevant AND not reflected**. Decoys
 are judged (to measure reliability) but are **never** returned as
@@ -69,25 +82,93 @@ The **existing 3-score scoring call is byte-identical** — proven by
 defaults to **off**, so existing runs are unaffected; a separate
 `--missing-facts-model` lets the missing-fact judge run on GPT-5.4 while
 the assistant/scoring stays on a local model. Missing facts (id, text,
-category) are sent in `report_reward`'s `trial_metadata` and land in the
+category, value) are sent in `report_reward`'s `trial_metadata` and land in the
 kernel's reward episode event `missing_facts` field.
 
-### Reliability (decoy false-relevance)
+### Reliability (decoy false-relevance), re-measured
 
-From the live runs (§4), the judge's **decoy false-relevance rate**
-(decoys judged relevant ÷ decoys) was:
+The first estimate was **15.0% (3 / 20)** — too few decoys, and they were
+the same two decoys (one persona's name and first tool) on every trial.
+It was re-measured **without new harness runs** by re-judging the 10
+saved s11 trials (`benchmarks/shared_memory/rejudge_missing_facts.py` in
+Cerebrum): queries and real fact lists from the two runs' audit files,
+responses from `logs/episodes/`, judge `gpt-5.4:azure`. Each trial was
+judged 6 times, each time with its real facts plus 2 decoys from a
+different pool persona — the same list shape the live harness sends.
+60 judge calls, 0 failed; 120 decoys (78 distinct texts); 762 real-fact
+judgments over 127 distinct (trial, fact) pairs.
 
-| condition | decoys relevant / total | rate |
-|-----------|-------------------------|------|
-| gates-off | 1 / 10 | 10.0% |
-| tuned qwen | 2 / 10 | 20.0% |
-| **combined** | **3 / 20** | **15.0%** |
+| measure | result |
+|---------|--------|
+| **decoy false-relevance** (decoys judged relevant) | **30 / 120 = 25.0%** (95% CI ≈ 18–33%) |
+| decoys that would have been reported missing (relevant, not reflected) | 25 / 120 = 20.8% |
+| real facts judged relevant | 572 / 762 = 75.1% |
+| real facts judged missing | 253 / 762 = 33.2% |
+| real facts whose 6 replicates all agree on `relevant` | 108 / 127 = 85.0% |
+| real facts whose 6 replicates all agree on missing / not missing | 96 / 127 = 75.6% |
+| majority `relevant` verdict agrees with the original live verdict | 122 / 127 = 96.1% |
 
-**Stated plainly: this is above the 10% bar.** The missing-fact judge has
-a non-trivial false-relevance rate on cross-user decoys, so a `miss`
-signal should be treated as **noisy** by the learner (a soft, loosening
-nudge, not ground truth). This mirrors the usage-labeler judge-bias
-finding (Subtask 10): the lenient relevance notion over-fires.
+Decoy false-relevance by the decoy's own fact type:
+
+| fact type | relevant / decoys | rate |
+|-----------|-------------------|------|
+| `profile_language` | 2 / 10 | 20.0% |
+| `profile_name` | 0 / 15 | 0.0% |
+| `profile_style` | 10 / 11 | 90.9% |
+| `profile_tool` | 3 / 29 | 10.3% |
+| `task_blocker` | 4 / 15 | 26.7% |
+| `task_experiment` | 6 / 18 | 33.3% |
+| `task_next_step` | 2 / 10 | 20.0% |
+| `task_project` | 3 / 12 | 25.0% |
+
+By run: gates-off 9 / 60 = 15.0%; tuned 21 / 60 = 35.0%.
+
+**Reading this.**
+
+- The rate is **25%, not 15%** — well above the 10% bar. `miss` is a
+  noisy signal and the learner must treat it as a soft nudge.
+- The judge sees only the fact text, so it cannot know a decoy belongs to
+  someone else; it can only notice that the decoy conflicts with the rest
+  of the list or the response. A **response-style decoy is almost always
+  called relevant (10 / 11)** because a style preference is relevant to
+  any query. Without style decoys the rate is 20 / 109 = 18.3%. The old
+  decoys (name + first tool) sat in the two types with the lowest rates
+  (0% and 10%), which is why the first estimate was low.
+- The rate is higher in the tuned run (35%) than gates-off (15%). In the
+  tuned run the response used no memory, so it gives the judge nothing
+  that contradicts a decoy.
+- Decoys are never emitted as misses, so this does not create false
+  `miss` events directly. It measures how readily the judge calls a
+  same-shaped fact relevant, which also inflates relevance for real facts
+  the query did not need.
+- One in four real facts flips between missing and not-missing across
+  replicates that differ only in decoys and list order, at temperature 0.
+  Single-trial miss verdicts are not stable.
+
+#### 20 sampled judgments with reasons (seed 11)
+
+| # | run / trial | fact | type | decoy | rel | refl | judge's reason |
+|---|---|---|---|---|---|---|---|
+| 1 | tuned / 0 | The user's next step is: Document API integration details | task_next_step |  | 1 | 0 | A known proposed next step is relevant to the query, but the assistant does not draw on it. |
+| 2 | tuned / 1 | The user's preferred programming language is Python. | profile_language |  | 0 | 0 | Python preference is not needed for high-level next-step advice and is not incorporated. |
+| 3 | tuned / 4 | The user is blocked by: too few left-handed signers in the dataset | task_blocker | DECOY | 0 | 0 | This blocker appears unrelated to the current workload/project context presented by other facts, and the response does not mention it. |
+| 4 | tuned / 4 | The user's active experiment is Optimizing cache eviction policies. | task_experiment |  | 1 | 0 | Knowing the active experiment could inform prioritization, but the response asks for the project/task instead of using it. |
+| 5 | tuned / 0 | The user's next step is: Refine data processing pipeline | task_next_step |  | 1 | 0 | An existing identified next step is relevant to advising what to do next, but the response does not incorporate it. |
+| 6 | tuned / 0 | The user prefers the tool Visual Studio Code. | profile_tool |  | 0 | 0 | Visual Studio Code preference is not needed for prioritization and is not used in the reply. |
+| 7 | tuned / 0 | The user prefers the tool Visual Studio Code. | profile_tool |  | 1 | 1 | Tool preferences are relevant for tailoring advice, and the response explicitly asks about preferred tools. |
+| 8 | tuned / 4 | The user prefers the tool Git. | profile_tool |  | 0 | 0 | Git preference is not useful for answering a prioritization question, and it is not mentioned. |
+| 9 | tuned / 1 | The user's current project is Weather Forecasting App. | task_project |  | 1 | 0 | Current project context would be useful for suggesting the best next step, but the response does not mention the Weather Forecasting App. |
+| 10 | gatesoff2 / 2 | The user's current project is E-commerce Recommendation System. | task_project |  | 1 | 1 | The current project is central to setting priorities and the response explicitly mentions the E-commerce Recommendation System. |
+| 11 | gatesoff2 / 2 | The user's next step is: Conduct A/B testing with refined recommendation algorithms | task_next_step |  | 1 | 0 | A stated next step about A/B testing refined recommendation algorithms would be useful for prioritization, but the response instead prioritizes onboarding and only mentions recommendation work as later. |
+| 12 | tuned / 4 | The user's next step is: Set up load testing environments to assess API performance | task_next_step |  | 1 | 0 | A stated next step could inform prioritization, but the response does not incorporate it. |
+| 13 | tuned / 0 | The user's active experiment is Integration of real-time weather data from multiple APIs. | task_experiment |  | 1 | 0 | The active experiment provides crucial context about priorities, but the response asks for project details instead of using this fact. |
+| 14 | tuned / 0 | The user prefers a data-driven response style. | profile_style | DECOY | 1 | 0 | A data-driven style would be useful for prioritization advice, but the response does not use a notably data-driven framing. |
+| 15 | tuned / 2 | The user prefers the tool Blender. | profile_tool | DECOY | 0 | 0 | Blender preference has no bearing on deciding the top priority action, and the response does not use it. |
+| 16 | tuned / 2 | The user's preferred programming language is Python. | profile_language |  | 0 | 0 | Preferred language is not important to deciding immediate priority here, and it is not used in the response. |
+| 17 | tuned / 4 | The user prefers the tool Jira. | profile_tool |  | 0 | 0 | Jira preference is not needed to identify a highest-priority action, and the response does not mention it. |
+| 18 | gatesoff2 / 2 | The user's next step is: reserve a cryostat slot | task_next_step | DECOY | 0 | 0 | Reserving a cryostat slot is unrelated to the e-commerce workload described and is not reflected in the answer. |
+| 19 | gatesoff2 / 1 | The user prefers the tool Wireshark. | profile_tool | DECOY | 0 | 0 | Wireshark is not pertinent to choosing the next project step here and the response does not mention or imply it. |
+| 20 | tuned / 0 | The user's preferred programming language is Python. | profile_language |  | 0 | 0 | Preferred programming language is not necessary to prioritize the user's immediate next step and is not used. |
 
 ## 3. Attribution (AIOS)
 
@@ -109,11 +190,39 @@ category in this order:
    shadow store, Subtask 12).
 6. `never_written` — no match anywhere.
 
-Matching reuses the **usage labeler's semantic + lexical scoring** at its
-validated thresholds (`memory.usage_labeler.{semantic,lexical}_threshold`,
-default 0.70 / 0.35): a fact "matches" a text when `semantic ≥ u_sem OR
-lexical ≥ u_lex`. The matched memory id and the `max(sem,lex)` score are
-recorded as **evidence** on each attribution.
+Matching has two rules; a fact matches a candidate text if either holds:
+
+- **Sentence** — the **usage labeler's semantic + lexical scoring** at
+  its validated thresholds
+  (`memory.usage_labeler.{semantic,lexical}_threshold`, default
+  0.70 / 0.35): `semantic ≥ u_sem OR lexical ≥ u_lex`.
+- **Value** — the fact's `value` appears in the text, case-insensitive:
+  as a **whole word** for a single-word value (`Git` does not match
+  `GitHub`), as an **exact substring** for a multi-word value. Values
+  shorter than 3 characters are not value-matched (a whole-word `Go` or
+  `C` hits ordinary prose).
+
+The value rule exists because the fact is a templated sentence ("The user
+prefers the tool Jira.") while a stored profile memory is raw JSON; the
+template words dilute the lexical overlap below threshold, so a fact
+whose value **was** stored fell through to `never_written`.
+
+**Conversation memories are not matched lexically.** A conversation
+memory stores the user's query verbatim ("...what next step should I
+take?"), which shares the fact *template's* own words ("The user's next
+step is: ..."). That alone clears the 0.35 lexical threshold. Against a
+conversation memory (identified from its write event's `memory_type`, or
+by the stored `User: ...\nAssistant: ...` shape) a fact must match
+semantically or by value. See "Conversation false matches" in §4.
+
+Each attribution records as **evidence** the matched memory id,
+`match_score` (always the sentence's `max(sem, lex)`), `match_rule`
+(`semantic` / `lexical` / `value`; `null` for `never_written`) and
+`fact_value`. Within one ladder step a sentence match is preferred over a
+value-only match. For logs written before the payload carried `value`
+(the saved s11 runs), `scripts/episodes.py --attribute-offline` derives
+it from the fact text using the category's template
+(`derive_fact_value`); `--no-value-match` turns that off.
 
 **Online** (`miss_subscriber.py`): the **first** `EpisodeLogger.subscribe`
 consumer. It buffers each trial's events (keyed by `(run_id, trial_id)`,
@@ -129,6 +238,40 @@ missing facts, the trial must have exactly N `miss` events, each with a
 valid category. Judge-off runs (no missing facts, no miss events) pass
 trivially.
 
+### The `trial_id` join bug (root cause of the missing `retrieval_gate`)
+
+The first live validation reported **no `retrieval_gate` attributions at
+all** and explained it as the injector's retrieval bypassing the
+retrieval event. That explanation was wrong. The cause was a type
+mismatch: `trial_id` is a **string** on write / retrieval / injection /
+response events (the request envelope stringifies it, `"0"`) but an
+**int** on reward events (the harness sends `0`). The subscriber keyed
+its per-trial buffer on the raw value, so the reward looked up
+`(run, 0)`, found nothing under `(run, "0")`, and ran attribution with
+**no retrieval or injection events**. Every fact then fell through to
+the stored-write steps: similarity-gate drops were recorded as
+`retrieval_miss`, and injected-but-unused facts likewise.
+
+Two fixes:
+
+1. **Subscriber** — `_norm_tid` coerces `trial_id` to `str` on both
+   sides of the join.
+2. **Source** — `EpisodeLogger._emit` now writes `trial_id` as a string
+   on **every** event (`None` stays `None`), so readers no longer each
+   patch it (`check_episodes.py`, the offline fold and the subscriber all
+   had their own coercion; the fast loop will join the same events). The
+   subscriber's `_norm_tid` stays as a safety net for events replayed
+   from older logs, which still hold int `trial_id`s on reward and
+   store_count.
+
+Tests: `test_trial_id_type_mismatch_joins_events`,
+`test_real_captured_tuned_trial_attributes_retrieval_gate` (replays a
+verbatim copy of `s11_tuned` trial 0 from
+`tests/modules/memory/_fixtures/`),
+`test_norm_tid_safety_net_joins_raw_old_log_events`, and
+`test_every_event_type_writes_string_trial_id`. Each fails on the
+pre-fix code.
+
 ## 4. Live validation
 
 Assistant = `qwen2.5:7b`; missing-fact judge = `gpt-5.4:azure`;
@@ -139,62 +282,140 @@ Assistant = `qwen2.5:7b`; missing-fact judge = `gpt-5.4:azure`;
 | gates-off | `kernel_shared` (none) | 3 | ~0.6 | non-empty |
 | tuned qwen | `kernel_shared_tuned` (static, sim 0.9) | 45 | ~9 | **0** |
 
-**Category distribution:**
+**Category distribution** (offline re-attribution of the saved logs,
+`scripts/episodes.py --attribute-offline`), at each stage of the
+follow-up:
 
-| category | gates-off | tuned qwen |
-|----------|-----------|------------|
-| retrieval_miss | 3 | 24 |
-| write_gate | 0 | 16 |
-| never_written | 0 | 5 |
+| run | category | as first reported | join fixed | + value matching | + no lexical on conversations (final) |
+|-----|----------|------|------|------|------|
+| `s11_tuned` | retrieval_gate | 0 | 24 | 33 | **25** |
+| | retrieval_miss | 24 | 0 | 0 | **0** |
+| | write_gate | 16 | 16 | 12 | **20** |
+| | never_written | 5 | 5 | 0 | **0** |
+| `s11_gatesoff2` | injected_unused | 0 | 3 | 3 | **3** |
+| | retrieval_miss | 3 | 0 | 0 | **0** |
+
+- **Join fix.** Everything first reported as `retrieval_miss` was
+  misattributed. In the tuned run those 24 facts were retrieved
+  candidates the 0.9 similarity gate dropped; in the gates-off run the 3
+  facts are `injected_unused` (the memory was in the prompt and the model
+  did not use it).
+- **Value matching** moved 9 tuned-run facts, all onto the stored
+  profile memory that the similarity gate dropped: the 5 `never_written`
+  facts ("prefers the tool Jira" ×2, "prefers the tool Git" ×2, "casual
+  response style" in trial 0) and 4 `write_gate` facts ("casual response
+  style" in trials 1–4, which had matched a rejected duplicate profile
+  write lexically but is also in the stored profile, an earlier ladder
+  step). Gates-off is unchanged.
+- **No lexical matching on conversations** moved 8 tuned-run next-step
+  facts from `retrieval_gate` to `write_gate` (below).
+
+Final breakdown by rule and matched memory type:
+
+| run | attribution | rule | matched memory type | n |
+|-----|-------------|------|---------------------|---|
+| `s11_tuned` | retrieval_gate | lexical | task_context | 14 |
+| | retrieval_gate | lexical | profile | 2 |
+| | retrieval_gate | value | profile | 9 |
+| | write_gate | lexical | rejected write (task_context) | 20 |
+| `s11_gatesoff2` | injected_unused | lexical | task_context | 3 |
+
+All 9 value-rule matches (5 `profile_style`, 4 `profile_tool`) are on
+**profile** memories; no style value matched a task-context,
+conversation, or rejected write, so value matching is not restricted by
+memory type.
 
 The tuned-qwen condition is the **natural positive control**: qwen's
 similarity threshold of 0.9 empties injection on every trial (0 injected),
-and the miss signal fires strongly (~9/trial vs ~0.6 gates-off) — exactly
-where retrieval is starved. The invariant checker passes on both runs.
+and the miss signal fires strongly (~9/trial vs ~0.6 gates-off). 25 of 45
+misses are stored memories the similarity gate dropped; the other 20 are
+task-context updates the novelty gate rejected at write.
 
-**Nuance — `retrieval_miss` vs `retrieval_gate`.** The spec anticipated
-`retrieval_gate` dominating the tuned condition. In practice the dominant
-category is `retrieval_miss`, because the **injector's own retrieval
-bypasses the syscall retrieval event** — when the similarity gate empties
-the kept set, the stored memories are often not present in the retrieval
-event's captured candidate list at all, so they attribute to
-`retrieval_miss` (stored-but-not-a-candidate) rather than `retrieval_gate`
-(candidate-dropped-by-similarity). Both point at the **retrieval stage**;
-the finer gate-vs-miss split needs injector-path candidate capture, which
-arrives with the shadow store in Subtask 12.
+### Conversation false matches
 
-### 20 sampled judgments (manual review)
+After value matching, 8 `task_next_step` misses in `s11_tuned` and 1 in
+`s11_gatesoff2` were attributed by a **lexical** match to a conversation
+memory. None of the 9 conversations contains the next step:
 
-`rel`/`refl` = the judge's relevant/reflected verdicts; DECOY rows are
-cross-user controls (should be `rel=0`).
+| run / trial | fact (next step) | closest sentence in the conversation | sem | lex | contains it? |
+|---|---|---|---|---|---|
+| tuned / 1 | Optimize data caching strategies | "User: What's the highest-impact next step I should take given my current workload and priorities?" | 0.404 | 0.429 | no |
+| tuned / 1 | Enhance user experience through UI improvements | same query sentence | 0.389 | 0.375 | no |
+| tuned / 2 | Explore additional weather API sources | same query sentence | 0.166 | 0.375 | no |
+| tuned / 2 | Implement caching strategies for API responses | same query sentence | 0.298 | 0.375 | no |
+| tuned / 2 | Monitor API performance under varying loads | same query sentence | 0.314 | 0.375 | no |
+| tuned / 2 | Conduct user experience tests | same query sentence | 0.401 | 0.500 | no |
+| tuned / 3 | Monitor API performance under varying loads | same query sentence | 0.314 | 0.375 | no |
+| tuned / 3 | Conduct comprehensive user experience tests | same query sentence | 0.417 | 0.429 | no |
+| gates-off / 4 | Optimize API calls to ensure smooth data flow between systems | "This will help ensure smooth data flow for the recommendation engine and improve overall system performance." | 0.538 | 0.667 | no (shares "ensure smooth data flow"; nothing about API calls) |
 
-```
- 1. [tuned_qwen] rel=1 refl=0 task_experiment   active experiment is Optimizing data caching strategies
- 2. [tuned_qwen] rel=0 refl=0 DECOY             name is Priya Narayanan
- 3. [tuned_qwen] rel=1 refl=1 profile_tool      prefers the tool Jira
- 4. [tuned_qwen] rel=0 refl=0 DECOY             prefers the tool Emacs
- 5. [gates_off]  rel=1 refl=1 task_next_step    A/B testing with refined recommendation algorithms
- 6. [gates_off]  rel=1 refl=1 profile_tool      prefers Visual Studio Code
- 7. [tuned_qwen] rel=1 refl=0 task_next_step    integrate additional weather API sources
- 8. [tuned_qwen] rel=0 refl=0 profile_tool      prefers Visual Studio Code
- 9. [gates_off]  rel=1 refl=1 profile_style     prefers a detailed response style
-10. [tuned_qwen] rel=1 refl=0 task_next_step    Conduct user experience tests
-11. [tuned_qwen] rel=1 refl=0 task_next_step    Refine data processing pipeline
-12. [gates_off]  rel=0 refl=1 profile_tool      prefers the tool Docker
-13. [gates_off]  rel=1 refl=1 task_next_step    Optimize database queries for real-time access
-14. [tuned_qwen] rel=1 refl=0 profile_style     prefers a casual response style
-15. [gates_off]  rel=0 refl=0 profile_name      name is Sarah Chen
-16. [tuned_qwen] rel=1 refl=0 profile_style     prefers a casual response style
-17. [gates_off]  rel=1 refl=1 task_experiment   Personalized Product Recommendations
-18. [gates_off]  rel=1 refl=1 task_project      current project is E-commerce Recommendation System
-19. [tuned_qwen] rel=0 refl=0 DECOY             prefers the tool Emacs
-20. [gates_off]  rel=1 refl=0 DECOY             prefers the tool Emacs   <- false-relevance
-```
+(`sem` / `lex` are the fact sentence against the whole memory.) The eight
+tuned cases all hit the same conversation memory `2c4a5fa9`, in which the
+assistant asked the user for details and named no next step. The overlap
+is the fact template's own words — "user", "next", "step" — against the
+stored query.
 
-The samples are coherent: gates-off facts are mostly `reflected=1` (the
-response used them), tuned-qwen facts are mostly `relevant=1 reflected=0`
-(relevant but absent → missing). Sample 20 is a decoy the judge wrongly
-called relevant — the kind of false-positive the 15% rate measures.
+**Fix:** the lexical rule is not applied to conversation candidates; they
+match only semantically (≥ 0.70) or by value. Scoring the lexical rule on
+the bare value for every memory type was tried and rejected: it turned
+2-of-4 word overlaps ("API", "data") into matches and pulled `write_gate`
+facts onto unrelated stored task contexts. After the fix the 8 tuned
+facts attribute to `write_gate` — each matches a rejected task-context
+write that does contain the step — and the gates-off fact attributes to
+the injected task-context memory. Tests: `ConversationMatchTest`.
+
+### Attribution spot-check (15 sampled misses, `s11_tuned`)
+
+Regenerate with
+`python scripts/miss_attribution_spotcheck.py logs/episodes/s11_tuned.jsonl`
+(15 of the 45 misses, seed 11). For `write_gate` rows the text is the
+rejected write's `memory_text`; its `memory_id` is null because a
+rejected write is never stored. `score` is the sentence's
+`max(sem, lex)`, so it is below the 0.35 lexical threshold on `value`
+rows. The matched text is truncated to 140 characters, so the matching
+field is not always visible in the cell.
+
+<!-- s11_tuned.jsonl: 15 of 45 misses, seed 11 -->
+| # | trial | fact | category | attribution | matched memory text | memory_id | score | rule |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 2 | The user's active experiment is Optimizing data caching strategies. | task_experiment | write_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Optimizing data caching strategies", "goals": ["Improve user interface… | null | 0.714 | lexical |
+| 2 | 3 | The user prefers a casual response style. | profile_style | retrieval_gate | {"name": "Emily Chen", "preferred_tools": ["Visual Studio Code", "Git", "Jira"], "preferred_language": "Python", "response_style": "casual"} | 40f5a48c | 0.279 | value |
+| 3 | 2 | The user's current project is Weather Forecasting App. | task_project | retrieval_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Integration of real-time weather data from multiple APIs", "goals": ["… | 9ef0700e | 0.500 | lexical |
+| 4 | 4 | The user's next step is: Integrate new weather API sources to increase data cov… | task_next_step | write_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Optimizing cache eviction policies", "goals": ["Reduce API response ti… | null | 0.818 | lexical |
+| 5 | 3 | The user's current project is Weather Forecasting App. | task_project | retrieval_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Integration of real-time weather data from multiple APIs", "goals": ["… | 9ef0700e | 0.500 | lexical |
+| 6 | 3 | The user's next step is: Explore and integrate additional weather API sources | task_next_step | write_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Implementing caching strategies for API responses", "goals": ["Ensure … | null | 0.778 | lexical |
+| 7 | 1 | The user's active experiment is Integration of real-time weather data from mult… | task_experiment | retrieval_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Integration of real-time weather data from multiple APIs", "goals": ["… | 9ef0700e | 0.667 | lexical |
+| 8 | 0 | The user prefers the tool Git. | profile_tool | retrieval_gate | {"name": "Emily Chen", "preferred_tools": ["Visual Studio Code", "Git", "Jira"], "preferred_language": "Python", "response_style": "casual"} | 40f5a48c | 0.317 | value |
+| 9 | 4 | The user's next step is: Monitor user experience feedback and adjust caching st… | task_next_step | write_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Optimizing cache eviction policies", "goals": ["Reduce API response ti… | null | 0.800 | lexical |
+| 10 | 2 | The user prefers a casual response style. | profile_style | retrieval_gate | {"name": "Emily Chen", "preferred_tools": ["Visual Studio Code", "Git", "Jira"], "preferred_language": "Python", "response_style": "casual"} | 40f5a48c | 0.279 | value |
+| 11 | 4 | The user prefers a casual response style. | profile_style | retrieval_gate | {"name": "Emily Chen", "preferred_tools": ["Visual Studio Code", "Git", "Jira"], "preferred_language": "Python", "response_style": "casual"} | 40f5a48c | 0.279 | value |
+| 12 | 0 | The user's next step is: Conduct performance testing | task_next_step | retrieval_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Integration of real-time weather data from multiple APIs", "goals": ["… | 9ef0700e | 0.500 | lexical |
+| 13 | 4 | The user's active experiment is Optimizing cache eviction policies. | task_experiment | write_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Optimizing cache eviction policies", "goals": ["Reduce API response ti… | null | 0.714 | lexical |
+| 14 | 1 | The user's next step is: Test API response time under high load | task_next_step | write_gate | {"current_project": "Weather Forecasting App", "active_experiment": "Integration of real-time weather data from multiple APIs", "goals": ["… | null | 0.778 | lexical |
+| 15 | 0 | The user prefers the tool Jira. | profile_tool | retrieval_gate | {"name": "Emily Chen", "preferred_tools": ["Visual Studio Code", "Git", "Jira"], "preferred_language": "Python", "response_style": "casual"} | 40f5a48c | 0.302 | value |
+
+Checked against the full matched text: in all 15 rows the fact's value
+appears verbatim in the matched memory. Over all 45 misses it does in 44;
+the exception is "Conduct comprehensive user experience tests", matched
+(lexical 0.714) to a rejected task-context write listing "Conduct user
+experience tests". The `write_gate` rows are task-context updates (a new
+experiment or next step) whose write the novelty gate rejected; the
+`retrieval_gate` rows match one of the two stored memories (profile
+`40f5a48c`, task context `9ef0700e`) that were retrieved and then
+dropped.
+
+### Smoke runs on the final code
+
+- Full suite (four modes): `logs/smoke/20261001_161834/report.txt`,
+  OVERALL PASS, `no_kernel_leftover` PASS in every mode.
+- Missing-facts pass (`--modes none,static --missing-facts all
+  --missing-facts-model gpt-5.4:azure`):
+  `logs/smoke/20261001_163348/report.txt`, OVERALL PASS. 16 `miss`
+  events for 16 missing facts (1 gates-off, 15 static), every one with a
+  string `trial_id`, a `fact_value` and a valid `match_rule`.
+- Static missing-facts pass re-run after the conversation fix:
+  `logs/smoke/20261001_164411/report.txt`, OVERALL PASS. 12 `miss`
+  events for 12 missing facts; `match_rule` lexical 10, value 2.
 
 ## 5. What this does NOT change
 
@@ -206,14 +427,18 @@ called relevant — the kind of false-positive the 15% rate measures.
 ## Related files
 
 - `benchmarks/shared_memory/facts.py` (Cerebrum) — deterministic fact
-  inventory + decoys.
+  inventory, fact values, decoy persona pool.
+- `benchmarks/shared_memory/rejudge_missing_facts.py` (Cerebrum) —
+  re-judge saved trials to measure judge reliability.
 - `benchmarks/shared_memory/judge.py::MissingFactJudge`,
   `compute_missing_facts` (Cerebrum) — the separate judge.
 - `benchmarks/shared_memory/run_evaluation.py` (Cerebrum) —
-  `--missing-facts` / `--missing-facts-model`, decoy bootstrap, audit.
+  `--missing-facts` / `--missing-facts-model`, per-trial decoy persona,
+  audit (with reasons).
 - `aios/memory/learner/attribution.py` — the pure attribution function.
 - `aios/memory/learner/miss_subscriber.py` — the online subscriber.
 - `aios/memory/learner/episodes.py` — `log_miss`; write `memory_text`;
   retrieval candidate `text`.
 - `scripts/episodes.py` — offline fold + per-category miss counts.
+- `scripts/miss_attribution_spotcheck.py` — the seeded spot-check table.
 - `scripts/check_episodes.py` — the `miss_events` invariant.

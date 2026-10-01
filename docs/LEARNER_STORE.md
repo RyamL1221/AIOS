@@ -51,7 +51,7 @@ at v1). Five data tables, one per learner concern:
 
 | Table | Primary key | Fields | Why it exists / who uses it |
 |-------|-------------|--------|------------------------------|
-| `memory_stats` | `(namespace, memory_id)` | `llm_core`, `fact_type`, `memory_type`, `written_trial_id`, counters `retrieved` / `injected` / `used` / `missing_piece`, `created_at`, `last_used_at`, `hot` | Per-memory lifecycle counters. Feeds the learner's per-memory value estimate; `merge_memory_stats` supports the Subtask-17 memory dedup/merge pass. |
+| `memory_stats` | `(namespace, memory_id)` | `llm_core`, `fact_type`, `memory_type`, `written_trial_id`, counters `retrieved` / `injected` / `used` / `missing_piece`, `created_at`, `last_used_at`, `hot` | Per-memory lifecycle counters. Feeds the learner's per-memory value estimate; `merge_memory_stats` supports the Subtask-18 memory dedup/merge pass. |
 | `fact_type_stats` | `(namespace, llm_core, fact_type)` | counters `written` / `used` / `missed_due_to_reject`, `tau` (nullable) | Per-(model, fact-type) aggregates plus the current learned threshold `tau`. Drives per-fact-type threshold learning (the write-gate learner). |
 | `pair_stats` | `(namespace, llm_core, sim_bin)` | `pairs_co_injected`, `second_also_used` | Redundancy co-injection counts, binned by MiniLM cosine similarity in `SIM_BIN_WIDTH = 0.02` bins (`sim_bin(0.734) == 36`). Drives the redundancy gate's learned curve. |
 | `skip_dataset` | `(namespace, trial_id)` | `llm_core`, `features` (JSON), `label`, `created_at` | One training row per trial: feature vector + label (was any retrieved memory used). Training set for the retrieval-skip model. |

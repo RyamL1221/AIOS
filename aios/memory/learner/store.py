@@ -11,7 +11,7 @@ WHAT IT HOLDS (one table per concern, all rows scoped by ``namespace``):
 * ``memory_stats``      — per-memory lifecycle counters (retrieved /
   injected / used / missing_piece), fact/memory type, the trial that
   wrote it, timestamps, and a "hot" flag. Used by the learner's
-  per-memory value estimate and by the Subtask-17 merge/dedup pass.
+  per-memory value estimate and by the Subtask-18 merge/dedup pass.
 * ``fact_type_stats``   — per-(llm_core, fact_type) aggregate counters
   (written / used / missed_due_to_reject) plus the current learned
   threshold ``tau`` (nullable). Drives per-fact-type threshold learning.
@@ -707,7 +707,7 @@ class LearnerStore:
         dest_id: str,
         namespace: Optional[str] = None,
     ) -> None:
-        """Merge several memories' stats into one (Subtask 17 dedup).
+        """Merge several memories' stats into one (Subtask 18 dedup).
 
         Sums the four counters across ``source_ids`` + ``dest_id`` into
         ``dest_id``, keeps the EARLIEST ``created_at`` and the LATEST

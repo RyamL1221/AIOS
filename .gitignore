@@ -221,6 +221,7 @@ Cerebrum/*
 
 # ignore Kiro
 /.kiro
+/CLAUDE.md
 
 # mem0
 /.mem0
