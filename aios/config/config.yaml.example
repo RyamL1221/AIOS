@@ -120,7 +120,7 @@ memory:
   usage_labeler:
     enabled: true
     semantic_threshold: 0.70
-    lexical_threshold: 0.40
+    lexical_threshold: 0.35
 
   # Personalization settings (all opt-in, disabled by default)
   # auto_extract: saves conversation turns as memories after each chat LLM call

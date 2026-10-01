@@ -33,15 +33,21 @@ _FIXTURE = os.path.join(
     _REPO_ROOT, "tests", "fixtures", "usage_labels.jsonl"
 )
 
-# Recorded chosen-point agreement from the Subtask-10 negatives-inclusive
-# GPT-5.4 validation: at u_sem=0.70, u_lex=0.40 the labeler's BALANCED
-# ACCURACY vs the construction-truth labels is ≈0.788 on 721 pairs
-# (349 positives + 372 constructed negatives). Balanced accuracy — not
-# F1 — is the regression metric because the negatives make the classes
-# roughly balanced; F1 alone was base-rate-dominated in Subtask 9. The
-# tolerance allows a small MiniLM/tokenizer drift while still catching a
-# real degradation (and an always-"used" labeler, at 0.5, fails it).
-_RECORDED_BAL_ACC = 0.788
+# Recorded chosen-point agreement from the Subtask-10 HELD-OUT
+# GPT-5.4 validation. Hard negatives were dropped (invalid in gates-off
+# data); the remaining 664 pairs (349 positives + 315 different-user
+# controls) are split 70/30 stratified by (model, memory_type). At the
+# thresholds chosen on the 70% TRAIN split (u_sem=0.70, u_lex=0.35) the
+# labeler's BALANCED ACCURACY vs the construction-truth labels is ≈0.826
+# on the HELD-OUT 30% TEST split (n=200). Balanced accuracy — not F1 — is
+# the regression metric because the negatives make the classes roughly
+# balanced; F1 alone was base-rate-dominated in Subtask 9. The tolerance
+# allows a small MiniLM/tokenizer drift while still catching a real
+# degradation (and an always-"used" labeler, at 0.5, fails it).
+#
+# The regression is evaluated on the fixture's ``split == "test"`` rows
+# only, matching how the value was recorded.
+_RECORDED_BAL_ACC = 0.826
 _BAL_ACC_TOLERANCE = 0.05
 
 
@@ -242,6 +248,12 @@ class FixtureRegressionTest(unittest.TestCase):
         rows = [json.loads(x) for x in open(_FIXTURE) if x.strip()]
         return rows
 
+    def _test_rows(self, rows):
+        """The held-out 30% split the recorded value was measured on.
+        Falls back to all rows if the fixture predates the split field."""
+        held = [r for r in rows if r.get("split") == "test"]
+        return held or rows
+
     def _thresholds(self):
         try:
             from aios.config.config_manager import config as _cfg
@@ -249,9 +261,9 @@ class FixtureRegressionTest(unittest.TestCase):
                 "usage_labeler", {}
             ) or {}
             return (float(ul.get("semantic_threshold", 0.70)),
-                    float(ul.get("lexical_threshold", 0.40)))
+                    float(ul.get("lexical_threshold", 0.35)))
         except Exception:
-            return 0.70, 0.40
+            return 0.70, 0.35
 
     def test_fixture_has_positives_and_enough_negatives(self):
         if not os.path.exists(_FIXTURE):
@@ -263,15 +275,21 @@ class FixtureRegressionTest(unittest.TestCase):
             len(negs), 150,
             "fixture must include >= 150 constructed negatives",
         )
-        # Both negative sources are present.
+        # Positives + different-user controls are present; hard negatives
+        # were dropped (invalid in gates-off data — see the validate
+        # script docstring).
         srcs = {r.get("source") for r in rows}
         self.assertIn("positive", srcs)
         self.assertIn("diff_user", srcs)
+        self.assertNotIn("hard_neg", srcs)
+        # The 70/30 held-out split is recorded on every row.
+        splits = {r.get("split") for r in rows}
+        self.assertEqual(splits, {"train", "test"})
 
     def test_balanced_accuracy_within_tolerance(self):
         if not os.path.exists(_FIXTURE):
             self.skipTest("usage_labels.jsonl fixture not present")
-        rows = self._load()
+        rows = self._test_rows(self._load())
         u_sem, u_lex = self._thresholds()
         truth = [_fixture_truth(r) for r in rows]
         pred = [
@@ -283,8 +301,8 @@ class FixtureRegressionTest(unittest.TestCase):
             bal, _RECORDED_BAL_ACC - _BAL_ACC_TOLERANCE,
             f"usage-labeler balanced accuracy regressed: {bal:.4f} < "
             f"{_RECORDED_BAL_ACC - _BAL_ACC_TOLERANCE:.4f} "
-            f"(recorded {_RECORDED_BAL_ACC} at u_sem={u_sem}, "
-            f"u_lex={u_lex})",
+            f"(recorded {_RECORDED_BAL_ACC} on the held-out test split "
+            f"at u_sem={u_sem}, u_lex={u_lex})",
         )
 
     def test_always_used_labeler_fails_the_regression(self):
@@ -294,7 +312,7 @@ class FixtureRegressionTest(unittest.TestCase):
         # discrimination, not the base rate.
         if not os.path.exists(_FIXTURE):
             self.skipTest("usage_labels.jsonl fixture not present")
-        rows = self._load()
+        rows = self._test_rows(self._load())
         truth = [_fixture_truth(r) for r in rows]
         always_used = [True] * len(rows)
         bal = _balanced_accuracy(always_used, truth)
