@@ -68,6 +68,7 @@ links the subtask's design/report doc.
 | 8 | **Run-scoped JSONL episode log** (`aios/memory/learner/episodes.py`) — one line per event (write/retrieval/injection/response/reward/store_count), `run_id`-scoped, fixed-tiktoken token convention. Off the request path. | done | `docs/EPISODE_LOG.md` |
 | 9 | **Dev monitoring (this subtask).** Episode invariant checker + end-to-end smoke suite + this status tracker + subtask tags. No behavior change. | done | this file; `scripts/e2e_smoke.py`, `scripts/check_episodes.py` |
 | 10 | **Usage labeler + held-out validation.** Post-response usage labeler (`aios/memory/learner/usage.py`); held-out 70/30 validation with known negatives; decision (g) gate re-search grids. | done | `docs/USAGE_LABELER.md` |
+| 11 | **Missing-fact judge + miss attribution.** The second (loosening) learning signal: a separate GPT-5.4 judge finds relevant-but-absent facts; `attribute_misses` assigns each to where it was lost (never_written → injected_unused); the first `EpisodeLogger.subscribe` consumer emits `miss` events. No change to the 3 scores/prompt, gates, or injected content. | done | `docs/MISS_ATTRIBUTION.md` |
 
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
 
@@ -126,6 +127,27 @@ links the subtask's design/report doc.
   `40480b6`, `568d4fe`). Tests: `test_usage_labeler.py`,
   `test_check_episodes.py`'s sibling fixture. See the Subtask-10 outcome
   section below.
+- **Subtask 11 — missing-fact judge + miss attribution.** AIOS:
+  `aios/memory/learner/attribution.py` (pure `attribute_misses`, six
+  ordered categories), `aios/memory/learner/miss_subscriber.py` (first
+  `EpisodeLogger.subscribe` consumer), `episodes.py` `log_miss` + write
+  `memory_text` (incl. rejects) + retrieval candidate `text`,
+  `scripts/episodes.py` offline fold + `--attribute-offline`,
+  `scripts/check_episodes.py` `miss_events` check, `scripts/e2e_smoke.py`
+  `--missing-facts` pass; wired in `runtime/launch.py`. Cerebrum:
+  `benchmarks/shared_memory/facts.py` (deterministic inventory + decoys),
+  `judge.py::MissingFactJudge` (separate GPT-5.4 call; LLMJudge
+  untouched), `run_evaluation.py` `--missing-facts` /
+  `--missing-facts-model`. Tests: `test_miss_attribution.py`,
+  `test_check_episodes.py::MissEventsCheckTest` (AIOS),
+  `test_missing_facts.py` (Cerebrum, incl. the pinned-hash
+  scoring-prompt-unchanged test). Live: decoy false-relevance 15.0%
+  (above 10% — judge noisy, miss is a soft signal); tuned-qwen (0.9
+  similarity) empties injection → ~9 misses/trial vs ~0.6 gates-off.
+  Evidence: `docs/MISS_ATTRIBUTION.md`. The 3 scores/prompt, gate
+  decisions, and injected content are unchanged; both goldens unchanged.
+  Deferred to Subtask 12: injector-path candidate capture (shadow store)
+  to split `retrieval_gate` vs `retrieval_miss` precisely.
 
 ## Open decisions
 
@@ -258,7 +280,7 @@ that repo.
 | subtask-08 | `508e26e` | `EPISODE_LOG.md` | `1326c44` |
 | subtask-09 | `302efd9` | this file (dev monitoring) | — |
 | subtask-10 | `2525ebe` | `USAGE_LABELER.md` | — |
-| subtask-11 | this subtask's final `docs(memory):` commit | `MISS_ATTRIBUTION.md` | missing-fact judge commit |
+| subtask-11 | this subtask's final `docs(memory):` commit (the `subtask-11` tag) | `MISS_ATTRIBUTION.md` | `29f92f8` (`feat(judge):`) |
 
 **Note on the AIOS re-point:** the Subtask-11 instructions directed a
 re-point of the AIOS `subtask-01…10` tags to "the final commits in the
