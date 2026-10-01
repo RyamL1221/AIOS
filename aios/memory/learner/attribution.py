@@ -45,6 +45,13 @@ Values shorter than ``_MIN_VALUE_CHARS`` are not value-matched (a
 whole-word "Go" or "C" hits ordinary prose). Which rule matched
 (``semantic`` / ``lexical`` / ``value``) is recorded as ``match_rule``.
 
+CONVERSATION candidates are not matched lexically. A conversation memory
+stores the user's query verbatim ("...what next step should I take?"),
+which shares the fact TEMPLATE's own words ("The user's next step is:
+...") — enough to clear the lexical threshold without the memory saying
+anything about the fact. Against a conversation memory a fact must match
+semantically or by value.
+
 This is a PURE function (no I/O, no logger-into-request-path). The online
 subscriber and the offline fold tool both call :func:`attribute_misses`.
 """
@@ -280,25 +287,55 @@ def _stored_memories(prior_write_events: List[Dict[str, Any]],
 # --------------------------------------------------------------------------
 # Core attribution
 # --------------------------------------------------------------------------
+def _conversation_predicate(trial_events: List[Dict[str, Any]],
+                            prior_write_events: List[Dict[str, Any]]):
+    """Build ``is_conversation(memory_id, text)`` from the write events
+    (``memory_type == "conversation"``, by id, or by text for rejected
+    writes, whose id is null). A candidate with no write event in view is
+    recognized by the ConversationExtractor's stored shape
+    ("User: ...\nAssistant: ...")."""
+    conv_ids, conv_texts = set(), set()
+    for e in list(prior_write_events) + list(trial_events):
+        if e.get("event") == "write" and (
+                e.get("memory_type") == "conversation"):
+            if e.get("memory_id"):
+                conv_ids.add(e.get("memory_id"))
+            if e.get("memory_text"):
+                conv_texts.add(e.get("memory_text"))
+
+    def is_conversation(mem_id, text) -> bool:
+        if (mem_id is not None and mem_id in conv_ids) or text in conv_texts:
+            return True
+        text = text or ""
+        return text.startswith("User: ") and "\nAssistant: " in text
+
+    return is_conversation
+
+
 def _best_match(fact_text: str, items, scorer: Scorer,
                 u_sem: float, u_lex: float,
-                fact_value: Optional[str] = None):
+                fact_value: Optional[str] = None,
+                is_conversation=None):
     """Return (memory_id, score, rule, text) of the best item matching the
     fact, or None when nothing matches.
 
     An item matches on the SENTENCE (semantic >= u_sem OR lexical >=
     u_lex) or, when the fact has a value, on the VALUE (see
-    :func:`value_in_text`). ``score`` is always max(sem,lex) of the fact
-    sentence against the item. Sentence matches outrank value-only
+    :func:`value_in_text`). The lexical half of the sentence rule is NOT
+    applied to conversation memories (``is_conversation(id, text)``) —
+    see the module docstring. ``score`` is always max(sem,lex) of the
+    fact sentence against the item. Sentence matches outrank value-only
     matches; within each, the highest score wins."""
     best = None
     best_key = None
     for mem_id, text in items:
         sem, lex = scorer(fact_text, text)
         score = max(sem, lex)
-        if sem >= u_sem and sem >= lex:
+        lex_ok = lex >= u_lex and not (
+            is_conversation is not None and is_conversation(mem_id, text))
+        if sem >= u_sem and (sem >= lex or not lex_ok):
             rule = RULE_SEMANTIC
-        elif lex >= u_lex:
+        elif lex_ok:
             rule = RULE_LEXICAL
         elif sem >= u_sem:
             rule = RULE_SEMANTIC
@@ -371,6 +408,8 @@ def attribute_misses(
         (mid, txt) for mid, txt in stored if mid not in cand_ids
     ]
     rejected = _rejected_writes(trial_events, prior_write_events)
+    is_conversation = _conversation_predicate(
+        trial_events, prior_write_events)
 
     results: List[MissAttribution] = []
     for fact in missing_facts:
@@ -388,7 +427,8 @@ def attribute_misses(
         attributed = None
         for category, items in ladder:
             match = _best_match(ftext, items, scorer, u_sem, u_lex,
-                                fact_value=fvalue)
+                                fact_value=fvalue,
+                                is_conversation=is_conversation)
             if match is not None:
                 attributed = MissAttribution(
                     fact_id=fid, fact_text=ftext, fact_category=fcat,

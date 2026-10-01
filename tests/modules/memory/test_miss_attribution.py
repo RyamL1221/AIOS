@@ -579,5 +579,79 @@ class ValueMatchTest(unittest.TestCase):
         self.assertIsNone(derive_fact_value("The user's name is X.", "decoy"))
 
 
+def _template_overlap_scorer(fact_text, cand_text):
+    """Lexical = share of the FACT's words found in the candidate (a
+    stand-in for the labeler's distinctive-token overlap); semantic 0."""
+    import re
+    words = set(re.findall(r"[a-z]+", fact_text.lower()))
+    cand = set(re.findall(r"[a-z]+", cand_text.lower()))
+    return (0.0, len(words & cand) / len(words) if words else 0.0)
+
+
+class ConversationMatchTest(unittest.TestCase):
+    """A conversation memory stores the user's query verbatim, which
+    shares the fact template's own words. In s11_tuned 8 next-step facts
+    were attributed to a conversation that never mentioned them: the only
+    overlap was "user" / "next" / "step" from the query."""
+
+    # Real text shape: the s11_tuned trial-0 conversation memory.
+    CONV = ("User: What's the highest-impact next step I should take given "
+            "my current workload and priorities?\nAssistant: Hello! To "
+            "provide you with the most impactful next step, I need to "
+            "consider a few details about your current workload.")
+    FACT = {"fact_id": "n", "category": "task_next_step",
+            "text": "The user's next step is: Conduct user experience tests",
+            "value": "Conduct user experience tests"}
+
+    def _attr(self, events, prior, fact=None, scorer=_template_overlap_scorer):
+        [res] = attribute_misses(
+            events, prior, [fact or self.FACT], scorer=scorer,
+            semantic_threshold=0.7, lexical_threshold=0.35)
+        return res
+
+    def _retrieval(self, text):
+        return [{"event": "retrieval", "kept_ids": [],
+                 "candidates": [{"id": "c1", "text": text}]}]
+
+    def test_template_words_do_not_match_a_conversation(self):
+        prior = [{"event": "write", "decision": "admit", "memory_id": "c1",
+                  "memory_type": "conversation", "memory_text": self.CONV}]
+        # The scorer clears the lexical threshold on template words alone.
+        self.assertGreaterEqual(
+            _template_overlap_scorer(self.FACT["text"], self.CONV)[1], 0.35)
+        res = self._attr(self._retrieval(self.CONV), prior)
+        self.assertEqual(res.attribution, "never_written")
+
+    def test_conversation_recognized_by_shape_without_a_write_event(self):
+        res = self._attr(self._retrieval(self.CONV), [])
+        self.assertEqual(res.attribution, "never_written")
+
+    def test_same_overlap_still_matches_a_non_conversation_memory(self):
+        text = '{"next_steps": ["the user picks the next step"]}'
+        prior = [{"event": "write", "decision": "admit", "memory_id": "c1",
+                  "memory_type": "task_context", "memory_text": text}]
+        res = self._attr(self._retrieval(text), prior)
+        self.assertEqual(res.attribution, "retrieval_gate")
+        self.assertEqual(res.match_rule, "lexical")
+
+    def test_conversation_still_matches_by_value(self):
+        conv = self.CONV + " You should conduct user experience tests first."
+        res = self._attr(self._retrieval(conv), [])
+        self.assertEqual(res.attribution, "retrieval_gate")
+        self.assertEqual(res.match_rule, "value")
+
+    def test_conversation_still_matches_semantically(self):
+        res = self._attr(self._retrieval(self.CONV), [],
+                         scorer=lambda f, c: (0.9, 0.95))
+        self.assertEqual(res.attribution, "retrieval_gate")
+        self.assertEqual(res.match_rule, "semantic")
+
+    def test_rejected_conversation_write_is_not_matched_lexically(self):
+        trial = [{"event": "write", "decision": "reject", "memory_id": None,
+                  "memory_type": "conversation",
+                  "memory_text": "what next step should the user take"}]
+        self.assertEqual(self._attr(trial, []).attribution, "never_written")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
