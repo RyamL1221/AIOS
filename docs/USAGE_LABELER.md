@@ -50,48 +50,65 @@ sync across `config.yaml` and `config.yaml.example`.
 The fold tool (`scripts/episodes.py`) reports a `used` count and a
 `use_ratio` (used / injected) per trial.
 
-## Validation design (revised — with known negatives)
+## Validation design (held-out, with known negatives)
 
 The original Subtask-9 validation judged only the labeler's own
 positives, so 99.1% of the judged pairs were "used" and every agreement
 metric was **base-rate-dominated** (F1 stayed 0.96–1.00 across a wide
 threshold range and the F1-max landed at a trivial `(0.20, 0.10)` that
-predicts "used" almost always). Subtask 10 rebuilt the validation set to
-include **known negatives** so the metrics discriminate:
+predicts "used" almost always). This revision rebuilt the validation set
+to include **known negatives**, dropped an invalid negative source, and
+moved to a **held-out** protocol so the metrics discriminate and are not
+read on the data the thresholds were tuned on:
 
-`scripts/validate_usage_labeler.py` now assembles three pair sources from
-the data-collection episode logs (joining the `injection`, `response`,
-and `usage` events, with `memory_type` from the MemoryFormatter prefix):
+`scripts/validate_usage_labeler.py` assembles two pair sources from the
+data-collection episode logs (joining the `injection`, `response`, and
+`usage` events, with `memory_type` from the MemoryFormatter prefix):
 
 - **`positive`** — an injected memory paired with the response of the
   trial it was injected into (the labeler's own scores from the `usage`
   event). Ground truth = the GPT-5.4 judge label.
-- **`diff_user`** (different-user control) — for each response, up to one
-  same-`memory_type` memory drawn from a **different user's** pool,
+- **`diff_user`** (different-user control) — for each injected memory,
+  one same-`memory_type` memory drawn from a **different user's** pool,
   paired with this response. By construction the response could not have
   used it → **construction label = not-used**.
-- **`hard_neg`** — a same-user memory that was NOT injected into this
-  trial, paired with this trial's response → **construction label =
-  not-used**.
+
+**Hard negatives were dropped** (this follow-up). A "same-user,
+not-injected-this-trial" pair is NOT a valid negative in **gates-off**
+data: with the gates off nothing is dropped, so every retrieved candidate
+is injected, and the only same-user memories that are "not injected this
+trial" are ones **written after the trial** — including the trial's own
+`conversation` memory, which the ConversationExtractor writes
+post-response. Pairing a response with a memory that did not exist yet is
+not a real negative. **Real hard negatives require a gated run** where a
+retrieve gate actually drops candidates; that is left for a gated
+collection.
 
 Exact-duplicate memory texts are removed within a trial before sampling.
-Constructed-pair (`diff_user` / `hard_neg`) semantic + lexical scores are
-recomputed with the same shared MiniLM the labeler uses.
+Constructed `diff_user` semantic + lexical scores are recomputed with the
+same shared MiniLM the labeler uses.
 
 **Ground truth is split by construction:** for the negatives the
 **construction label is authoritative** (see the judge-bias check below —
 the judge is unreliable on negatives); for the positives the judge label
-is used. Thresholds are swept and the `(u_sem, u_lex)` that maximizes
-**balanced accuracy** against this truth is chosen.
+is used (and that judge has a measured ~33% false-"used" rate on the
+controls, so positive labels are noisy — stated plainly here).
 
-**Sample: 721 (memory, response) pairs** — 349 `positive`, 315
-`diff_user`, 57 `hard_neg` (**372 known negatives**, well above the ≥150
-requirement), stratified across the three models and three memory types.
+**Held-out protocol:** the 664 pairs are split **70/30 stratified by
+(model, memory_type) with a fixed seed** (`--split-seed 20`). Thresholds
+`(u_sem, u_lex)` are chosen by **balanced accuracy on the 70% train split
+only**; **every reported metric is computed on the held-out 30% test
+split** (n = 200).
+
+**Sample: 664 (memory, response) pairs** — 349 `positive`, 315
+`diff_user` (**315 known negatives**, above the ≥150 requirement),
+stratified across the three models and three memory types.
 
 Fixture: `tests/fixtures/usage_labels.jsonl`, one row per pair —
-`{model, memory_type, source, memory_text, response_text, semantic,
-lexical, construction_label, judge_label}` (`construction_label` is
-present on the 372 negatives, `null` on positives).
+`{model, memory_type, source, split, memory_text, response_text,
+semantic, lexical, construction_label, judge_label}` (`construction_label`
+is present on the 315 negatives, `null` on positives; `split` ∈
+{train, test}).
 
 ## Judge-bias check (why construction labels are authoritative)
 
@@ -100,7 +117,7 @@ lenient prompt** (the one used in Subtask 9: "…draws on, reflects, or is
 shaped by the memory's information — including tone/style preferences,
 not only verbatim facts"), not the tightened prompt.
 
-> **The judge labeled 99/315 = 31.4% of the different-user controls as
+> **The judge labeled 104/315 = 33.0% of the different-user controls as
 > "used" — memories the response provably could not have drawn on.**
 
 That is **far above 10%**, so the judge is stated plainly to be
@@ -108,68 +125,89 @@ That is **far above 10%**, so the judge is stated plainly to be
 confuses topical similarity for use. This is exactly why the negatives'
 **construction labels** (not the judge) are used as truth in the sweep,
 and why agreement is reported against **both** label sets below.
+Note the corollary: the **positive-class labels also come from this
+judge**, so the positive labels carry the same ~33% false-"used" noise,
+and the positive-class metrics (precision, F1⁺, FNR) inherit it.
 
-## Agreement and chosen thresholds
+## Agreement and chosen thresholds (held-out)
 
-**Chosen thresholds (max balanced accuracy vs construction truth):
-`u_sem = 0.70`, `u_lex = 0.40`.** These are the shipped config values in
-`config.yaml` / `config.yaml.example`.
+**Chosen on the 70% TRAIN split (max balanced accuracy vs construction
+truth): `u_sem = 0.70`, `u_lex = 0.35`** (train balanced accuracy 0.843).
+These are the shipped config values in `config.yaml` /
+`config.yaml.example`. **Every table below is on the held-out 30% TEST
+split (n = 200)** — the thresholds were never tuned on it.
 
-Metrics: **ROC AUC** is computed on the combined score `max(semantic,
-lexical)` via the rank statistic (Mann-Whitney U). Positive class =
-"used". `spec` = specificity (true-negative rate). Cohen's κ is reported
-only where a stratum has **≥10 of each label**; otherwise marked
-**insufficient negatives**.
+Metrics: **ROC AUC** on the combined score `max(semantic, lexical)` via
+the rank statistic (Mann-Whitney U). Positive class = "used". `spec` =
+specificity (true-negative rate). **FPR** = false-positive rate =
+FP / actual-negatives; **FNR** = false-negative rate = FN /
+actual-positives — these are the per-class **noise estimates the learner
+should use**. Cohen's κ is reported only where a stratum has **≥10 of
+each label**; otherwise marked **insufficient negatives**.
 
 ### vs CONSTRUCTION labels (authoritative — negatives by construction)
 
-| stratum | n | pos | neg | ROC AUC | bal. acc | precision | recall | spec | F1⁺ | F1⁻ | κ |
+| stratum | n | pos | neg | ROC AUC | bal. acc | precision | recall | spec | FPR | FNR | κ |
 |---------|---|-----|-----|---------|----------|-----------|--------|------|-----|-----|---|
-| **overall** | 721 | 341 | 380 | 0.745 | **0.788** | 0.736 | 0.850 | 0.726 | 0.789 | 0.781 | 0.572 |
-| gpt-4o | 293 | 137 | 156 | 0.815 | 0.820 | 0.736 | 0.934 | 0.705 | — | — | 0.629 |
-| qwen2.5:7b | 386 | 171 | 215 | 0.701 | 0.778 | 0.730 | 0.789 | 0.767 | — | — | 0.552 |
-| llama3.1:8b | 42 | 33 | 9 | 0.439 | 0.465 | 0.771 | 0.818 | 0.111 | — | — | **insufficient negatives** |
-| profile | 152 | 78 | 74 | 0.763 | 0.708 | 0.811 | **0.551** | 0.865 | — | — | 0.413 |
-| conversation | 203 | 99 | 104 | 0.778 | 0.795 | 0.739 | 0.889 | 0.702 | — | — | 0.588 |
-| task_context | 366 | 164 | 202 | 0.862 | 0.829 | 0.716 | 0.970 | 0.688 | — | — | 0.636 |
+| **overall** | 200 | 103 | 97 | 0.851 | **0.826** | 0.763 | 0.971 | 0.680 | **0.320** | **0.029** | 0.657 |
+| gpt-4o | 82 | 41 | 41 | 0.939 | 0.841 | 0.759 | 1.000 | 0.683 | 0.317 | 0.000 | 0.683 |
+| qwen2.5:7b | 107 | 52 | 55 | 0.798 | 0.817 | 0.742 | 0.942 | 0.691 | 0.309 | 0.058 | 0.629 |
+| llama3.1:8b | 11 | 10 | 1 | 0.500 | 0.500 | 0.909 | 1.000 | 0.000 | 1.000 | 0.000 | **insufficient negatives** |
+| profile | 45 | 18 | 27 | 0.795 | 0.880 | 0.773 | 0.944 | 0.815 | 0.185 | 0.056 | 0.732 |
+| conversation | 57 | 28 | 29 | 0.895 | 0.861 | 0.794 | 0.964 | 0.759 | 0.241 | 0.036 | 0.720 |
+| task_context | 98 | 57 | 41 | 0.908 | 0.760 | 0.747 | 0.982 | 0.537 | **0.463** | 0.018 | 0.553 |
 
 ### vs JUDGE labels (reported because judge "used" rate > 10%)
 
-| stratum | n | pos | neg | ROC AUC | bal. acc | precision | recall | spec | F1⁺ | F1⁻ | κ |
+| stratum | n | pos | neg | ROC AUC | bal. acc | precision | recall | spec | FPR | FNR | κ |
 |---------|---|-----|-----|---------|----------|-----------|--------|------|-----|-----|---|
-| **overall** | 721 | 493 | 228 | 0.778 | 0.791 | 0.914 | 0.730 | 0.851 | 0.812 | 0.699 | 0.520 |
-| gpt-4o | 293 | 174 | 119 | 0.862 | 0.887 | 0.908 | 0.908 | 0.866 | — | — | 0.774 |
-| qwen2.5:7b | 386 | 279 | 107 | 0.709 | 0.728 | 0.914 | 0.606 | 0.850 | — | — | 0.359 |
-| llama3.1:8b | 42 | 40 | 2 | 0.525 | 0.412 | 0.943 | 0.825 | 0.000 | — | — | **insufficient negatives** |
-| profile | 152 | 126 | 26 | 0.848 | 0.641 | 0.943 | **0.397** | 0.885 | — | — | 0.133 |
-| conversation | 203 | 140 | 63 | 0.879 | 0.867 | 0.958 | 0.814 | 0.921 | — | — | 0.673 |
-| task_context | 366 | 227 | 139 | 0.917 | 0.838 | 0.883 | 0.863 | 0.813 | — | — | 0.672 |
+| **overall** | 200 | 135 | 65 | 0.790 | 0.746 | 0.840 | 0.815 | 0.677 | 0.323 | 0.185 | 0.484 |
+| gpt-4o | 82 | 47 | 35 | 0.894 | 0.875 | 0.852 | 0.979 | 0.771 | 0.229 | 0.021 | 0.770 |
+| qwen2.5:7b | 107 | 78 | 29 | 0.697 | 0.639 | 0.818 | 0.692 | 0.586 | 0.414 | 0.308 | 0.246 |
+| llama3.1:8b | 11 | 10 | 1 | 0.500 | 0.500 | 0.909 | 1.000 | 0.000 | 1.000 | 0.000 | **insufficient negatives** |
+| profile | 45 | 35 | 10 | 0.803 | 0.686 | 0.909 | **0.571** | 0.800 | 0.200 | 0.429 | 0.254 |
+| conversation | 57 | 37 | 20 | 0.885 | 0.882 | 0.941 | 0.865 | 0.900 | 0.100 | 0.135 | 0.739 |
+| task_context | 98 | 63 | 35 | 0.933 | 0.717 | 0.773 | 0.921 | 0.514 | 0.486 | 0.079 | 0.471 |
 
-At `(0.70, 0.40)` the labeler reaches **balanced accuracy 0.788** and
-**κ 0.572** against the construction truth — real discrimination, not the
-base-rate artifact of the original F1-max point. The regression test in
-`tests/modules/memory/test_usage_labeler.py` pins the measured balanced
-accuracy (0.7884) within ±0.05 and includes a test proving an
-always-"used" labeler **fails** the floor (bal. acc ≈ 0.5).
+On the held-out test split the labeler reaches **balanced accuracy 0.826**
+and **κ 0.657** against the construction truth — real discrimination, not
+the base-rate artifact of the original F1-max point. The regression test
+in `tests/modules/memory/test_usage_labeler.py` pins the measured
+held-out balanced accuracy (0.826) within ±0.05 and includes a test
+proving an always-"used" labeler **fails** the floor (bal. acc ≈ 0.5).
+
+**Learner noise estimates (per memory_type, construction truth):**
+`conversation` FPR 0.24 / FNR 0.04, `profile` FPR 0.19 / FNR 0.06,
+`task_context` FPR 0.46 / FNR 0.02. The labeler over-fires most on
+`task_context` (high FPR) and almost never misses a genuine use
+(low FNR) — i.e. it is a high-recall, lower-precision signal, and the
+positive labels themselves are judge-noisy at ~33%.
 
 ## Known blind spots
 
-- **Profile / tone-style memories are the labeler's weakest class.**
-  Against construction truth, profile **recall is 0.551** (bal. acc
-  0.708, κ 0.413) — the worst of the three types; against the judge it is
-  worse still (recall 0.397). A response can obey a style directive
-  ("prefers concise answers") or reflect a profile trait without lexical
-  overlap or high sentence cosine, so the surface signals miss it. This
-  is the anticipated "used-without-surface-overlap" gap and should be
-  watched as the learner consumes these labels.
-- **llama3.1:8b has insufficient negatives (9 construction / 2 judge).**
-  Its synthetic-data-generation instability (below) produced too few
-  judged pairs to form a discriminating negative set, so its per-model
-  κ / balanced accuracy are **not trustworthy** and are marked
-  accordingly. gpt-4o and qwen2.5:7b are the reliable per-model rows.
-- **The judge itself is a blind spot on negatives** — 31.4% false "used"
-  on different-user controls (above). Any downstream use of judge labels
-  for negative cases must account for this.
+- **`task_context` over-firing (FPR 0.46).** On the held-out test split
+  the labeler marks nearly half the by-construction not-used
+  `task_context` controls as "used" (bal. acc 0.760, κ 0.553 — the
+  weakest type vs construction). Task-context memories share a lot of
+  surface vocabulary with the response even when the response does not
+  use their specific content, so the semantic/lexical signals false-fire.
+  The learner should treat a `task_context` "used" label as the noisiest.
+- **Profile / tone-style vs the JUDGE (recall 0.571).** Against the
+  judge's own labels, profile recall is the weakest (0.571, κ 0.254):
+  a response can obey a style directive ("prefers concise answers") or
+  reflect a profile trait without lexical overlap or high sentence
+  cosine, so the surface signals miss it. (Against construction truth
+  profile actually scores well — bal. acc 0.880 — because its negatives
+  are cleanly separable; the gap is specifically on judge-labeled
+  positives, the "used-without-surface-overlap" case.)
+- **llama3.1:8b has insufficient negatives (1 in the test split).** Its
+  synthetic-data-generation instability (below) produced too few judged
+  pairs to form a discriminating negative set, so its per-model κ /
+  balanced accuracy are **not trustworthy** and are marked accordingly.
+  gpt-4o and qwen2.5:7b are the reliable per-model rows.
+- **The judge itself is a blind spot on negatives** — 33.0% false "used"
+  on different-user controls (above). Because the positive labels also
+  come from this judge, the positive-class metrics carry the same noise.
 
 ## Data-collection runs
 
@@ -247,41 +285,47 @@ from a single session.)
 Episode logs: `logs/episodes/s10_novelty_{gpt4o,qwen,llama5}.jsonl` and
 the gates-off verification `s10_gatesoff_gpt4o.jsonl`.
 
-### Redundancy grid (in the gap between clusters)
+### Decision (g) re-search grids — RESOLVED
 
-Pairwise MiniLM cosine among each user's memory texts (the same model the
-redundancy gate uses), from the s9 + s10 episode logs, deduped by memory
-id so distinct memories with identical text still form pairs. **Exact
-duplicates (cos ≥ 0.99) separated out:** gpt-4o 21 pairs, qwen 12, llama
-3 (the verbatim profile re-writes).
+These are the per-gate threshold **search grids** for the next gated
+re-search, derived from the distributions above (similarity + novelty
+`max_sim`) and the pairwise-redundancy clustering. Each grid brackets the
+mass of its gate's distribution and includes a pass-everything anchor
+(`0.0` for the keep-if-`sim ≥ T` similarity gate; `1.01` for the admit-if-
+`max_sim < T` novelty gate and the drop-if-`cos > T` redundancy gate),
+plus points through the useful operating range. These **replace** the
+earlier gap-only redundancy proposal.
 
-The distinct-pair (cos < 0.99) distribution is **bimodal** — a
-distinct-memory cluster low and a near-duplicate cluster high, with an
-empty valley between:
+**Similarity — keep iff `sim ≥ T`** (lower T keeps more):
 
-| model | n (distinct) | distinct cluster | **empty gap** | near-dup cluster |
-|-------|-------------|------------------|---------------|------------------|
-| gpt-4o | 210 | ≤ 0.367 | **0.367 → 0.636** (width 0.269, empty 0.375–0.60) | ≥ 0.636 |
-| qwen2.5:7b | 279 | ≤ 0.30 | ~0.30 → 0.60 (sparse valley, 1–3 pairs/bin) | ≥ 0.60 |
-| llama3.1:8b | 111 | (weakly bimodal, small n) | shallow valley ~0.484 → 0.529 | — |
+| model | grid |
+|-------|------|
+| gpt-4o | {0.0, 0.47, 0.50, 0.53, 0.58} |
+| qwen2.5:7b | {0.0, 0.48, 0.51, 0.53, 0.57} |
+| llama3.1:8b | {0.0, 0.47, 0.48, 0.50, 0.53} |
 
-**Proposed redundancy grid placed IN THE GAP** (not at percentiles — a
-percentile grid would land ON the clusters):
+**Novelty — admit iff `max_sim < T`** (higher T admits more; `1.01`
+admits even exact duplicates):
 
-| model | proposed grid | rationale |
-|-------|--------------|-----------|
-| gpt-4o | `[0.40, 0.50, 0.60]` | inside the wide empty gap 0.37–0.64 |
-| qwen2.5:7b | `[0.35, 0.45, 0.55]` | valley shifted slightly lower |
-| llama3.1:8b | `[0.45, 0.55, 0.60]` | shallow valley ~0.48–0.53 |
-| shared | `[0.40, 0.50, 0.60, 0.65]` | common gap region across all three |
+| model | grid |
+|-------|------|
+| gpt-4o | {0.88, 0.92, 0.95, 0.99, 1.01} |
+| qwen2.5:7b | {0.86, 0.94, 0.96, 0.99, 1.01} |
+| llama3.1:8b | {0.78, 0.83, 0.87, 0.99, 1.01} |
 
-A drop threshold `T` in the gap means the gate drops genuine near-
-duplicates (pairwise ≥ ~0.64) while never cutting into distinct memories
-(≤ ~0.37). **Caveat:** these come from an injected-set reconstruction
-(the `none`-mode logs carry `redundancy_pairwise = null`), and the MiniLM
-redundancy space differs from the retriever's similarity space (the
-documented calibration caveat in `memory-providers.md`); sample sizes are
-modest (llama smallest).
+**Redundancy — drop iff `cos > T`** (higher T drops less; `1.01` drops
+nothing), **all models:** {0.50, 0.80, 0.90, 0.99, 1.01}.
+
+The redundancy grid spans the two clusters rather than sitting only in
+the empty gap: `0.50` sits just above the distinct-memory cluster, `0.80`
+/ `0.90` walk into the near-duplicate cluster, `0.99` isolates exact
+duplicates, and `1.01` is the drop-nothing anchor. **Caveat:** the
+distributions come from an injected-set reconstruction (the `none`-mode
+logs carry `redundancy_pairwise = null`), and the MiniLM redundancy space
+differs from the retriever's similarity space (the documented calibration
+caveat in `memory-providers.md`); sample sizes are modest (llama
+smallest). The `1.01` and `0.0` anchors are accepted by the config loader
+and the tuned-search runner (verified — see `DEV_STATUS.md`).
 
 ## Related files
 
@@ -291,8 +335,9 @@ modest (llama smallest).
 - `aios/memory/context_injector.py` — `diagnostics["injected_texts"]`.
 - `runtime/launch.py` — builds the runner (shared MiniLM getter).
 - `scripts/validate_usage_labeler.py` — builds the negatives-inclusive
-  set, judge-bias check, balanced-accuracy sweep, ROC AUC.
+  set, judge-bias check, 70/30 held-out split, balanced-accuracy sweep on
+  train, ROC AUC + FPR/FNR on test.
 - `scripts/episodes.py` — fold tool `used` / `use_ratio` columns.
 - `tests/modules/memory/test_usage_labeler.py`,
-  `tests/fixtures/usage_labels.jsonl` — tests + balanced-accuracy
-  regression fixture (721 rows).
+  `tests/fixtures/usage_labels.jsonl` — tests + held-out balanced-accuracy
+  regression fixture (664 rows, `split` ∈ {train, test}).
