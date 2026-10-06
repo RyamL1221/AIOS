@@ -39,6 +39,7 @@ from aios.memory.learner.write_tiers import (  # noqa: E402
 from aios.memory.manager import MemoryManager  # noqa: E402
 from aios.memory.write_barrier import MemoryWriteBarrier  # noqa: E402
 from aios.syscall.memory import MemorySyscall  # noqa: E402
+from scripts import check_episodes  # noqa: E402
 from scripts.episodes import fold_run  # noqa: E402
 
 _V1_FIXTURE = os.path.join(_HERE, "_fixtures", "learner_store_v1.sqlite")
@@ -170,13 +171,23 @@ class _Base(unittest.TestCase):
             semantic_threshold=0.7, lexical_threshold=0.35,
             labeler_version="t")
 
-    def _reward(self, trial_id, retrieved=()):
+    def _reward(self, trial_id, retrieved=(), kept=(), injected=()):
+        """Close one trial for user ``u``: ``retrieved`` ids were
+        retrieval candidates, ``kept`` survived the similarity gate,
+        ``injected`` reached the prompt."""
         self.el.log_retrieval(
             run_id="r", trial_id=trial_id, user_id="u",
             llm_core="qwen2.5:7b", query_tokens=1,
             candidates=[{"id": i, "score": 0.5, "raw_cosine": None,
-                         "text": ""} for i in retrieved],
-            kept_ids=[], threshold=0.5)
+                         "text": ""} for i in (*retrieved, *kept)],
+            kept_ids=list(kept), threshold=0.5)
+        if injected:
+            self.el.log_injection(
+                run_id="r", trial_id=trial_id, user_id="u",
+                llm_core="qwen2.5:7b",
+                injected=[{"id": i, "text": ""} for i in injected],
+                redundancy_drops=None, redundancy_pairwise=None,
+                memory_block_text="", memory_block_tokens=0)
         self.el.log_reward(run_id="r", trial_id=trial_id, user_id="u",
                            llm_core="qwen2.5:7b", reward_value=3.0)
 
@@ -503,5 +514,421 @@ class MigrationTest(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
+class ProbationAdmitTest(_Base):
+    BAND = {"probation_band": 0.2}
+
+    def _write(self, m, sim, memory_id="m1"):
+        self.provider.probe_results = [_probe(sim)]
+        resp = m.address_request(_add(PROFILE_RUST, memory_id))
+        return resp, self._events(kind="write")[-1]
+
+    def test_near_miss_is_admitted_on_probation(self):
+        m = self._manager(tiers=self.BAND)
+        resp, w = self._write(m, 0.8)          # T=0.7 <= 0.8 < 0.9
+        self.assertEqual(resp.memory_id, "m1")
+        self.assertEqual(self.provider.store["m1"]["metadata"]["tier"],
+                         "probation")
+        self.assertEqual((w["decision"], w["tier"]), ("admit", "probation"))
+        self.assertIsNone(w["shadow_id"])
+        [stat] = self.store.list_probation("u")
+        self.assertEqual(stat.memory_id, "m1")
+        self.assertEqual(stat.probation_payload["text"], PROFILE_RUST)
+        self.assertAlmostEqual(stat.probation_payload["max_sim"], 0.8)
+
+    def test_above_the_band_is_still_rejected(self):
+        m = self._manager(tiers=self.BAND)
+        resp, w = self._write(m, 0.9)
+        self.assertIsNone(resp.memory_id)
+        self.assertEqual(w["decision"], "reject")
+        self.assertTrue(w["shadow_id"])
+
+    def test_exact_duplicate_is_rejected_even_inside_the_band(self):
+        m = self._manager(tiers={"probation_band": 0.5})
+        resp, w = self._write(m, 0.9995)       # < T + band, >= 0.999
+        self.assertIsNone(resp.memory_id)
+        self.assertEqual(w["decision"], "reject")
+        resp, w = self._write(m, 0.998, "m2")  # just under the duplicate
+        self.assertEqual(w["tier"], "probation")
+
+    def test_below_threshold_is_an_ordinary_active_admit(self):
+        m = self._manager(tiers=self.BAND)
+        resp, w = self._write(m, 0.3)
+        self.assertEqual((w["decision"], w["tier"]), ("admit", "active"))
+        self.assertNotIn("tier", self.provider.store["m1"]["metadata"])
+        self.assertEqual(self.store.list_probation("u"), [])
+
+    def test_no_probation_without_a_novelty_probe(self):
+        # none: gates off. native: gates bypassed. Neither probes, so a
+        # band has nothing to act on and every write is a plain admit.
+        for kwargs in ({"mode": "none"}, {"mode": "static", "native": True}):
+            self.provider.store.clear()
+            m = self._manager(tiers={"probation_band": 0.5}, **kwargs)
+            resp, w = self._write(m, 0.8)
+            self.assertEqual((w["decision"], w["tier"]), ("admit", "active"))
+            self.assertIsNone(w["max_sim"])
+            self.assertNotIn("tier", self.provider.store["m1"]["metadata"])
+        self.assertEqual(self.store.list_probation("u"), [])
+
+    def test_band_zero_gives_the_pre_change_decisions(self):
+        """Default config: admit iff max_sim < T, exactly as before."""
+        m = self._manager()
+        sims = [0.0, 0.3, 0.6999, 0.7, 0.75, 0.9, 0.9985, 0.999, 1.0]
+        got = []
+        for i, sim in enumerate(sims):
+            _, w = self._write(m, sim, f"m{i}")
+            got.append(w["decision"])
+            self.assertNotEqual(w["tier"], "probation")
+        self.assertEqual(
+            got, ["admit" if s < 0.7 else "reject" for s in sims])
+        self.assertEqual(self.store.list_probation(), [])
+        for entry in self.provider.store.values():
+            self.assertNotIn("tier", entry["metadata"])
+
+
+class ProbationUnderLinUCBTest(_Base):
+    """Probation is restricted to static (and the future learner) mode.
+
+    Under linucb the novelty decision for a near-miss is a REJECT. If
+    the write were admitted on probation anyway, the arm would lose its
+    reject reward and the reject would be recorded under the memory id
+    as a non-decisive admit. So a band > 0 is ignored there.
+    """
+    BAND = {"probation_band": 0.2}
+
+    def _linucb(self, threshold=0.68):
+        m = self._manager(mode="linucb", tiers=self.BAND)
+        pm = m.gate_policy.policy
+        arm = pm.ACTION_SPACES["novelty_threshold"].index(threshold)
+        real = pm.select_threshold
+
+        def fixed(bandit_name, llm_core, task_type):
+            _, _, context = real(bandit_name, llm_core, task_type)
+            return threshold, arm, context
+        pm.select_threshold = fixed
+        self.outcomes = []
+        real_outcome = m.gate_policy.on_write_outcome
+
+        def spy(decision, admitted, max_sim):
+            self.outcomes.append(admitted)
+            return real_outcome(decision, admitted, max_sim)
+        m.gate_policy.on_write_outcome = spy
+        return m
+
+    def test_in_band_reject_stays_a_reject(self):
+        m = self._linucb()
+        self.provider.probe_results = [_probe(0.8)]  # 0.68 <= 0.8 < 0.88
+        resp = m.address_request(_add(PROFILE_RUST, "m1"))
+        w = self._events(kind="write")[-1]
+        self.assertIsNone(resp.memory_id)
+        self.assertEqual(w["decision"], "reject")
+        self.assertIsNone(w["tier"])
+        self.assertTrue(w["shadow_id"])
+        self.assertNotIn("m1", self.provider.store)
+        self.assertEqual(self.store.list_probation(), [])
+        # The bandit saw exactly what it decided: one reject outcome,
+        # and nothing recorded as an admit to credit later.
+        self.assertEqual(self.outcomes, [False])
+        self.assertEqual(m._pending_reward_decisions, {})
+
+    def test_the_same_write_is_probation_under_static(self):
+        m = self._manager(tiers=self.BAND)           # static, T=0.7
+        self.provider.probe_results = [_probe(0.8)]
+        m.address_request(_add(PROFILE_RUST, "m1"))
+        self.assertEqual(self._events(kind="write")[-1]["tier"],
+                         "probation")
+
+    def test_startup_warning_only_for_linucb_with_a_band(self):
+        from aios.memory import manager as manager_mod
+
+        def init(mode, band):
+            m = MemoryManager.__new__(MemoryManager)
+            m._gate_policy_mode = mode
+            m._init_write_tiers({"write_tiers": {"probation_band": band}})
+            return m
+
+        with self.assertLogs(manager_mod.logger, "WARNING") as logs:
+            init("linucb", 0.2)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("probation_band=0.2 is IGNORED",
+                      logs.records[0].getMessage())
+        for mode, band in (("linucb", 0.0), ("static", 0.2),
+                           ("none", 0.2)):
+            with self.assertNoLogs(manager_mod.logger, "WARNING"):
+                init(mode, band)
+
+    def test_learner_mode_is_allowed(self):
+        from aios.memory.learner.write_tiers import probation_allowed
+        cfg = WriteTiersConfig.from_config({"write_tiers": self.BAND})
+        self.assertTrue(probation_allowed(cfg, "learner"))
+        self.assertTrue(probation_allowed(cfg, "static"))
+        self.assertFalse(probation_allowed(cfg, "linucb"))
+        self.assertFalse(probation_allowed(cfg, "none"))
+        self.assertFalse(probation_allowed(WriteTiersConfig(), "static"))
+
+
+class ProbationLifecycleTest(_Base):
+    TIERS = {"probation_band": 0.2, "probation_max_injections": 3,
+             "probation_max_trials": 3}
+
+    def _probation_memory(self, memory_id="m1", trial_id="0"):
+        m = self._manager(tiers=self.TIERS)
+        self.provider.probe_results = [_probe(0.8, "near1")]
+        m.address_request(_add(PROFILE_RUST, memory_id, trial_id=trial_id))
+        self.assertEqual(self.store.get_memory_stats(memory_id).tier,
+                         "probation")
+        return m
+
+    def test_promoted_on_first_used_label(self):
+        self._probation_memory()
+        self._usage("m1", used=False)
+        self.assertEqual(self._events(kind="tier"), [])
+        self._usage("m1", used=True, trial_id="2")
+        [t] = self._events(kind="tier")
+        self.assertEqual(
+            (t["memory_id"], t["action"], t["reason"], t["trial_id"]),
+            ("m1", "promote", "used", "2"))
+        self.assertIsNone(t["shadow_id"])
+        self.assertEqual(self.provider.store["m1"]["metadata"]["tier"],
+                         "active")
+        stat = self.store.get_memory_stats("m1")
+        self.assertEqual((stat.tier, stat.injected, stat.used),
+                         ("active", 2, 1))
+        # An active memory is no longer tracked: more unused injections
+        # never expire it.
+        for i in range(5):
+            self._usage("m1", used=False, trial_id=str(3 + i))
+        self.assertEqual(len(self._events(kind="tier")), 1)
+        self.assertIn("m1", self.provider.store)
+
+    def test_expires_after_max_injections_without_use(self):
+        self._probation_memory()
+        self._usage("m1", used=False, trial_id="1")
+        self._usage("m1", used=False, trial_id="2")
+        self.assertIn("m1", self.provider.store)
+        self._usage("m1", used=False, trial_id="3")
+        self.assertNotIn("m1", self.provider.store)   # removed from store
+        [t] = self._events(kind="tier")
+        self.assertEqual((t["memory_id"], t["action"], t["reason"]),
+                         ("m1", "expire", "max_injections"))
+        row = self.store.get_shadow(t["shadow_id"])    # present in shadow
+        self.assertEqual(row.reason, "probation_expired")
+        self.assertEqual(row.text, PROFILE_RUST)
+        self.assertEqual((row.user_id, row.memory_type, row.trial_id),
+                         ("u", "profile", "0"))
+        self.assertAlmostEqual(row.max_sim, 0.8)
+        self.assertEqual(row.nearest_memory_id, "near1")
+        self.assertEqual(self.store.get_memory_stats("m1").tier, "expired")
+        self.assertEqual(self.store.list_probation("u"), [])
+
+    def test_expires_after_max_trials_without_being_kept(self):
+        self._probation_memory(trial_id="0")
+        self._reward("0")                    # the writing trial: not idle
+        self.assertEqual(self.store.get_memory_stats("m1").idle_trials, 0)
+        self._reward("1")
+        self._reward("2")
+        self.assertIn("m1", self.provider.store)
+        self._reward("3")
+        self.assertNotIn("m1", self.provider.store)
+        [t] = self._events(kind="tier")
+        self.assertEqual((t["action"], t["reason"], t["trial_id"]),
+                         ("expire", "max_trials", "3"))
+        self.assertEqual(self.store.get_shadow(t["shadow_id"]).reason,
+                         "probation_expired")
+
+    def test_candidate_every_trial_but_never_kept_expires(self):
+        """The shape of the probation smoke log (static, qwen similarity
+        threshold 0.9): the memory is a retrieval CANDIDATE on every
+        trial, the similarity gate keeps nothing, nothing is injected.
+        Being a candidate must not keep it on probation forever."""
+        self._probation_memory(trial_id="0")
+        self._reward("0", retrieved=["m1"])  # the writing trial
+        self._reward("1", retrieved=["m1"])
+        self._reward("2", retrieved=["m1"])
+        stat = self.store.get_memory_stats("m1")
+        self.assertEqual((stat.idle_trials, stat.retrieved), (2, 2))
+        self.assertIn("m1", self.provider.store)
+        self._reward("3", retrieved=["m1"])
+        self.assertNotIn("m1", self.provider.store)
+        [t] = self._events(kind="tier")
+        self.assertEqual((t["action"], t["reason"], t["trial_id"]),
+                         ("expire", "max_trials", "3"))
+        self.assertEqual(self.store.get_shadow(t["shadow_id"]).reason,
+                         "probation_expired")
+
+    def test_kept_by_the_similarity_gate_resets_the_idle_count(self):
+        self._probation_memory()
+        self._reward("1")
+        self._reward("2", retrieved=["m1"])
+        self.assertEqual(self.store.get_memory_stats("m1").idle_trials, 2)
+        self._reward("3", kept=["m1"])
+        stat = self.store.get_memory_stats("m1")
+        self.assertEqual((stat.idle_trials, stat.retrieved), (0, 2))
+        self._reward("4")
+        self._reward("5")
+        self.assertIn("m1", self.provider.store)
+        self.assertEqual(self._events(kind="tier"), [])
+
+    def test_injection_resets_the_idle_count(self):
+        self._probation_memory()
+        self._reward("1")
+        self._reward("2")
+        self._reward("3", injected=["m1"])
+        self.assertEqual(self.store.get_memory_stats("m1").idle_trials, 0)
+        self.assertEqual(self._events(kind="tier"), [])
+
+    def test_another_users_trials_do_not_age_the_memory(self):
+        self._probation_memory()
+        for t in ("1", "2", "3", "4"):
+            self.el.log_reward(run_id="r", trial_id=t, user_id="someone",
+                               llm_core="q", reward_value=3.0)
+        self.assertEqual(self.store.get_memory_stats("m1").idle_trials, 0)
+
+    def test_failed_delete_leaves_the_memory_on_probation(self):
+        self._probation_memory()
+        self.provider.delete_user_memory = lambda mid, uid: False
+        for t in ("1", "2", "3"):
+            self._usage("m1", used=False, trial_id=t)
+        self.assertEqual(self._events(kind="tier"), [])
+        self.assertEqual(self.store.get_memory_stats("m1").tier, "probation")
+        self.assertEqual(self.store.list_shadow(), [])
+
+    def test_expired_memory_is_attributed_to_the_write_gate(self):
+        self._probation_memory()
+        for t in ("1", "2", "3"):
+            self._usage("m1", used=False, trial_id=t)
+        [write] = self._events(kind="write")
+        [tier] = self._events(kind="tier")
+        fact = {"fact_id": "f", "category": "profile_language",
+                "text": "x", "value": "Rust"}
+        [att] = attribute_misses(
+            [], [write, tier], [fact], scorer=lambda a, b: (0.0, 0.0),
+            semantic_threshold=0.7, lexical_threshold=0.35)
+        self.assertEqual(att.attribution, "write_gate")
+        self.assertEqual(att.matched_memory_id,
+                         f"shadow:{tier['shadow_id']}")
+        # Without the expiry it is still a stored memory.
+        [att] = attribute_misses(
+            [], [write], [fact], scorer=lambda a, b: (0.0, 0.0),
+            semantic_threshold=0.7, lexical_threshold=0.35)
+        self.assertEqual(att.attribution, "retrieval_miss")
+
+    def test_fold_counts_probation_promote_and_expire(self):
+        self._probation_memory("m1", trial_id="0")
+        self.provider.probe_results = [_probe(0.85)]
+        self._manager(tiers=self.TIERS, wire=False).address_request(
+            _add(PROFILE, "m2", trial_id="0"))
+        self._usage("m1", used=True, trial_id="1")
+        for t in ("1", "2", "3"):
+            self._usage("m2", used=False, trial_id=t)
+        rows = fold_run(self._events())
+        self.assertEqual(rows["0"]["probation_writes"], 2)
+        self.assertEqual((rows["1"]["promoted"], rows["1"]["expired"]),
+                         (1, 0))
+        self.assertEqual((rows["3"]["promoted"], rows["3"]["expired"]),
+                         (0, 1))
+
+
+# --------------------------------------------------------------------------
+def _w(decision, memory_id=None, trial="0", **extra):
+    base = {"event": "write", "trial_id": trial, "user_id": "u",
+            "decision": decision, "memory_id": memory_id,
+            "max_sim": 0.8, "threshold": 0.7, "fact_type": "profile:new",
+            "fields_changed": [], "shadow_id": None,
+            "tier": "active" if decision == "admit" else None}
+    base.update(extra)
+    return base
+
+
+class WriteTiersCheckTest(unittest.TestCase):
+    def _check(self, events, expect_shadow=None):
+        return check_episodes._check_write_tiers(
+            events, "static", expect_shadow)
+
+    def test_good_log_passes(self):
+        events = [
+            _w("admit", "a"),
+            _w("reject", shadow_id="s1"),
+            _w("admit", "p1", tier="probation"),
+            _w("admit", "p2", tier="probation"),
+            _w("admit", "p3", tier="probation"),
+            {"event": "tier", "memory_id": "p1", "action": "promote"},
+            {"event": "tier", "memory_id": "p2", "action": "expire",
+             "shadow_id": "s2"},
+        ]
+        ok, detail = self._check(events, expect_shadow=True)
+        self.assertTrue(ok, detail)
+        self.assertIn("promoted 1, expired 1, pending 1", detail)
+
+    def test_pre_subtask_12_log_passes_vacuously(self):
+        old = [{"event": "write", "decision": "reject", "max_sim": 0.9}]
+        ok, detail = self._check(old)
+        self.assertTrue(ok)
+        self.assertIn("pre-write-tiers", detail)
+        self.assertFalse(self._check(old, expect_shadow=True)[0])
+
+    def test_write_without_fact_type_fails(self):
+        ok, detail = self._check([_w("admit", "a"),
+                                  _w("admit", "b", fact_type=None)])
+        self.assertFalse(ok)
+        self.assertIn("fact_type", detail)
+
+    def test_fact_typing_off_for_the_whole_run_is_fine(self):
+        ok, _ = self._check([_w("admit", "a", fact_type=None),
+                             _w("admit", "b", fact_type=None)])
+        self.assertTrue(ok)
+
+    def test_reject_without_shadow_id_fails_when_shadow_is_on(self):
+        events = [_w("reject", shadow_id="s1"), _w("reject")]
+        self.assertFalse(self._check(events)[0])           # inferred on
+        self.assertFalse(self._check([_w("reject")], True)[0])
+        self.assertTrue(self._check([_w("reject")])[0])    # shadow off
+        self.assertFalse(self._check(
+            [_w("reject", shadow_id="s1")], False)[0])
+
+    def test_ungated_reject_needs_no_shadow_id(self):
+        # A provider failure under none/native: no probe, no gate reject.
+        events = [_w("reject", max_sim=None, threshold=None,
+                     fact_type=None), _w("admit", "a")]
+        self.assertTrue(self._check(events, expect_shadow=True)[0])
+
+    def test_bad_tier_events_fail(self):
+        base = [_w("admit", "p1", tier="probation"), _w("admit", "a")]
+        cases = {
+            "invalid action": {"memory_id": "p1", "action": "demote"},
+            "not admitted as probation": {"memory_id": "a",
+                                          "action": "promote"},
+            "no shadow_id": {"memory_id": "p1", "action": "expire"},
+        }
+        for needle, tier in cases.items():
+            ok, detail = self._check(base + [dict(tier, event="tier")])
+            self.assertFalse(ok, needle)
+            self.assertIn(needle, detail)
+        twice = base + [
+            {"event": "tier", "memory_id": "p1", "action": "promote"},
+            {"event": "tier", "memory_id": "p1", "action": "expire",
+             "shadow_id": "s"}]
+        self.assertIn("two tier events", self._check(twice)[1])
+
+    def test_store_count_may_drop_by_the_number_of_expiries(self):
+        def counts(*values):
+            return [{"event": "store_count", "user_id": "u",
+                     "trial_id": str(i), "stored_count": v}
+                    for i, v in enumerate(values)]
+        expire = {"event": "tier", "user_id": "u", "action": "expire"}
+        check = check_episodes._check_store_count_monotonic
+        self.assertFalse(check(counts(3, 2), "static")[0])
+        self.assertTrue(check(counts(3, 2) + [expire], "static")[0])
+        self.assertFalse(check(counts(3, 1) + [expire], "static")[0])
+        self.assertFalse(check(counts(3, 2, 1) + [expire], "static")[0])
+        self.assertTrue(check(counts(3, 2, 1) + [expire, expire],
+                              "static")[0])
+        other = dict(expire, user_id="someone else")
+        self.assertFalse(check(counts(3, 2) + [other], "static")[0])
+
+    def test_check_is_registered(self):
+        self.assertIn("write_tiers", [name for name, _ in
+                                      check_episodes._CHECKS])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

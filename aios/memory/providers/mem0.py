@@ -921,6 +921,9 @@ class Mem0Provider(MemoryProvider):
                     "sharing_policy",
                     "memory_type",
                     "user_id",
+                    # Write tiers (Subtask 12): present only on a
+                    # probation admit.
+                    "tier",
                 ):
                     val = memory_note.metadata.get(key)
                     if val is not None:
@@ -1112,6 +1115,55 @@ class Mem0Provider(MemoryProvider):
                 error=f"Mem0 remove_memory failed: {str(e)}"
             )
     
+    def delete_user_memory(self, memory_id: str, user_id: str) -> bool:
+        """Delete ``memory_id`` from ``user_id``'s own collection.
+
+        ``remove_memory`` routes to the DEFAULT user's collection; the
+        write-tier expiry (Subtask 12) needs the owning user's. Returns
+        True when the delete call succeeded.
+        """
+        try:
+            self._get_client_for_user(user_id).delete(memory_id)
+            return True
+        except Exception as e:
+            logger.warning(
+                "delete_user_memory failed for %s: %s", memory_id, e)
+            return False
+
+    def set_user_memory_metadata(
+        self, memory_id: str, user_id: str, updates: Dict[str, Any]
+    ) -> bool:
+        """Merge ``updates`` into one stored memory's metadata, leaving
+        its content and embedding untouched (Subtask 12 promotion sets
+        ``tier="active"``). Returns True on success, False when the
+        memory is not in ``user_id``'s collection.
+
+        Mem0 keeps the memory text (``data``), ``user_id`` and the
+        sharing fields in this same metadata dict, so the existing dict
+        is read first and the MERGED dict written back: the result does
+        not depend on whether the installed ChromaDB merges or replaces
+        metadata on ``update`` (1.5.8 merges), and an unknown id — which
+        ``update`` ignores without error — is reported as a failure.
+        """
+        try:
+            client = self._get_client_for_user(user_id)
+            collection = getattr(
+                getattr(client, "vector_store", None), "collection", None)
+            if collection is None:
+                return False
+            existing = collection.get(
+                ids=[memory_id], include=["metadatas"])
+            if not existing.get("ids"):
+                return False
+            merged = dict((existing.get("metadatas") or [None])[0] or {})
+            merged.update(updates)
+            collection.update(ids=[memory_id], metadatas=[merged])
+            return True
+        except Exception as e:
+            logger.warning(
+                "set_user_memory_metadata failed for %s: %s", memory_id, e)
+            return False
+
     def update_memory(self, memory_note: 'MemoryNote') -> MemoryResponse:
         """Update an existing memory in Mem0.
         

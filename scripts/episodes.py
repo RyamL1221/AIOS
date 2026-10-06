@@ -26,6 +26,10 @@ Per-trial summary columns:
   * reward           — the trial reward value
   * response         — whether a response event was recorded (yes/no)
 
+When the run used the probation tier (Subtask 12) a "Write tiers" section
+lists, per trial, the writes sent to probation and the memories promoted
+and expired (from the ``tier`` events).
+
 USAGE:
     python scripts/episodes.py logs/episodes/<run_id>.jsonl
     python scripts/episodes.py --run-id <run_id>          # resolves dir from config
@@ -119,6 +123,10 @@ def fold_run(
                 "response": False,
                 "n_missing": 0,
                 "miss_counts": {},
+                # Subtask 12: probation writes + tier transitions.
+                "probation_writes": 0,
+                "promoted": 0,
+                "expired": 0,
             }
         return trials[trial_id]
 
@@ -138,6 +146,14 @@ def fold_run(
             row["extract_tokens"] += int(
                 xt.get("prompt_logical_tokens", 0) or 0
             )
+            if ev.get("tier") == "probation":
+                row["probation_writes"] += 1
+        elif etype == "tier":
+            # Subtask 12: per-trial promote / expire counts.
+            if ev.get("action") == "promote":
+                row["promoted"] += 1
+            elif ev.get("action") == "expire":
+                row["expired"] += 1
         elif etype == "injection":
             row["injected"] = len(ev.get("injected") or [])
             row["block_tokens"] = int(ev.get("memory_block_tokens", 0) or 0)
@@ -217,6 +233,7 @@ def _attribute_offline(
     trial_scoped = {"write", "retrieval", "injection", "response", "usage"}
     by_trial: Dict[str, List[dict]] = {}
     reward_by_trial: Dict[str, dict] = {}
+    tier_by_trial: Dict[str, List[dict]] = {}
     for ev in events:
         tid = ev.get("trial_id")
         if tid is None:
@@ -225,6 +242,8 @@ def _attribute_offline(
         etype = ev.get("event")
         if etype in trial_scoped:
             by_trial.setdefault(tid, []).append(ev)
+        elif etype == "tier":
+            tier_by_trial.setdefault(tid, []).append(ev)
         elif etype == "reward":
             reward_by_trial[tid] = ev
 
@@ -263,6 +282,9 @@ def _attribute_offline(
         # Register this trial's writes into the user's prior-write pool.
         user_writes.setdefault(uid, []).extend(
             e for e in trial_events if e.get("event") == "write")
+        # ... and its tier events (probation expiries change what counts
+        # as stored for later trials).
+        user_writes[uid].extend(tier_by_trial.get(tid, []))
 
 
 def _print_summary(run_id: str, trials: "OrderedDict[str, dict]") -> None:
@@ -315,6 +337,25 @@ def _print_summary(run_id: str, trials: "OrderedDict[str, dict]") -> None:
         if totals:
             print("  Miss attribution (run totals): "
                   + ", ".join(f"{k}={v}" for k, v in sorted(totals.items())))
+
+
+def _print_tiers(trials: "OrderedDict[str, dict]") -> None:
+    """Subtask 12: per-trial probation writes, promotions, expiries."""
+    keys = ("probation_writes", "promoted", "expired")
+    if not any(r.get(k) for r in trials.values() for k in keys):
+        return
+    print("\n  Write tiers (per trial):")
+    totals = {k: 0 for k in keys}
+    for row in trials.values():
+        if not any(row.get(k) for k in keys):
+            continue
+        print(f"    trial {str(row['trial']):<8} "
+              f"probation_writes={row['probation_writes']}  "
+              f"promoted={row['promoted']}  expired={row['expired']}")
+        for k in keys:
+            totals[k] += row[k]
+    print("  Write tiers (run totals): "
+          + ", ".join(f"{k}={v}" for k, v in totals.items()))
 
 
 def _fmt(v: Any) -> str:
@@ -374,6 +415,7 @@ def main() -> int:
         print(json.dumps(rows, indent=2, default=str))
     else:
         _print_summary(run_id, trials)
+        _print_tiers(trials)
     return 0
 
 

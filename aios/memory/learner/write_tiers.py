@@ -1,4 +1,4 @@
-"""Write-path tiers (Subtask 12): config and the shadow store.
+"""Write-path tiers (Subtask 12): config, shadow store, probation lifecycle.
 
 Before this subtask the novelty (write) gate had two outcomes: admit a
 write when ``max_sim < T``, otherwise drop it and keep nothing. This
@@ -12,10 +12,9 @@ the boundaries go:
   active memory. The first time the usage labeler marks it used it is
   promoted to active; if it is injected ``probation_max_injections``
   times without being used, or goes ``probation_max_trials`` of its
-  user's trials without being kept or injected, it is deleted from the
-  store and moved to the shadow store. OFF by default
-  (``probation_band: 0.0``). Config keys only here; the tier itself is
-  not implemented yet.
+  user's trials without being kept by the similarity gate or injected,
+  it is deleted from the store
+  and moved to the shadow store. OFF by default (``probation_band: 0.0``).
 * **shadow**    — a rejected write (or an expired probation memory) is
   kept in the learner sidecar's ``shadow_memories`` table. Shadow rows
   are never in Mem0, never retrieved, never injected.
@@ -32,14 +31,37 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
+from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from aios.memory.learner.store import SHADOW_REJECTED
+from aios.memory.learner.store import (
+    SHADOW_PROBATION_EXPIRED,
+    SHADOW_REJECTED,
+    TIER_ACTIVE,
+    TIER_EXPIRED,
+    TIER_PROBATION,
+)
 
 # NOT under ``aios.*`` (same reason as the episode logger): the golden
 # tests capture every ``aios.*`` record.
 logger = logging.getLogger("episode_log.write_tiers")
+
+# Tier-event actions and expiry reasons.
+ACTION_PROMOTE = "promote"
+ACTION_EXPIRE = "expire"
+TIER_ACTIONS = (ACTION_PROMOTE, ACTION_EXPIRE)
+REASON_USED = "used"
+REASON_MAX_INJECTIONS = "max_injections"
+REASON_MAX_TRIALS = "max_trials"
+
+# Gate-policy modes under which a near-miss reject may be admitted on
+# probation. ``linucb`` is excluded: its novelty decision for such a
+# write is a REJECT (decisive=False), and admitting the write anyway
+# would skip the arm's reject reward and record the reject as an admit
+# under the memory id, where the trial reward is zeroed (P2-C) yet still
+# counted in the equal split. See docs/WRITE_TIERS.md.
+PROBATION_POLICY_MODES = frozenset({"static", "learner"})
 
 
 class WriteTiersConfigError(ValueError):
@@ -172,12 +194,60 @@ class WriteTiersConfig:
         return threshold <= max_sim < upper
 
 
-class WriteTierSubscriber:
-    """Maintains the shadow store from episode events.
+def probation_allowed(config: Optional[WriteTiersConfig],
+                      gate_policy_mode: Optional[str]) -> bool:
+    """Whether the probation tier is live: a band > 0 AND a gate policy
+    whose reward accounting is unaffected by it."""
+    return bool(
+        config is not None and config.probation_enabled
+        and gate_policy_mode in PROBATION_POLICY_MODES
+    )
 
-    Register with ``episode_logger.subscribe(subscriber.on_event)``. A
-    ``write`` event for a reject carrying a ``shadow_id`` becomes a
-    shadow row in the ``LearnerStore``.
+
+def probation_policy_warning(config: Optional[WriteTiersConfig],
+                             gate_policy_mode: Optional[str]
+                             ) -> Optional[str]:
+    """The startup WARNING text when a probation band is configured
+    under ``linucb`` (where it is ignored), else ``None``."""
+    if (config is None or not config.probation_enabled
+            or gate_policy_mode != "linucb"):
+        return None
+    return (
+        "memory.write_tiers.probation_band="
+        f"{config.probation_band} is IGNORED under gate_policy.mode="
+        "linucb: no write is admitted on probation (a probation admit "
+        "would be credited to the bandit as an admit by an arm that "
+        "rejected). Probation runs under: "
+        f"{sorted(PROBATION_POLICY_MODES)}."
+    )
+
+
+class WriteTierSubscriber:
+    """Maintains the shadow store and the probation lifecycle from
+    episode events.
+
+    Register with ``episode_logger.subscribe(subscriber.on_event)``.
+
+    * ``write``   — a reject carrying a ``shadow_id`` becomes a shadow
+      row; an admit with ``tier="probation"`` starts being tracked.
+    * ``retrieval`` / ``injection`` — remember which memories each
+      trial saw as candidates, and which it KEPT (survived the
+      similarity gate) or injected.
+    * ``usage``   — a probation memory labeled used is PROMOTED; one
+      injected ``probation_max_injections`` times without a "used" label
+      EXPIRES.
+    * ``reward``  — closes a trial for its user: a probation memory the
+      trial neither kept nor injected gains an idle trial, and EXPIRES
+      after ``probation_max_trials`` of them. Merely being a retrieval
+      candidate does not count: with a provider that returns every
+      stored memory as a candidate, it would never expire.
+
+    State lives in the ``LearnerStore`` (``memory_stats`` rows with
+    ``tier='probation'``), so it survives a kernel restart.
+
+    ``memory_ops`` performs the two store mutations the lifecycle needs:
+    ``set_memory_tier(memory_id, user_id, tier) -> bool`` and
+    ``delete_memory(memory_id, user_id) -> bool``.
     """
 
     def __init__(self, episode_logger, store, config: WriteTiersConfig,
@@ -187,6 +257,10 @@ class WriteTierSubscriber:
         self._config = config
         self._ops = memory_ops
         self._lock = threading.RLock()
+        # (run_id, trial_id) -> memory ids that were retrieval
+        # candidates in that trial / that the trial kept or injected.
+        self._retrieved: Dict[Tuple[Any, Any], Set[str]] = defaultdict(set)
+        self._active: Dict[Tuple[Any, Any], Set[str]] = defaultdict(set)
 
     # ------------------------------------------------------------------
     def on_event(self, event: Dict[str, Any]) -> None:
@@ -203,6 +277,22 @@ class WriteTierSubscriber:
         etype = event.get("event")
         if etype == "write":
             self._on_write(event)
+        elif etype == "retrieval":
+            key = (event.get("run_id"), event.get("trial_id"))
+            for cand in event.get("candidates") or []:
+                if isinstance(cand, dict) and cand.get("id"):
+                    self._retrieved[key].add(cand["id"])
+            self._active[key].update(
+                i for i in (event.get("kept_ids") or []) if i)
+        elif etype == "injection":
+            key = (event.get("run_id"), event.get("trial_id"))
+            for item in event.get("injected") or []:
+                if isinstance(item, dict) and item.get("id"):
+                    self._active[key].add(item["id"])
+        elif etype == "usage":
+            self._on_usage(event)
+        elif etype == "reward":
+            self._on_reward(event)
 
     # ------------------------------------------------------------------
     def _on_write(self, e: Dict[str, Any]) -> None:
@@ -222,6 +312,122 @@ class WriteTierSubscriber:
                 nearest_memory_id=e.get("nearest_memory_id"),
                 cap_per_user=self._config.shadow_cap_per_user,
             )
+            return
+        if (e.get("decision") == "admit" and e.get("memory_id")
+                and e.get("tier") == TIER_PROBATION):
+            self._store.register_probation(
+                e["memory_id"],
+                user_id=e.get("user_id") or "",
+                llm_core=e.get("llm_core") or "",
+                fact_type=e.get("fact_type") or "",
+                memory_type=e.get("memory_type") or "",
+                written_trial_id=e.get("trial_id"),
+                payload={
+                    "text": e.get("memory_text") or "",
+                    "run_id": e.get("run_id"),
+                    "trial_id": e.get("trial_id"),
+                    "max_sim": e.get("max_sim"),
+                    "threshold": e.get("threshold"),
+                    "nearest_memory_id": e.get("nearest_memory_id"),
+                },
+            )
+
+    def _on_usage(self, e: Dict[str, Any]) -> None:
+        for label in e.get("labels") or []:
+            if not isinstance(label, dict):
+                continue
+            memory_id = label.get("memory_id")
+            if not memory_id:
+                continue
+            stat = self._store.get_memory_stats(memory_id)
+            if stat is None or stat.tier != TIER_PROBATION:
+                continue
+            used = bool(label.get("used"))
+            self._store.increment_memory_stats(
+                memory_id, injected=1, used=1 if used else 0)
+            if used:
+                self._promote(stat, e)
+            elif stat.injected + 1 >= self._config.probation_max_injections:
+                self._expire(stat, e, REASON_MAX_INJECTIONS)
+
+    def _on_reward(self, e: Dict[str, Any]) -> None:
+        key = (e.get("run_id"), e.get("trial_id"))
+        retrieved = self._retrieved.pop(key, set())
+        active = self._active.pop(key, set())
+        user_id = e.get("user_id")
+        if not user_id:
+            return
+        for stat in self._store.list_probation(user_id=user_id):
+            payload = stat.probation_payload or {}
+            if (payload.get("run_id") == e.get("run_id")
+                    and str(payload.get("trial_id"))
+                    == str(e.get("trial_id"))):
+                # Written during this trial, after its retrieval ran: it
+                # could not have been kept, so the trial is not idle.
+                continue
+            if stat.memory_id in retrieved or stat.memory_id in active:
+                self._store.increment_memory_stats(
+                    stat.memory_id, retrieved=1)
+            if stat.memory_id in active:
+                if stat.idle_trials:
+                    self._store.set_idle_trials(stat.memory_id, 0)
+                continue
+            idle = stat.idle_trials + 1
+            self._store.set_idle_trials(stat.memory_id, idle)
+            if idle >= self._config.probation_max_trials:
+                self._expire(stat, e, REASON_MAX_TRIALS)
+
+    # ------------------------------------------------------------------
+    def _promote(self, stat, event: Dict[str, Any]) -> None:
+        if self._ops is not None:
+            # Best-effort: the stored metadata is a label, the store row
+            # is the lifecycle's source of truth.
+            if not self._ops.set_memory_tier(
+                    stat.memory_id, stat.user_id, TIER_ACTIVE):
+                logger.warning(
+                    "could not set tier=active on memory %s",
+                    stat.memory_id)
+        self._store.set_memory_tier(stat.memory_id, TIER_ACTIVE)
+        self._logger.log_tier(
+            run_id=event.get("run_id"), trial_id=event.get("trial_id"),
+            user_id=stat.user_id or event.get("user_id"),
+            llm_core=event.get("llm_core") or stat.llm_core,
+            memory_id=stat.memory_id, action=ACTION_PROMOTE,
+            reason=REASON_USED,
+        )
+
+    def _expire(self, stat, event: Dict[str, Any], reason: str) -> None:
+        if self._ops is None or not self._ops.delete_memory(
+                stat.memory_id, stat.user_id):
+            # Nothing was removed, so the memory stays on probation and
+            # the next event retries. Never shadow a still-stored memory.
+            logger.warning(
+                "could not delete expired probation memory %s; left on "
+                "probation", stat.memory_id)
+            return
+        payload = stat.probation_payload or {}
+        shadow_id = new_shadow_id()
+        self._store.add_shadow(
+            shadow_id,
+            user_id=stat.user_id,
+            text=payload.get("text") or "",
+            reason=SHADOW_PROBATION_EXPIRED,
+            run_id=payload.get("run_id"), trial_id=payload.get("trial_id"),
+            llm_core=stat.llm_core, memory_type=stat.memory_type,
+            fact_type=stat.fact_type,
+            max_sim=payload.get("max_sim"),
+            threshold=payload.get("threshold"),
+            nearest_memory_id=payload.get("nearest_memory_id"),
+            cap_per_user=self._config.shadow_cap_per_user,
+        )
+        self._store.set_memory_tier(stat.memory_id, TIER_EXPIRED)
+        self._logger.log_tier(
+            run_id=event.get("run_id"), trial_id=event.get("trial_id"),
+            user_id=stat.user_id or event.get("user_id"),
+            llm_core=event.get("llm_core") or stat.llm_core,
+            memory_id=stat.memory_id, shadow_id=shadow_id,
+            action=ACTION_EXPIRE, reason=reason,
+        )
 
 
 def register_write_tiers(memory_manager, episode_logger,

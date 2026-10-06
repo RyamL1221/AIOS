@@ -495,7 +495,7 @@ class MemoryManager:
 
     def _write_tier_info(
         self, memory_note, user_id, novelty_decision, *,
-        gate_rejected: bool = False,
+        gate_rejected: bool = False, probation: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Build the write event's tier fields (Subtask 12): fact type,
         changed fields, nearest memory id, shadow id, tier.
@@ -514,7 +514,8 @@ class MemoryManager:
             memory_type = self._note_task_type(memory_note)
             info: Dict[str, Any] = {
                 "nearest_memory_id": (probe or {}).get("nearest_memory_id"),
-                "tier": None if gate_rejected else "active",
+                "tier": None if gate_rejected else (
+                    "probation" if probation else "active"),
             }
             if cfg.fact_typing:
                 from aios.memory.learner.fact_types import type_write
@@ -549,14 +550,61 @@ class MemoryManager:
             cache.popitem(last=False)
 
     def _init_write_tiers(self, memory_config) -> None:
-        """Validate ``memory.write_tiers`` and set the write-tier state."""
-        from aios.memory.learner.write_tiers import WriteTiersConfig
+        """Validate ``memory.write_tiers`` and set the write-tier state.
+
+        Logs ONE startup WARNING when a probation band is configured
+        under ``linucb``, where it is ignored (``_probation_admits``).
+        """
+        from aios.memory.learner.write_tiers import (
+            WriteTiersConfig, probation_policy_warning,
+        )
         self._write_tiers = WriteTiersConfig.from_config(memory_config)
         self._write_tier_tls = threading.local()
         # (user_id, memory_type) -> text of the most recent ADMITTED
         # write: the fact-typing nearest when no novelty probe ran.
         self._last_admitted_text: OrderedDict = OrderedDict()
         self._shadow_store_wired = False
+        warning = probation_policy_warning(
+            self._write_tiers, getattr(self, "_gate_policy_mode", None))
+        if warning:
+            logger.warning(warning)
+
+    def _probation_admits(self, novelty_decision) -> bool:
+        """Whether a write the novelty gate REJECTED is admitted on
+        probation instead (Subtask 12). False unless
+        ``memory.write_tiers.probation_band`` > 0 AND the gate policy is
+        one probation is consistent with (static / learner — never
+        linucb, whose reject must stay a reject for reward crediting).
+        """
+        cfg = getattr(self, "_write_tiers", None)
+        if cfg is None or novelty_decision is None:
+            return False
+        from aios.memory.learner.write_tiers import probation_allowed
+        if not probation_allowed(
+                cfg, getattr(self, "_gate_policy_mode", None)):
+            return False
+        return cfg.in_probation_band(
+            getattr(novelty_decision, "_probe_max_sim", None),
+            getattr(novelty_decision, "threshold", None),
+        )
+
+    # --- Write-tier lifecycle operations (called by the write-tier
+    # subscriber, off the request path) ---
+    def set_memory_tier(self, memory_id, user_id, tier) -> bool:
+        """Set a stored memory's ``tier`` metadata. False when the
+        provider cannot update metadata in place."""
+        op = getattr(self.provider, "set_user_memory_metadata", None)
+        if op is None:
+            return False
+        return bool(op(memory_id, user_id, {"tier": tier}))
+
+    def delete_memory(self, memory_id, user_id) -> bool:
+        """Delete a stored memory from its owner's scope."""
+        op = getattr(self.provider, "delete_user_memory", None)
+        if op is not None:
+            return bool(op(memory_id, user_id))
+        resp = self.provider.remove_memory(memory_id)
+        return bool(getattr(resp, "success", False))
 
     def _record_decision(self, memory_id: str, decision) -> None:
         """Append an adaptive decision tuple for *memory_id*.
@@ -1632,6 +1680,7 @@ class MemoryManager:
             # ``novelty_decision`` is a ``GateDecision`` (or None); only
             # a reward-recording policy (LinUCB) later records it.
             novelty_decision = None
+            _probation = False
             _tls = getattr(self, "_write_tier_tls", None)
             if _tls is not None:
                 _tls.probe = None
@@ -1639,6 +1688,17 @@ class MemoryManager:
                 admit, novelty_decision = self._novelty_gate_admits(
                     memory_note, barrier_user_id, query
                 )
+                # Probation tier (Subtask 12; off unless
+                # memory.write_tiers.probation_band > 0): a near-miss
+                # reject is admitted with tier="probation" instead and
+                # then follows the ordinary admit path.
+                if not admit and self._probation_admits(novelty_decision):
+                    admit = _probation = True
+                    memory_note.metadata["tier"] = "probation"
+                    logger.info(
+                        "add_memory: novelty gate sent candidate to "
+                        "PROBATION (user_id=%s)", barrier_user_id,
+                    )
                 if not admit:
                     # Rejected as not novel enough. Do NOT write, but
                     # release the barrier so any retrieval waiting on
@@ -1798,6 +1858,7 @@ class MemoryManager:
                     extraction_tokens=_extraction_payload,
                     tier_info=self._write_tier_info(
                         memory_note, barrier_user_id, novelty_decision,
+                        probation=_probation,
                     ) if _stored_id else None,
                 )
                 if _stored_id:

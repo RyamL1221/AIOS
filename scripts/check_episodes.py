@@ -62,6 +62,10 @@ _VALID_ATTRIBUTIONS = (
     "never_written",
 )
 
+# Valid tier-event actions (Subtask 12). Mirrors
+# aios.memory.learner.write_tiers.TIER_ACTIONS.
+_VALID_TIER_ACTIONS = ("promote", "expire")
+
 # Events every trial must have at least one of. Extend here.
 REQUIRED_EVENTS = (
     "write",
@@ -338,13 +342,24 @@ def _check_store_count_monotonic(events, mode):
     by_user: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
     for e in scs:
         by_user[e.get("user_id")].append(e)
+    # A probation memory that expires (Subtask 12) is DELETED from the
+    # store, so a user's count may drop by at most the number of that
+    # user's expire events.
+    expired_by_user: Dict[Any, int] = defaultdict(int)
+    for e in events:
+        if e.get("event") == "tier" and e.get("action") == "expire":
+            expired_by_user[e.get("user_id")] += 1
     bad: List[str] = []
     for user, evs in by_user.items():
         evs_sorted = sorted(evs, key=lambda e: _trial_sort_key(e.get("trial_id")))
         prev = None
+        allowance = expired_by_user.get(user, 0)
         for e in evs_sorted:
             cur = e.get("stored_count")
-            if prev is not None and cur is not None and cur < prev:
+            if (prev is not None and cur is not None and cur < prev
+                    and prev - cur <= allowance):
+                allowance -= prev - cur
+            elif prev is not None and cur is not None and cur < prev:
                 bad.append(
                     f"user {user!r}: store_count {prev} -> {cur} "
                     f"at trial {e.get('trial_id')!r} (decreased)"
@@ -356,6 +371,7 @@ def _check_store_count_monotonic(events, mode):
     return True, (
         f"{len(scs)} store_count events across {len(by_user)} users, "
         "non-decreasing"
+        + (" (allowing for probation expiries)" if expired_by_user else "")
     )
 
 
@@ -407,6 +423,89 @@ def _check_miss_events(events, mode):
     )
 
 
+def _check_write_tiers(events, mode, expect_shadow=None):
+    """Write-tier invariants (Subtask 12).
+
+    * every stored write, and every novelty-gate reject, carries a
+      ``fact_type`` (unless fact typing is off for the whole run);
+    * novelty-gate rejects carry a ``shadow_id`` when the shadow store is
+      on (``expect_shadow=True``; inferred from the log when ``None``: if
+      any reject has one, all must);
+    * ``tier`` events have a valid action, ``expire`` carries a
+      ``shadow_id``, and every promoted or expired memory was admitted
+      with ``tier="probation"`` and changed tier only once.
+
+    A log written before Subtask 12 (no write event has a ``fact_type``
+    key) passes vacuously.
+    """
+    writes = [e for e in events if e.get("event") == "write"]
+    tiers = [e for e in events if e.get("event") == "tier"]
+    if not any("fact_type" in e for e in writes):
+        if tiers or expect_shadow:
+            return False, "tier events / shadow expected but no write " \
+                          "event carries write-tier fields"
+        return True, "pre-write-tiers log (no fact_type on write events)"
+
+    bad: List[str] = []
+    # Writes that went through the tier code: stored, or gate-rejected.
+    def _gate_reject(e):
+        return e.get("decision") == "reject" and e.get("max_sim") is not None
+    tiered = [e for e in writes
+              if e.get("decision") == "admit" or _gate_reject(e)]
+    typed = [e for e in tiered
+             if isinstance(e.get("fact_type"), str) and e.get("fact_type")]
+    if typed and len(typed) != len(tiered):
+        bad.append(f"{len(tiered) - len(typed)} of {len(tiered)} writes "
+                   "have no fact_type")
+    for e in tiered:
+        if e.get("decision") == "admit" and e.get("tier") not in (
+                "active", "probation"):
+            bad.append(f"trial {e.get('trial_id')!r} mem "
+                       f"{e.get('memory_id')!r}: admit with tier="
+                       f"{e.get('tier')!r}")
+
+    rejects = [e for e in writes if _gate_reject(e)]
+    with_shadow = [e for e in rejects if e.get("shadow_id")]
+    shadow_on = expect_shadow if expect_shadow is not None else bool(
+        with_shadow)
+    if shadow_on and len(with_shadow) != len(rejects):
+        bad.append(f"{len(rejects) - len(with_shadow)} of {len(rejects)} "
+                   "novelty rejects have no shadow_id")
+    if expect_shadow is False and with_shadow:
+        bad.append(f"{len(with_shadow)} rejects carry a shadow_id but the "
+                   "shadow store is off")
+
+    probation_ids = {e.get("memory_id") for e in writes
+                     if e.get("decision") == "admit"
+                     and e.get("tier") == "probation"}
+    seen: Dict[Any, str] = {}
+    for t in tiers:
+        action, mid = t.get("action"), t.get("memory_id")
+        if action not in _VALID_TIER_ACTIONS:
+            bad.append(f"tier event has invalid action {action!r}")
+            continue
+        if mid not in probation_ids:
+            bad.append(f"tier {action} for {mid!r}, which was not "
+                       "admitted as probation in this log")
+        if action == "expire" and not t.get("shadow_id"):
+            bad.append(f"tier expire for {mid!r} has no shadow_id")
+        if mid in seen:
+            bad.append(f"memory {mid!r} has two tier events "
+                       f"({seen[mid]}, {action})")
+        seen[mid] = action
+    if bad:
+        return False, "; ".join(bad[:5]) + (
+            f" (+{len(bad) - 5} more)" if len(bad) > 5 else "")
+    n_promote = sum(1 for a in seen.values() if a == "promote")
+    n_expire = sum(1 for a in seen.values() if a == "expire")
+    return True, (
+        f"{len(typed)}/{len(tiered)} writes typed; "
+        f"{len(with_shadow)}/{len(rejects)} novelty rejects shadowed; "
+        f"probation {len(probation_ids)} (promoted {n_promote}, expired "
+        f"{n_expire}, pending {len(probation_ids) - n_promote - n_expire})"
+    )
+
+
 # Ordered registry of (name, fn). Extend by appending.
 _CHECKS: List[tuple] = [
     ("required_events", _check_required_events),
@@ -417,6 +516,7 @@ _CHECKS: List[tuple] = [
     ("reward_range", _check_reward_range),
     ("store_count_monotonic", _check_store_count_monotonic),
     ("miss_events", _check_miss_events),
+    ("write_tiers", _check_write_tiers),
 ]
 
 
@@ -424,9 +524,13 @@ _CHECKS: List[tuple] = [
 # Public API
 # --------------------------------------------------------------------------
 def check_events(
-    events: List[Dict[str, Any]], mode: str, log_path: str = "<events>"
+    events: List[Dict[str, Any]], mode: str, log_path: str = "<events>",
+    expect_shadow: Optional[bool] = None,
 ) -> CheckReport:
     """Run every invariant check over ``events`` for ``mode``.
+
+    ``expect_shadow`` tells the ``write_tiers`` check whether the shadow
+    store was on for the run (``None`` = infer from the log).
 
     Returns a :class:`CheckReport`; ``report.ok`` is True iff all pass.
     """
@@ -435,17 +539,22 @@ def check_events(
     report = CheckReport(log_path=log_path, mode=mode)
     for name, fn in _CHECKS:
         try:
-            passed, detail = fn(events, mode)
+            if fn is _check_write_tiers:
+                passed, detail = fn(events, mode, expect_shadow)
+            else:
+                passed, detail = fn(events, mode)
         except Exception as exc:  # a check crash is a failure, not an abort
             passed, detail = False, f"check raised: {type(exc).__name__}: {exc}"
         report.add(name, passed, detail)
     return report
 
 
-def check_log(log_path: str, mode: str) -> CheckReport:
+def check_log(log_path: str, mode: str,
+              expect_shadow: Optional[bool] = None) -> CheckReport:
     """Load ``log_path`` and run :func:`check_events`."""
     events = load_events(log_path)
-    return check_events(events, mode, log_path=log_path)
+    return check_events(events, mode, log_path=log_path,
+                        expect_shadow=expect_shadow)
 
 
 def format_report(report: CheckReport) -> str:
@@ -462,9 +571,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("log", help="path to logs/episodes/<run_id>.jsonl")
     ap.add_argument("--mode", required=True, choices=MODES,
                     help="gate mode the log was produced under")
+    ap.add_argument("--shadow", choices=("on", "off"), default=None,
+                    help="whether the shadow store was on for the run "
+                         "(default: infer from the log)")
     args = ap.parse_args(argv)
 
-    report = check_log(args.log, args.mode)
+    report = check_log(
+        args.log, args.mode,
+        expect_shadow=None if args.shadow is None else args.shadow == "on")
     print(format_report(report))
     return 0 if report.ok else 1
 
