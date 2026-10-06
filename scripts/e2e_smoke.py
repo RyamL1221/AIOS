@@ -30,6 +30,17 @@ For each selected mode (``none`` | ``static`` | ``linucb`` | ``native``):
 All artifacts land under ``logs/smoke/<ts>/``. A mode x check table is
 printed; the process exits nonzero on any failure.
 
+Every run points ``memory.gate_learner.sidecar_path`` at a scratch file
+under the artifacts directory, so smoke runs never write shadow rows into
+the development sidecar; the ``shadow_store`` check confirms every
+novelty-gate reject's ``shadow_id`` has a row there.
+
+``--probation-pass`` adds one more run after the selected modes: static
+mode with ``memory.write_tiers.probation_band`` set, 4 interactions, and
+a ``probation_accounting`` check that every memory admitted on probation
+is accounted for — promoted to active, still on probation, or expired
+into the shadow store — with valid ``tier`` events.
+
 ``--dry-run`` only validates (does not apply) the configs it would write
 for each mode — no kernel, no harness, no config mutation.
 """
@@ -120,11 +131,16 @@ def _set_first_key_after(text: str, header: str, key: str, value: str) -> str:
     return "".join(out)
 
 
-def build_mode_config(baseline_text: str, mode: str) -> str:
+def build_mode_config(baseline_text: str, mode: str,
+                      sidecar_path: Optional[str] = None,
+                      probation_band: Optional[float] = None) -> str:
     """Return the config text for ``mode``, derived from the live baseline.
 
     Edits only the gating knobs; everything else (provider, personalization,
     thresholds, model list) is left exactly as the baseline has it.
+    ``sidecar_path`` redirects the learner sidecar (shadow store) to a
+    scratch file; ``probation_band`` sets the write-tier band (the
+    probation pass). Both are left as the baseline has them when None.
     """
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}")
@@ -151,6 +167,13 @@ def build_mode_config(baseline_text: str, mode: str) -> str:
         text = _set_first_key_after(text, "gate_trace", "enabled", "false")
     except RuntimeError:
         pass  # gate_trace block may be absent; fine.
+    if sidecar_path is not None:
+        import json
+        text = _set_first_key_after(
+            text, "gate_learner", "sidecar_path", json.dumps(sidecar_path))
+    if probation_band is not None:
+        text = _set_first_key_after(
+            text, "write_tiers", "probation_band", repr(float(probation_band)))
     return text
 
 
@@ -398,14 +421,15 @@ def gating_matches(mode: str) -> Tuple[bool, str]:
 def run_harness(mode: str, run_id: str, model: str, judge_model: str,
                 log_path: str, out_dir: str,
                 missing_facts: str = "off",
-                missing_facts_model: Optional[str] = None) -> Tuple[bool, str]:
+                missing_facts_model: Optional[str] = None,
+                interactions: int = 2) -> Tuple[bool, str]:
     method = _METHOD_FOR_MODE[mode]
     venv_py = os.path.join(CEREBRUM_DIR, ".venv", "bin", "python")
     py = venv_py if os.path.exists(venv_py) else sys.executable
     cmd = [
         py, "-m", "benchmarks.shared_memory.run_evaluation",
         "--method", method,
-        "--users", "1", "--interactions-per-user", "2",
+        "--users", "1", "--interactions-per-user", str(interactions),
         "--assistant-model", model,
         "--judge-model", judge_model,
         "--run-id", run_id,
@@ -581,6 +605,110 @@ def _check_miss_pass(episode_log: str) -> Tuple[bool, str]:
         + ", ".join(f"{k}={v}" for k, v in sorted(rules.items())))
 
 
+def _shadow_setting(config_text: str) -> bool:
+    """``memory.write_tiers.shadow`` in a config text (default True)."""
+    try:
+        import yaml
+        memory = (yaml.safe_load(config_text) or {}).get("memory", {}) or {}
+        return bool((memory.get("write_tiers", {}) or {}).get("shadow", True))
+    except Exception:
+        return True
+
+
+def _check_shadow_store(episode_log: str, sidecar_path: str,
+                        shadow_on: bool) -> Tuple[bool, str]:
+    """Every novelty-gate reject's ``shadow_id`` has a ``rejected`` row
+    in the run's scratch sidecar, holding the rejected text."""
+    import json
+    rejects = []
+    for line in open(episode_log, encoding="utf-8"):
+        d = json.loads(line)
+        if (d.get("event") == "write" and d.get("decision") == "reject"
+                and d.get("max_sim") is not None):
+            rejects.append(d)
+    if not shadow_on:
+        return True, "shadow store off"
+    if not rejects:
+        return True, "no novelty-gate rejects this run"
+    if not os.path.exists(sidecar_path):
+        return False, f"{len(rejects)} rejects but no sidecar at {sidecar_path}"
+    from aios.memory.learner.store import LearnerStore
+    store = LearnerStore(sidecar_path)
+    try:
+        bad = []
+        for r in rejects:
+            row = store.get_shadow(r.get("shadow_id") or "")
+            if row is None:
+                bad.append(f"no shadow row for reject in trial "
+                           f"{r.get('trial_id')!r}")
+            elif row.text != (r.get("memory_text") or "") or (
+                    row.reason != "rejected"):
+                bad.append(f"shadow row {row.shadow_id} does not match "
+                           "its write event")
+    finally:
+        store.close()
+    if bad:
+        return False, "; ".join(bad[:5])
+    return True, f"{len(rejects)} novelty rejects, all in the shadow store"
+
+
+def _check_probation_accounting(episode_log: str,
+                                sidecar_path: str) -> Tuple[bool, str]:
+    """Every memory admitted on probation is accounted for: promoted
+    (store tier ``active``), still on probation, or expired (store tier
+    ``expired`` with a ``probation_expired`` shadow row) — and its tier
+    event agrees with the sidecar. Fails if the pass admitted nothing on
+    probation (it would have exercised nothing)."""
+    import json
+    probation, tier_events = [], {}
+    for line in open(episode_log, encoding="utf-8"):
+        d = json.loads(line)
+        if (d.get("event") == "write" and d.get("decision") == "admit"
+                and d.get("tier") == "probation"):
+            probation.append(d.get("memory_id"))
+        elif d.get("event") == "tier":
+            tier_events[d.get("memory_id")] = d
+    if not probation:
+        return False, "no write was admitted on probation"
+    if not os.path.exists(sidecar_path):
+        return False, f"no sidecar at {sidecar_path}"
+    from aios.memory.learner.store import LearnerStore
+    store = LearnerStore(sidecar_path)
+    counts = {"active": 0, "probation": 0, "expired": 0}
+    bad = []
+    try:
+        for mid in probation:
+            stat = store.get_memory_stats(mid)
+            event = tier_events.get(mid)
+            tier = stat.tier if stat else None
+            if tier not in counts:
+                bad.append(f"{mid}: sidecar tier {tier!r}")
+                continue
+            counts[tier] += 1
+            want = {"active": "promote", "expired": "expire",
+                    "probation": None}[tier]
+            got = event.get("action") if event else None
+            if got != want:
+                bad.append(f"{mid}: sidecar tier {tier} but tier event "
+                           f"{got!r}")
+            if tier == "expired":
+                row = store.get_shadow((event or {}).get("shadow_id") or "")
+                if row is None or row.reason != "probation_expired":
+                    bad.append(f"{mid}: expired but no probation_expired "
+                               "shadow row")
+        extra = set(tier_events) - set(probation)
+        if extra:
+            bad.append(f"tier events for non-probation ids {sorted(extra)}")
+    finally:
+        store.close()
+    if bad:
+        return False, "; ".join(bad[:5])
+    return True, (
+        f"{len(probation)} probation memories: {counts['active']} promoted, "
+        f"{counts['probation']} still on probation, {counts['expired']} "
+        "expired into shadow")
+
+
 def drop_scratch_collections(run_id: str, user_ids: Optional[List[str]] = None) -> int:
     """Delete Chroma collections created by this smoke run.
 
@@ -652,20 +780,36 @@ def scan_kernel_log(log_path: str) -> Tuple[bool, str]:
 CHECK_NAMES = (
     "config_consistent", "gating_status", "harness", "episode_invariants",
     "store_count_crosscheck", "kernel_log_clean", "miss_events_present",
-    "no_kernel_leftover",
+    "shadow_store", "probation_accounting", "no_kernel_leftover",
 )
+
+# The probation pass (--probation-pass): static mode with this band. With
+# the qwen novelty threshold the band reaches exact_duplicate_sim, so
+# every non-duplicate novelty reject goes to probation.
+PROBATION_LABEL = "probation"
+PROBATION_BAND = 0.4
+PROBATION_INTERACTIONS = 4
 
 
 def run_mode(mode: str, model: str, judge_model: str, ts: str,
              artifacts_dir: str, missing_facts: str = "off",
              missing_facts_model: Optional[str] = None,
+             label: Optional[str] = None,
+             probation_band: Optional[float] = None,
+             interactions: int = 2,
              ) -> Dict[str, Tuple[bool, str]]:
     """Run one mode end to end. Returns {check_name: (passed, detail)}.
-    Restores the config in a finally block."""
+    Restores the config in a finally block.
+
+    ``label`` names the run's artifacts and run id (defaults to the
+    mode); ``probation_band`` turns the run into the probation pass."""
     results: Dict[str, Tuple[bool, str]] = {}
-    run_id = f"smoke_{mode}_{ts}"
-    kernel_log = os.path.join(artifacts_dir, f"kernel_{mode}.log")
-    harness_log = os.path.join(artifacts_dir, f"harness_{mode}.log")
+    label = label or mode
+    run_id = f"smoke_{label}_{ts}"
+    kernel_log = os.path.join(artifacts_dir, f"kernel_{label}.log")
+    harness_log = os.path.join(artifacts_dir, f"harness_{label}.log")
+    # Scratch learner sidecar for this run (never the dev sidecar).
+    sidecar = os.path.join(artifacts_dir, f"gate_learner_{label}.sqlite")
 
     with open(CONFIG_PATH, encoding="utf-8") as fh:
         baseline = fh.read()
@@ -674,7 +818,9 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
     try:
         # 1. Build + validate + write mode config.
         try:
-            mode_cfg = build_mode_config(baseline, mode)
+            mode_cfg = build_mode_config(
+                baseline, mode, sidecar_path=sidecar,
+                probation_band=probation_band)
             _assert_config_consistent(mode_cfg, mode)
             results["config_consistent"] = (True, f"{mode} config built + consistent")
         except Exception as e:
@@ -698,6 +844,7 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             mode, run_id, model, judge_model, harness_log, artifacts_dir,
             missing_facts=missing_facts,
             missing_facts_model=missing_facts_model,
+            interactions=interactions,
         )
         if not results["harness"][0]:
             return results
@@ -717,9 +864,10 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             results["episode_invariants"] = (
                 False, f"episode log not found: {episode_log}")
         else:
-            report = check_log(episode_log, mode)
+            shadow_on = _shadow_setting(mode_cfg)
+            report = check_log(episode_log, mode, expect_shadow=shadow_on)
             # Save the per-check report alongside artifacts.
-            with open(os.path.join(artifacts_dir, f"invariants_{mode}.txt"),
+            with open(os.path.join(artifacts_dir, f"invariants_{label}.txt"),
                       "w", encoding="utf-8") as fh:
                 fh.write(format_report(report) + "\n")
             # Copy the episode log into the artifacts dir.
@@ -746,6 +894,15 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             if missing_facts and missing_facts != "off":
                 results["miss_events_present"] = _check_miss_pass(episode_log)
 
+            # 5c. Write tiers (Subtask 12): rejected writes are in the
+            # scratch shadow store; on the probation pass every probation
+            # memory is accounted for.
+            results["shadow_store"] = _check_shadow_store(
+                episode_log, sidecar, shadow_on)
+            if probation_band is not None:
+                results["probation_accounting"] = (
+                    _check_probation_accounting(episode_log, sidecar))
+
         # 6. Kernel-log error scan.
         results["kernel_log_clean"] = scan_kernel_log(kernel_log)
 
@@ -771,18 +928,33 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
 # --------------------------------------------------------------------------
 # Dry run
 # --------------------------------------------------------------------------
-def dry_run(modes: List[str]) -> int:
+def dry_run(modes: List[str], probation_pass: bool = False) -> int:
     with open(CONFIG_PATH, encoding="utf-8") as fh:
         baseline = fh.read()
     ok = True
-    for mode in modes:
+    runs = [(mode, mode, None) for mode in modes]
+    if probation_pass:
+        runs.append((PROBATION_LABEL, "static", PROBATION_BAND))
+    for label, mode, band in runs:
         try:
-            cfg = build_mode_config(baseline, mode)
+            cfg = build_mode_config(
+                baseline, mode, sidecar_path="/tmp/smoke dry run.sqlite",
+                probation_band=band)
             _assert_config_consistent(cfg, mode)
-            print(f"[PASS] {mode}: config builds and is consistent")
+            import yaml
+            from aios.memory.learner.write_tiers import WriteTiersConfig
+            memory = yaml.safe_load(cfg)["memory"]
+            tiers = WriteTiersConfig.from_config(memory)
+            if memory["gate_learner"]["sidecar_path"] != (
+                    "/tmp/smoke dry run.sqlite"):
+                raise AssertionError("sidecar_path was not redirected")
+            if band is not None and tiers.probation_band != band:
+                raise AssertionError(
+                    f"probation_band={tiers.probation_band} (want {band})")
+            print(f"[PASS] {label}: config builds and is consistent")
         except Exception as e:
             ok = False
-            print(f"[FAIL] {mode}: {e}")
+            print(f"[FAIL] {label}: {e}")
     # Config on disk must be unchanged (we never wrote it).
     with open(CONFIG_PATH, encoding="utf-8") as fh:
         after = fh.read()
@@ -834,6 +1006,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--missing-facts-model", default=None,
                     help="model for the missing-fact judge (default: the "
                          "harness judge model)")
+    ap.add_argument("--probation-pass", action="store_true",
+                    help="also run the Subtask-12 probation pass: static "
+                         f"mode with probation_band={PROBATION_BAND}, "
+                         f"{PROBATION_INTERACTIONS} interactions")
     ap.add_argument("--dry-run", action="store_true",
                     help="only validate the configs each mode would write")
     args = ap.parse_args(argv)
@@ -845,7 +1021,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
 
     if args.dry_run:
-        return dry_run(modes)
+        return dry_run(modes, probation_pass=args.probation_pass)
 
     ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     artifacts_root = os.path.join(_ROOT, "logs", "smoke", ts)
@@ -854,16 +1030,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"Artifacts: {artifacts_root}")
 
     all_results: Dict[str, Dict[str, Tuple[bool, str]]] = {}
-    for mode in modes:
-        print(f"\n=== MODE: {mode} ===")
+    runs = [(mode, mode, None, 2) for mode in modes]
+    if args.probation_pass:
+        runs.append((PROBATION_LABEL, "static", PROBATION_BAND,
+                     PROBATION_INTERACTIONS))
+    for label, mode, band, interactions in runs:
+        print(f"\n=== MODE: {label} ===")
         res = run_mode(mode, args.model, args.judge_model, ts, artifacts_root,
                        missing_facts=args.missing_facts,
-                       missing_facts_model=args.missing_facts_model)
-        all_results[mode] = res
+                       missing_facts_model=args.missing_facts_model,
+                       label=label, probation_band=band,
+                       interactions=interactions)
+        all_results[label] = res
         for check in CHECK_NAMES:
             r = res.get(check)
             if r is not None:
                 print(f"  [{'PASS' if r[0] else 'FAIL'}] {check}: {r[1]}")
+    modes = [label for label, _, _, _ in runs]
 
     overall_ok = print_table(all_results)
 
