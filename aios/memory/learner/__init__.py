@@ -8,7 +8,12 @@ gate behavior.
 """
 from __future__ import annotations
 
-from .store import LearnerStore, LearnerStoreError, SchemaVersionError
+from .store import (
+    LearnerStore,
+    LearnerStoreError,
+    SchemaVersionError,
+    ShadowMemory,
+)
 from .episodes import (
     EpisodeLogger,
     count_tokens,
@@ -25,6 +30,7 @@ __all__ = [
     "LearnerStore",
     "LearnerStoreError",
     "SchemaVersionError",
+    "ShadowMemory",
     "EpisodeLogger",
     "count_tokens",
     "get_episode_logger",

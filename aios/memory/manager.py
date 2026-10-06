@@ -6,6 +6,7 @@ interface to the memory management system. It uses pluggable memory providers
 to enable different storage backends (in-house, Mem0, Zep).
 """
 import logging
+import threading
 import time
 from collections import OrderedDict
 from typing import Optional, Dict, Any, Set
@@ -181,6 +182,16 @@ class MemoryManager:
         # byte unchanged for the golden equivalence tests.
         from aios.memory.learner.episodes import get_episode_logger
         self._episode_logger = get_episode_logger(memory_config)
+
+        # --- Write tiers (Subtask 12) ---
+        # Validated here so an invalid memory.write_tiers block fails at
+        # startup. Like the episode logger, these attributes exist only
+        # on a fully-constructed manager: every use reads them with
+        # ``getattr(..., None)``, so ``__new__``-built golden managers
+        # no-op. ``_shadow_store_wired`` is set by
+        # ``register_write_tiers`` at kernel startup; until then rejects
+        # carry no shadow_id.
+        self._init_write_tiers(memory_config)
         # Thread the opt-in trace flag into the policy (used by the
         # LinUCB write-side TRACE lines).
         if hasattr(self.gate_policy, "_gate_trace_enabled"):
@@ -440,6 +451,13 @@ class MemoryManager:
         ]
         max_sim = float(max(sims)) if sims else 0.0
 
+        # Write tiers (Subtask 12): keep the probe's nearest candidate
+        # for fact typing / the shadow row — from THIS result set, no
+        # extra provider call. Absent on __new__-built managers.
+        _tls = getattr(self, "_write_tier_tls", None)
+        if _tls is not None:
+            _tls.probe = self._nearest_from_probe(results, memory_type)
+
         has_type = False
         if memory_type:
             for r in results:
@@ -451,6 +469,94 @@ class MemoryManager:
                     break
 
         return max_sim, has_type
+
+    @staticmethod
+    def _nearest_from_probe(results, memory_type) -> Dict[str, Any]:
+        """From one novelty-probe result set: the id of the most similar
+        memory, and the text of the most similar memory of the SAME
+        ``memory_type`` (what fact typing compares against)."""
+        nearest_id, nearest_sim = None, None
+        same_text, same_sim = None, None
+        for r in results:
+            if not isinstance(r, dict) or r.get("similarity") is None:
+                continue
+            sim = r["similarity"]
+            if nearest_sim is None or sim > nearest_sim:
+                nearest_id, nearest_sim = r.get("memory_id"), sim
+            if memory_type and (r.get("metadata") or {}).get(
+                    "memory_type") == memory_type:
+                if same_sim is None or sim > same_sim:
+                    same_text, same_sim = r.get("content"), sim
+        return {"nearest_memory_id": nearest_id,
+                "same_type_text": same_text}
+
+    # Bound on the per-(user, memory_type) last-admitted-text cache.
+    _LAST_ADMITTED_CAP: int = 2048
+
+    def _write_tier_info(
+        self, memory_note, user_id, novelty_decision, *,
+        gate_rejected: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Build the write event's tier fields (Subtask 12): fact type,
+        changed fields, nearest memory id, shadow id, tier.
+
+        Observation only — nothing here feeds back into the decision.
+        Returns ``None`` on a manager without write tiers (golden
+        harness), and never raises.
+        """
+        cfg = getattr(self, "_write_tiers", None)
+        if cfg is None:
+            return None
+        try:
+            probe = getattr(
+                getattr(self, "_write_tier_tls", None), "probe", None
+            ) if novelty_decision is not None else None
+            memory_type = self._note_task_type(memory_note)
+            info: Dict[str, Any] = {
+                "nearest_memory_id": (probe or {}).get("nearest_memory_id"),
+                "tier": None if gate_rejected else "active",
+            }
+            if cfg.fact_typing:
+                from aios.memory.learner.fact_types import type_write
+                nearest_text = (probe or {}).get("same_type_text")
+                if nearest_text is None:
+                    # No probe ran (none/native), or it returned no
+                    # memory of this type: fall back to the last
+                    # admitted write of this type for this user.
+                    nearest_text = self._last_admitted_text.get(
+                        (user_id, memory_type))
+                info["fact_type"], info["fields_changed"] = type_write(
+                    memory_type, getattr(memory_note, "content", ""),
+                    nearest_text)
+            if gate_rejected and cfg.shadow and getattr(
+                    self, "_shadow_store_wired", False):
+                from aios.memory.learner.write_tiers import new_shadow_id
+                info["shadow_id"] = new_shadow_id()
+            return info
+        except Exception:  # pragma: no cover - defensive
+            return None
+
+    def _note_admitted_text(self, memory_note, user_id) -> None:
+        """Remember an admitted write's text as the fact-typing nearest
+        for the next write of the same type by the same user."""
+        cache = getattr(self, "_last_admitted_text", None)
+        if cache is None:
+            return
+        key = (user_id, self._note_task_type(memory_note))
+        cache[key] = getattr(memory_note, "content", "") or ""
+        cache.move_to_end(key)
+        while len(cache) > self._LAST_ADMITTED_CAP:
+            cache.popitem(last=False)
+
+    def _init_write_tiers(self, memory_config) -> None:
+        """Validate ``memory.write_tiers`` and set the write-tier state."""
+        from aios.memory.learner.write_tiers import WriteTiersConfig
+        self._write_tiers = WriteTiersConfig.from_config(memory_config)
+        self._write_tier_tls = threading.local()
+        # (user_id, memory_type) -> text of the most recent ADMITTED
+        # write: the fact-typing nearest when no novelty probe ran.
+        self._last_admitted_text: OrderedDict = OrderedDict()
+        self._shadow_store_wired = False
 
     def _record_decision(self, memory_id: str, decision) -> None:
         """Append an adaptive decision tuple for *memory_id*.
@@ -620,7 +726,7 @@ class MemoryManager:
     def _log_write_episode(
         self, *, query, memory_note, novelty_decision,
         decision: str, memory_id, user_id,
-        extraction_tokens=None,
+        extraction_tokens=None, tier_info=None,
     ) -> None:
         """Emit the episode ``write`` event (Subtask 8).
 
@@ -664,6 +770,8 @@ class MemoryManager:
                 # shadow store (Subtask 12). Used by miss-attribution to
                 # match a missing fact to a write_gate loss.
                 memory_text=getattr(memory_note, "content", "") or "",
+                # Subtask 12: fact type, nearest memory, shadow id, tier.
+                **(tier_info or {}),
             )
         except Exception:  # pragma: no cover - defensive
             pass
@@ -1524,6 +1632,9 @@ class MemoryManager:
             # ``novelty_decision`` is a ``GateDecision`` (or None); only
             # a reward-recording policy (LinUCB) later records it.
             novelty_decision = None
+            _tls = getattr(self, "_write_tier_tls", None)
+            if _tls is not None:
+                _tls.probe = None
             if self._gates_active():
                 admit, novelty_decision = self._novelty_gate_admits(
                     memory_note, barrier_user_id, query
@@ -1566,6 +1677,10 @@ class MemoryManager:
                         novelty_decision=novelty_decision,
                         decision="reject", memory_id=None,
                         user_id=barrier_user_id,
+                        tier_info=self._write_tier_info(
+                            memory_note, barrier_user_id,
+                            novelty_decision, gate_rejected=True,
+                        ),
                     )
                     return MemoryResponse(
                         success=True, memory_id=None
@@ -1681,7 +1796,12 @@ class MemoryManager:
                     memory_id=_stored_id,
                     user_id=barrier_user_id,
                     extraction_tokens=_extraction_payload,
+                    tier_info=self._write_tier_info(
+                        memory_note, barrier_user_id, novelty_decision,
+                    ) if _stored_id else None,
                 )
+                if _stored_id:
+                    self._note_admitted_text(memory_note, barrier_user_id)
                 return resp
             finally:
                 # ``finally`` guarantees waiters are notified even

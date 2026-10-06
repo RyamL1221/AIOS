@@ -27,8 +27,9 @@ TOKEN-ACCOUNTING CONVENTION (authoritative; later subtasks follow this):
   generation — those are EVALUATION costs, not system costs, and are
   never counted here.
 
-Six event types (``event`` field): ``write``, ``retrieval``,
-``injection``, ``response``, ``reward``, ``store_count``. Every event
+Event types (``event`` field): ``write``, ``retrieval``,
+``injection``, ``response``, ``reward``, ``store_count``, plus ``usage``
+(Subtask 9), ``miss`` (Subtask 11) and ``tier`` (Subtask 12). Every event
 carries the common envelope: ``run_id``, ``trial_id``, ``user_id``,
 ``llm_core``, ``event``, ``ts`` (epoch seconds). ``trial_id`` is always
 written as a string (``None`` stays ``None``), whatever type the caller
@@ -282,6 +283,11 @@ class EpisodeLogger:
         content_tokens: int,
         extraction_tokens: Optional[Dict[str, Any]] = None,
         memory_text: Optional[str] = None,
+        fact_type: Optional[str] = None,
+        fields_changed: Optional[List[str]] = None,
+        nearest_memory_id: Optional[str] = None,
+        shadow_id: Optional[str] = None,
+        tier: Optional[str] = None,
     ) -> None:
         """A write decision at the novelty (add) gate.
 
@@ -298,6 +304,14 @@ class EpisodeLogger:
         record of rejected content, which miss-attribution needs to match
         a missing fact to a ``write_gate`` loss. Defaults to ``None`` so
         callers that don't supply it (and golden captures) are unaffected.
+
+        Write tiers (Subtask 12): ``fact_type`` / ``fields_changed`` say
+        what the write changes relative to its nearest memory
+        (``aios.memory.learner.fact_types``; observation only).
+        ``nearest_memory_id`` is the novelty probe's nearest candidate.
+        ``shadow_id`` is set on a novelty-gate reject whose text was kept
+        in the shadow store. ``tier`` is ``"active"`` or ``"probation"``
+        on an admit, ``None`` on a reject.
         """
         self._emit("write", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
@@ -307,6 +321,11 @@ class EpisodeLogger:
             "content_tokens": content_tokens,
             "extraction_tokens": extraction_tokens,
             "memory_text": memory_text,
+            "fact_type": fact_type,
+            "fields_changed": fields_changed,
+            "nearest_memory_id": nearest_memory_id,
+            "shadow_id": shadow_id,
+            "tier": tier,
         })
 
     def log_retrieval(
@@ -476,6 +495,33 @@ class EpisodeLogger:
             "match_score": match_score,
             "match_rule": match_rule,
             "fact_value": fact_value,
+        })
+
+    def log_tier(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        memory_id: Optional[str],
+        action: str,
+        reason: Optional[str] = None,
+        shadow_id: Optional[str] = None,
+    ) -> None:
+        """A probation memory changed tier (Subtask 12).
+
+        ``action`` is ``"promote"`` (the memory was labeled used and is
+        now active; ``reason="used"``) or ``"expire"`` (it was deleted
+        from the store and moved to the shadow store under
+        ``shadow_id``; ``reason`` is ``"max_injections"`` or
+        ``"max_trials"``). Emitted by the write-tier subscriber, off the
+        request path.
+        """
+        self._emit("tier", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "memory_id": memory_id,
+            "shadow_id": shadow_id, "action": action, "reason": reason,
         })
 
     def log_usage(

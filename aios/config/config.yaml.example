@@ -101,6 +101,35 @@ memory:
     sidecar_path: ".aios_state/gate_learner.sqlite"
     namespace: "default"
 
+  # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
+  # gate decision, stored memory, prompt or injected content changes.
+  #   fact_typing — label each write with what it changes relative to its
+  #     nearest memory (fact_type / fields_changed on the episode write
+  #     event). Observation only.
+  #   shadow — keep the text of every novelty-gate reject in the learner
+  #     sidecar's shadow_memories table (never in Mem0, never retrieved,
+  #     never injected), at most shadow_cap_per_user rows per user.
+  #   probation_band — 0.0 = off. When > 0 under gate_policy.mode
+  #     static (or the future learner mode), a write with
+  #     T <= max_sim < min(T + probation_band, exact_duplicate_sim) is
+  #     admitted with tier="probation" instead of rejected; a write with
+  #     max_sim >= exact_duplicate_sim is still rejected. Under linucb
+  #     the band is ignored (one startup WARNING). A probation memory is
+  #     promoted the first time it is labeled used, and expires into the
+  #     shadow store after probation_max_injections injections without
+  #     being used or probation_max_trials of its user's trials without
+  #     being kept by the similarity gate or injected (being a retrieval
+  #     candidate does not count).
+  # Invalid values fail kernel startup. See docs/WRITE_TIERS.md.
+  write_tiers:
+    fact_typing: true
+    shadow: true
+    probation_band: 0.0
+    exact_duplicate_sim: 0.999
+    probation_max_injections: 3
+    probation_max_trials: 10
+    shadow_cap_per_user: 500
+
   # Run-scoped episode log (Subtask 8). Append-only JSONL at
   # <dir>/<run_id>.jsonl, one line per event (write / retrieval /
   # injection / response / reward / store_count), separate from

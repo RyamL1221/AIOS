@@ -10,8 +10,10 @@ The store file defaults to ``memory.gate_learner.sidecar_path`` from
 
 SUBCOMMANDS:
     list                       Show every namespace present in the file.
-    summarize [--namespace N]  Row counts per table + the latest snapshot
-                               for one namespace (default from config).
+    summarize [--namespace N]  Row counts per table, the latest snapshot,
+                               shadow-memory counts by reason and
+                               memory_type, and tier counts for one
+                               namespace (default from config).
     reset --namespace N --confirm
                                Delete ALL rows for namespace N. Refuses
                                to run without --confirm.
@@ -109,6 +111,23 @@ def cmd_summarize(args: argparse.Namespace) -> int:
         print(f"    batch_index     : {snap.batch_index}")
         print(f"    known_good      : {bool(snap.known_good)}")
         print(f"    created_at      : {snap.created_at}")
+
+    # Write tiers (Subtask 12): shadow rows by reason and memory_type,
+    # and the probation lifecycle's tier counts.
+    shadow = summary.get("shadow_counts") or {}
+    if not shadow:
+        print("  shadow memories   : (none)")
+    else:
+        print("  shadow memories   :")
+        for reason, by_type in shadow.items():
+            total = sum(by_type.values())
+            print(f"    {reason:18s}: {total}")
+            for memory_type, n in by_type.items():
+                print(f"      {memory_type or '(no type)':16s}: {n}")
+    tiers = summary.get("tier_counts") or {}
+    if tiers:
+        print("  tracked tiers     : "
+              + ", ".join(f"{t}={n}" for t, n in tiers.items()))
     return 0
 
 

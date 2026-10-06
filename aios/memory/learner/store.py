@@ -23,6 +23,16 @@ WHAT IT HOLDS (one table per concern, all rows scoped by ``namespace``):
   label (was any retrieved memory used), for the retrieval-skip model.
 * ``gate_params``       — versioned parameter snapshots (params JSON,
   batch index, known-good flag, guardrail result JSON) for rollback.
+* ``shadow_memories``   — (schema v2, Subtask 12) the text of writes that
+  never made it into, or were removed from, the real store: novelty-gate
+  rejects (``reason="rejected"``) and probation memories that expired
+  (``reason="probation_expired"``). Shadow rows are never in Mem0, never
+  retrieved, never injected; they exist so a later miss can be traced to
+  the write that was turned away. Capped per user, oldest dropped first.
+
+Schema v2 also adds the probation lifecycle fields to ``memory_stats``
+(``tier``, ``user_id``, ``idle_trials``, ``probation_payload``). A v1
+file is upgraded in place on open (``_migrate``).
 
 CONCURRENCY: a SINGLE sqlite3 connection (``check_same_thread=False``)
 guarded by a re-entrant lock (``threading.RLock``), with the database in
@@ -53,7 +63,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 # Schema version bumped on any incompatible table change. A file whose
 # stored version is higher than this (written by newer code) is rejected
 # loudly rather than silently misread.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Redundancy pair-similarity bin width (MiniLM cosine). A sim of 0.734
 # lands in bin index int(0.734 / 0.02) = 36. Kept as a module constant
@@ -67,6 +77,17 @@ class LearnerStoreError(RuntimeError):
 
 class SchemaVersionError(LearnerStoreError):
     """Raised when an existing DB's schema version is incompatible."""
+
+
+# Shadow-row reasons.
+SHADOW_REJECTED = "rejected"
+SHADOW_PROBATION_EXPIRED = "probation_expired"
+SHADOW_REASONS = (SHADOW_REJECTED, SHADOW_PROBATION_EXPIRED)
+
+# memory_stats.tier values ('' = not tracked by the write tiers).
+TIER_PROBATION = "probation"
+TIER_ACTIVE = "active"
+TIER_EXPIRED = "expired"
 
 
 # --------------------------------------------------------------------------
@@ -89,6 +110,34 @@ class MemoryStat:
     created_at: float = 0.0
     last_used_at: Optional[float] = None
     hot: int = 0
+    # Schema v2 (write tiers). ``tier`` is '' for a memory the write
+    # tiers never tracked; ``idle_trials`` counts the user's trials since
+    # a probation memory was last retrieved; ``probation_payload`` keeps
+    # what an expiry needs to build the shadow row.
+    tier: str = ""
+    user_id: str = ""
+    idle_trials: int = 0
+    probation_payload: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ShadowMemory:
+    """One ``shadow_memories`` row."""
+
+    namespace: str
+    shadow_id: str
+    run_id: Optional[str] = None
+    trial_id: Optional[str] = None
+    user_id: str = ""
+    llm_core: str = ""
+    memory_type: str = ""
+    fact_type: str = ""
+    text: str = ""
+    max_sim: Optional[float] = None
+    threshold: Optional[float] = None
+    nearest_memory_id: Optional[str] = None
+    reason: str = SHADOW_REJECTED
+    created_at: float = 0.0
 
 
 @dataclass
@@ -188,6 +237,10 @@ class LearnerStore:
     _MEMORY_COUNTERS = ("retrieved", "injected", "used", "missing_piece")
     _FACT_COUNTERS = ("written", "used", "missed_due_to_reject")
     _PAIR_COUNTERS = ("pairs_co_injected", "second_also_used")
+    _TABLES = (
+        "memory_stats", "fact_type_stats", "pair_stats",
+        "skip_dataset", "gate_params", "shadow_memories",
+    )
 
     def __init__(
         self,
@@ -234,7 +287,7 @@ class LearnerStore:
         On an existing DB, a stored version GREATER than
         ``SCHEMA_VERSION`` (written by newer code) raises
         ``SchemaVersionError``. A LOWER stored version routes through
-        ``_migrate`` (a hook; no migrations exist at v1).
+        ``_migrate``, which upgrades the file in place.
         """
         cur = self._conn.cursor()
         cur.execute(
@@ -265,11 +318,16 @@ class LearnerStore:
                 "Upgrade the kernel or point at a compatible store file."
             )
         if stored < SCHEMA_VERSION:
-            # Migration hook. No migrations exist at v1; a future
-            # version bump implements upgrade steps here and rewrites
-            # the stored version. Tables are ensured either way.
-            self._create_tables(cur)
-            self._migrate(cur, stored, SCHEMA_VERSION)
+            # Upgrade in place: create any table that is new in this
+            # version, then alter the existing ones, then restamp. One
+            # transaction — a failed migration leaves the file at its
+            # old version.
+            try:
+                self._create_tables(cur)
+                self._migrate(cur, stored, SCHEMA_VERSION)
+            except Exception:
+                self._conn.rollback()
+                raise
             cur.execute(
                 "UPDATE schema_version SET version = ? WHERE id = 1",
                 (SCHEMA_VERSION,),
@@ -281,15 +339,34 @@ class LearnerStore:
         self._create_tables(cur)
         self._conn.commit()
 
+    # Columns added to ``memory_stats`` in schema v2: (name, DDL).
+    _V2_MEMORY_COLUMNS = (
+        ("tier", "TEXT NOT NULL DEFAULT ''"),
+        ("user_id", "TEXT NOT NULL DEFAULT ''"),
+        ("idle_trials", "INTEGER NOT NULL DEFAULT 0"),
+        ("probation_payload", "TEXT"),
+    )
+
     def _migrate(self, cur: sqlite3.Cursor, frm: int, to: int) -> None:
         """Upgrade schema from ``frm`` to ``to`` in place.
 
-        Placeholder hook — no migrations exist at schema version 1. When
-        the schema changes, add ordered, idempotent upgrade steps here
-        (e.g. ``if frm < 2: cur.execute("ALTER TABLE ...")``).
+        Ordered, idempotent steps. New TABLES are created by
+        ``_create_tables`` (called first); this adds what CREATE TABLE IF
+        NOT EXISTS cannot — new columns on tables that already exist.
+
+        v1 -> v2 (Subtask 12): the probation lifecycle columns on
+        ``memory_stats``. ``shadow_memories`` is a new table.
         """
-        # Intentionally empty at v1.
-        return
+        if frm < 2:
+            existing = {
+                row["name"] for row in cur.execute(
+                    "PRAGMA table_info(memory_stats)").fetchall()
+            }
+            for name, ddl in self._V2_MEMORY_COLUMNS:
+                if name not in existing:
+                    cur.execute(
+                        f"ALTER TABLE memory_stats ADD COLUMN {name} {ddl}"
+                    )
 
     @staticmethod
     def _create_tables(cur: sqlite3.Cursor) -> None:
@@ -309,8 +386,35 @@ class LearnerStore:
             "  created_at REAL NOT NULL DEFAULT 0,"
             "  last_used_at REAL,"
             "  hot INTEGER NOT NULL DEFAULT 0,"
+            "  tier TEXT NOT NULL DEFAULT '',"
+            "  user_id TEXT NOT NULL DEFAULT '',"
+            "  idle_trials INTEGER NOT NULL DEFAULT 0,"
+            "  probation_payload TEXT,"
             "  PRIMARY KEY (namespace, memory_id)"
             ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS shadow_memories ("
+            "  namespace TEXT NOT NULL,"
+            "  shadow_id TEXT NOT NULL,"
+            "  run_id TEXT,"
+            "  trial_id TEXT,"
+            "  user_id TEXT NOT NULL DEFAULT '',"
+            "  llm_core TEXT NOT NULL DEFAULT '',"
+            "  memory_type TEXT NOT NULL DEFAULT '',"
+            "  fact_type TEXT NOT NULL DEFAULT '',"
+            "  text TEXT NOT NULL DEFAULT '',"
+            "  max_sim REAL,"
+            "  threshold REAL,"
+            "  nearest_memory_id TEXT,"
+            "  reason TEXT NOT NULL DEFAULT 'rejected',"
+            "  created_at REAL NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (namespace, shadow_id)"
+            ")"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS shadow_memories_user "
+            "ON shadow_memories (namespace, user_id, created_at)"
         )
         cur.execute(
             "CREATE TABLE IF NOT EXISTS fact_type_stats ("
@@ -814,10 +918,7 @@ class LearnerStore:
         ns = self._ns(namespace)
         with self._lock:
             try:
-                for table in (
-                    "memory_stats", "fact_type_stats", "pair_stats",
-                    "skip_dataset", "gate_params",
-                ):
+                for table in self._TABLES:
                     self._conn.execute(
                         f"DELETE FROM {table} WHERE namespace = ?", (ns,)
                     )
@@ -830,10 +931,7 @@ class LearnerStore:
         """Return every namespace that has at least one row anywhere."""
         with self._lock:
             seen: set = set()
-            for table in (
-                "memory_stats", "fact_type_stats", "pair_stats",
-                "skip_dataset", "gate_params",
-            ):
+            for table in self._TABLES:
                 for row in self._conn.execute(
                     f"SELECT DISTINCT namespace FROM {table}"
                 ).fetchall():
@@ -847,10 +945,7 @@ class LearnerStore:
         ns = self._ns(namespace)
         counts: Dict[str, int] = {}
         with self._lock:
-            for table in (
-                "memory_stats", "fact_type_stats", "pair_stats",
-                "skip_dataset", "gate_params",
-            ):
+            for table in self._TABLES:
                 row = self._conn.execute(
                     f"SELECT COUNT(*) AS n FROM {table} "
                     "WHERE namespace = ?",
@@ -862,7 +957,245 @@ class LearnerStore:
             "namespace": ns,
             "row_counts": counts,
             "latest_snapshot": latest,
+            # Schema v2: shadow rows by (reason, memory_type) and tracked
+            # memories by tier.
+            "shadow_counts": self.shadow_counts(namespace=ns),
+            "tier_counts": self.tier_counts(namespace=ns),
         }
+
+    # ------------------------------------------------------------------
+    # shadow_memories (schema v2)
+    # ------------------------------------------------------------------
+    def add_shadow(
+        self,
+        shadow_id: str,
+        *,
+        user_id: str = "",
+        text: str = "",
+        reason: str = SHADOW_REJECTED,
+        run_id: Optional[str] = None,
+        trial_id: Optional[str] = None,
+        llm_core: str = "",
+        memory_type: str = "",
+        fact_type: str = "",
+        max_sim: Optional[float] = None,
+        threshold: Optional[float] = None,
+        nearest_memory_id: Optional[str] = None,
+        cap_per_user: Optional[int] = None,
+        created_at: Optional[float] = None,
+        namespace: Optional[str] = None,
+    ) -> int:
+        """Insert one shadow row, then enforce the per-user cap.
+
+        When ``cap_per_user`` is given and the user now has more shadow
+        rows than that, the OLDEST are deleted (by ``created_at``, then
+        insertion order). Re-adding an existing ``shadow_id`` replaces
+        it. Returns the number of rows dropped by the cap.
+        """
+        if reason not in SHADOW_REASONS:
+            raise LearnerStoreError(
+                f"shadow reason must be one of {SHADOW_REASONS}; "
+                f"got {reason!r}"
+            )
+        ns = self._ns(namespace)
+        ts = self._now() if created_at is None else float(created_at)
+        with self._lock:
+            try:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO shadow_memories "
+                    "(namespace, shadow_id, run_id, trial_id, user_id, "
+                    " llm_core, memory_type, fact_type, text, max_sim, "
+                    " threshold, nearest_memory_id, reason, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        ns, shadow_id, run_id,
+                        None if trial_id is None else str(trial_id),
+                        user_id or "", llm_core or "", memory_type or "",
+                        fact_type or "", text or "", max_sim, threshold,
+                        nearest_memory_id, reason, ts,
+                    ),
+                )
+                dropped = 0
+                if cap_per_user is not None and cap_per_user >= 0:
+                    cur = self._conn.execute(
+                        "DELETE FROM shadow_memories WHERE rowid IN ("
+                        "  SELECT rowid FROM shadow_memories "
+                        "  WHERE namespace = ? AND user_id = ? "
+                        "  ORDER BY created_at DESC, rowid DESC "
+                        "  LIMIT -1 OFFSET ?"
+                        ")",
+                        (ns, user_id or "", int(cap_per_user)),
+                    )
+                    dropped = cur.rowcount
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return dropped
+
+    def get_shadow(
+        self, shadow_id: str, namespace: Optional[str] = None
+    ) -> Optional[ShadowMemory]:
+        """Return one shadow row, or None."""
+        ns = self._ns(namespace)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM shadow_memories "
+                "WHERE namespace = ? AND shadow_id = ?",
+                (ns, shadow_id),
+            ).fetchone()
+        return self._row_to_shadow(row) if row else None
+
+    def list_shadow(
+        self,
+        user_id: Optional[str] = None,
+        *,
+        run_id: Optional[str] = None,
+        reason: Optional[str] = None,
+        namespace: Optional[str] = None,
+    ) -> List[ShadowMemory]:
+        """Shadow rows, oldest first, optionally filtered by user, run
+        and reason."""
+        ns = self._ns(namespace)
+        where, vals = ["namespace = ?"], [ns]
+        for column, value in (("user_id", user_id), ("run_id", run_id),
+                              ("reason", reason)):
+            if value is not None:
+                where.append(f"{column} = ?")
+                vals.append(value)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM shadow_memories WHERE "
+                + " AND ".join(where)
+                + " ORDER BY created_at ASC, rowid ASC",
+                vals,
+            ).fetchall()
+        return [self._row_to_shadow(r) for r in rows]
+
+    def shadow_counts(
+        self, namespace: Optional[str] = None
+    ) -> Dict[str, Dict[str, int]]:
+        """``{reason: {memory_type: n}}`` for one namespace."""
+        ns = self._ns(namespace)
+        out: Dict[str, Dict[str, int]] = {}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT reason, memory_type, COUNT(*) AS n "
+                "FROM shadow_memories WHERE namespace = ? "
+                "GROUP BY reason, memory_type "
+                "ORDER BY reason, memory_type",
+                (ns,),
+            ).fetchall()
+        for row in rows:
+            out.setdefault(row["reason"], {})[row["memory_type"]] = int(
+                row["n"])
+        return out
+
+    # ------------------------------------------------------------------
+    # Probation lifecycle on memory_stats (schema v2)
+    # ------------------------------------------------------------------
+    def register_probation(
+        self,
+        memory_id: str,
+        *,
+        user_id: str,
+        llm_core: str = "",
+        fact_type: str = "",
+        memory_type: str = "",
+        written_trial_id: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        namespace: Optional[str] = None,
+    ) -> None:
+        """Start tracking ``memory_id`` as a probation memory.
+
+        Creates the ``memory_stats`` row if absent and sets
+        ``tier='probation'``, the owning ``user_id``, a zero idle count,
+        and ``payload`` (what an expiry needs for the shadow row: text,
+        run/trial id, max_sim, threshold, nearest memory id).
+        """
+        ns = self._ns(namespace)
+        with self._lock:
+            try:
+                self._increment_memory_locked(
+                    ns, memory_id, {},
+                    meta={
+                        "llm_core": llm_core, "fact_type": fact_type,
+                        "memory_type": memory_type,
+                        "written_trial_id": written_trial_id,
+                    },
+                )
+                self._conn.execute(
+                    "UPDATE memory_stats SET tier = ?, user_id = ?, "
+                    "idle_trials = 0, probation_payload = ? "
+                    "WHERE namespace = ? AND memory_id = ?",
+                    (TIER_PROBATION, user_id or "",
+                     json.dumps(payload or {}), ns, memory_id),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def list_probation(
+        self, user_id: Optional[str] = None,
+        namespace: Optional[str] = None,
+    ) -> List[MemoryStat]:
+        """Memories currently on probation (optionally one user's),
+        oldest first."""
+        ns = self._ns(namespace)
+        where, vals = ["namespace = ?", "tier = ?"], [ns, TIER_PROBATION]
+        if user_id is not None:
+            where.append("user_id = ?")
+            vals.append(user_id)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memory_stats WHERE " + " AND ".join(where)
+                + " ORDER BY created_at ASC, rowid ASC",
+                vals,
+            ).fetchall()
+        return [self._row_to_memory_stat(r) for r in rows]
+
+    def set_memory_tier(
+        self, memory_id: str, tier: str, namespace: Optional[str] = None
+    ) -> bool:
+        """Set a tracked memory's tier. Returns False if it has no row."""
+        ns = self._ns(namespace)
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE memory_stats SET tier = ? "
+                "WHERE namespace = ? AND memory_id = ?",
+                (tier, ns, memory_id),
+            )
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    def set_idle_trials(
+        self, memory_id: str, idle_trials: int,
+        namespace: Optional[str] = None,
+    ) -> None:
+        """Set a probation memory's count of trials since retrieval."""
+        ns = self._ns(namespace)
+        with self._lock:
+            self._conn.execute(
+                "UPDATE memory_stats SET idle_trials = ? "
+                "WHERE namespace = ? AND memory_id = ?",
+                (int(idle_trials), ns, memory_id),
+            )
+            self._conn.commit()
+
+    def tier_counts(
+        self, namespace: Optional[str] = None
+    ) -> Dict[str, int]:
+        """``{tier: n}`` over memories the write tiers tracked."""
+        ns = self._ns(namespace)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT tier, COUNT(*) AS n FROM memory_stats "
+                "WHERE namespace = ? AND tier != '' GROUP BY tier "
+                "ORDER BY tier",
+                (ns,),
+            ).fetchall()
+        return {row["tier"]: int(row["n"]) for row in rows}
 
     # ------------------------------------------------------------------
     # Atomic episode application
@@ -1114,6 +1447,32 @@ class LearnerStore:
             created_at=row["created_at"],
             last_used_at=row["last_used_at"],
             hot=row["hot"],
+            tier=row["tier"],
+            user_id=row["user_id"],
+            idle_trials=row["idle_trials"],
+            probation_payload=(
+                json.loads(row["probation_payload"])
+                if row["probation_payload"] else {}
+            ),
+        )
+
+    @staticmethod
+    def _row_to_shadow(row: sqlite3.Row) -> ShadowMemory:
+        return ShadowMemory(
+            namespace=row["namespace"],
+            shadow_id=row["shadow_id"],
+            run_id=row["run_id"],
+            trial_id=row["trial_id"],
+            user_id=row["user_id"],
+            llm_core=row["llm_core"],
+            memory_type=row["memory_type"],
+            fact_type=row["fact_type"],
+            text=row["text"],
+            max_sim=row["max_sim"],
+            threshold=row["threshold"],
+            nearest_memory_id=row["nearest_memory_id"],
+            reason=row["reason"],
+            created_at=row["created_at"],
         )
 
     @staticmethod

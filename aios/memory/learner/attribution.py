@@ -24,7 +24,11 @@ Attribution order (first match wins):
    candidates at all (retrieval never surfaced it).
 5. ``write_gate`` — the fact matches a REJECTED write (a candidate the
    novelty add-gate refused). The write event carries the rejected text
-   (Subtask 11).
+   (Subtask 11). When that text was kept in the shadow store (Subtask
+   12) the matched id is ``shadow:<shadow_id>``; otherwise it is null. A
+   probation memory that EXPIRED (a ``tier`` event with
+   ``action="expire"``) is no longer stored, so it is matched here too,
+   under its shadow id.
 6. ``never_written`` — no match anywhere; the fact was never captured.
 
 Matching reuses the usage labeler's semantic + lexical scoring at its
@@ -257,28 +261,58 @@ def _candidates_from_events(trial_events: List[Dict[str, Any]]):
     return cands, kept
 
 
+SHADOW_ID_PREFIX = "shadow:"
+
+
+def _expired_ids(trial_events: List[Dict[str, Any]],
+                 prior_write_events: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """{memory_id: shadow_id} for probation memories that expired, from
+    the ``tier`` events in view."""
+    out: Dict[str, Any] = {}
+    for e in list(prior_write_events) + list(trial_events):
+        if e.get("event") == "tier" and e.get("action") == "expire" and (
+                e.get("memory_id")):
+            out[e["memory_id"]] = e.get("shadow_id")
+    return out
+
+
+def _shadow_ref(shadow_id) -> Optional[str]:
+    return f"{SHADOW_ID_PREFIX}{shadow_id}" if shadow_id else None
+
+
 def _rejected_writes(trial_events: List[Dict[str, Any]],
                      prior_write_events: List[Dict[str, Any]]):
-    """[(memory_id, text)] of REJECTED writes (this trial + prior)."""
+    """[(id, text)] of writes that are NOT in the store: rejected writes
+    (this trial + prior) and probation memories that expired. The id is
+    ``shadow:<shadow_id>`` when the text is in the shadow store, else the
+    write's own (null) memory_id."""
+    expired = _expired_ids(trial_events, prior_write_events)
     out = []
     for e in list(prior_write_events) + list(trial_events):
         if e.get("event") != "write":
             continue
+        text = e.get("memory_text", "") or ""
         if e.get("decision") == "reject":
-            out.append((e.get("memory_id"),
-                        e.get("memory_text", "") or ""))
+            out.append((_shadow_ref(e.get("shadow_id"))
+                        or e.get("memory_id"), text))
+        elif e.get("memory_id") in expired:
+            out.append((_shadow_ref(expired[e["memory_id"]])
+                        or e.get("memory_id"), text))
     return out
 
 
 def _stored_memories(prior_write_events: List[Dict[str, Any]],
                      trial_events: List[Dict[str, Any]]):
     """[(memory_id, text)] of ADMITTED writes (the user's stored set) —
-    from prior writes and this trial's admits."""
+    from prior writes and this trial's admits, minus probation memories
+    that have since expired (deleted from the store)."""
+    expired = _expired_ids(trial_events, prior_write_events)
     out = []
     for e in list(prior_write_events) + list(trial_events):
         if e.get("event") != "write":
             continue
-        if e.get("decision") == "admit":
+        if e.get("decision") == "admit" and (
+                e.get("memory_id") not in expired):
             out.append((e.get("memory_id"),
                         e.get("memory_text", "") or ""))
     return out

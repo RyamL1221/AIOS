@@ -466,6 +466,21 @@ def initialize_components() -> dict:
                 except Exception as _mse:
                     print(f"⚠️ miss-attribution subscriber setup "
                           f"failed (non-fatal): {_mse}")
+                # Write tiers (Subtask 12): opens the learner sidecar and
+                # registers the subscriber that keeps the shadow store
+                # (rejected writes) and runs the probation lifecycle
+                # (promote on use, expire into shadow) off the request
+                # path. Config was already validated by MemoryManager.
+                try:
+                    from aios.memory.learner.write_tiers import (
+                        register_write_tiers,
+                    )
+                    register_write_tiers(
+                        components["memory"], _ep_logger, memory_config
+                    )
+                except Exception as _wte:
+                    print(f"⚠️ write-tier subscriber setup "
+                          f"failed (non-fatal): {_wte}")
                 # Hand the executor a direct reference to the
                 # MemoryManager so ``_execute_syscall`` can stamp
                 # ``barrier_seq`` / ``barrier_snapshot`` on memory

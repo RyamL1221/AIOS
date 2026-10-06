@@ -102,6 +102,13 @@ class MissAttributionSubscriber:
                     self._user_writes[(run_id, user_id)].append(event)
             return
 
+        if etype == "tier":
+            # Probation expiries (Subtask 12) change what counts as
+            # stored; keep them with the user's write history.
+            with self._lock:
+                self._user_writes[(run_id, user_id)].append(event)
+            return
+
         if etype == _REWARD:
             self._on_reward(event)
             return
