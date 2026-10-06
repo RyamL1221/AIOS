@@ -42,6 +42,14 @@ their event-specific fields:
 | `reward` | `MemoryManager.report_reward` | `reward_value`, `judge_scores` (the three judge dimensions), `missing_facts` (empty until Subtask 10) |
 | `store_count` | `MemoryManager.report_reward` | `stored_count` — raw stored memories for the user AFTER the trial, counted directly from the store via an UNGATED path (never gated retrieval). This is the memories-written metric. |
 
+Later subtasks added to this schema: the `usage` event (Subtask 9, see
+`USAGE_LABELER.md`), the `miss` event plus write `memory_text` and
+retrieval candidate `text` (Subtask 11, see `MISS_ATTRIBUTION.md`), and
+in Subtask 12 the write fields `fact_type`, `fields_changed`,
+`nearest_memory_id`, `shadow_id`, `tier` and the `tier` event
+(`{memory_id, action: promote|expire, reason, shadow_id}`), see
+`WRITE_TIERS.md`.
+
 `store_count` is deliberately ungated: it calls
 `provider.count_user_memories(user_id)` (Mem0 override = a direct
 `get_all` count; base default = a `retrieve_memory_raw` count), so a

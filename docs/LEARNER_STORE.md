@@ -12,6 +12,15 @@ no effect on gate behavior. The two golden equivalence tests
 `test_injector_golden_equivalence.py`) are unchanged and pass. Later
 subtasks connect the store to the live gates.
 
+**Update (Subtask 12): schema v2, and the kernel now opens the store.**
+`SCHEMA_VERSION` is 2. v2 adds the `shadow_memories` table (rejected
+writes and expired probation memories) and four `memory_stats` columns
+(`tier`, `user_id`, `idle_trials`, `probation_payload`) for the probation
+lifecycle; a v1 file is upgraded in place by `_migrate`, keeping its
+rows. `register_write_tiers` opens the store at kernel startup and an
+episode-log subscriber writes to it, off the request path. Still nothing
+in the store feeds a gate decision. See `docs/WRITE_TIERS.md`.
+
 ## Configuration
 
 ```yaml

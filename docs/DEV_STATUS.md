@@ -44,10 +44,15 @@ The invariant checker is also standalone / importable:
 python scripts/check_episodes.py logs/episodes/<run_id>.jsonl --mode static
 ```
 
-Latest baseline report: `logs/smoke/20261001_161834/report.txt` —
-**OVERALL: PASS** (all four modes; every per-mode check green, incl. the
-`store_count` cross-check `logged==direct` and the new
-`no_kernel_leftover` check). (`logs/` is gitignored, so the report lives
+`--probation-pass` (Subtask 12) adds a fifth run: static mode with
+`memory.write_tiers.probation_band=0.4`, 4 interactions, and a
+`probation_accounting` check. Every mode also runs a `shadow_store`
+check against a scratch learner sidecar under the artifacts directory.
+
+Latest baseline report: `logs/smoke/20261006_155756/report.txt` —
+**OVERALL: PASS** (all four modes plus the probation pass; every check
+green, incl. `write_tiers`, `shadow_store`, `probation_accounting`, the
+`store_count` cross-check `logged==direct` and `no_kernel_leftover`). (`logs/` is gitignored, so the report lives
 only in the working tree; re-generate with `python scripts/e2e_smoke.py`.)
 
 The kernel runs in its own process group; teardown SIGTERMs the group,
@@ -66,7 +71,7 @@ re-creation).
 
 ## Subtask progression
 
-Eleven of the plan's 22 subtasks are done. Tags `subtask-01 … subtask-11` mark the
+Twelve of the plan's 22 subtasks are done. Tags `subtask-01 … subtask-12` mark the
 final commit of each (mapping in the Tags section). "Live-check evidence"
 links the subtask's design/report doc.
 
@@ -83,6 +88,7 @@ links the subtask's design/report doc.
 | 9 | **Dev monitoring (this subtask).** Episode invariant checker + end-to-end smoke suite + this status tracker + subtask tags. No behavior change. | done | this file; `scripts/e2e_smoke.py`, `scripts/check_episodes.py` |
 | 10 | **Usage labeler + held-out validation.** Post-response usage labeler (`aios/memory/learner/usage.py`); held-out 70/30 validation with known negatives; decision (g) gate re-search grids. | done | `docs/USAGE_LABELER.md` |
 | 11 | **Missing-fact judge + miss attribution.** The second (loosening) learning signal: a separate GPT-5.4 judge finds relevant-but-absent facts; `attribute_misses` assigns each to where it was lost (never_written → injected_unused), matching on the fact sentence or its bare value; the first `EpisodeLogger.subscribe` consumer emits `miss` events. Follow-up fixed the `trial_id` join bug that hid every `retrieval_gate` attribution. No change to the 3 scores/prompt, gates, or injected content. | done | `docs/MISS_ATTRIBUTION.md` |
+| 12 | **Write-path tiers.** Fact typing on write events (observation only); shadow store for rejected writes (LearnerStore schema v2); probation tier (off by default, static/learner modes only) with promotion on use and expiry into shadow; `memory.write_tiers` config; `--probation-pass` smoke run. Mechanism only — no boundary is learned yet, and the defaults change no decision. | done | `docs/WRITE_TIERS.md` |
 
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
 
@@ -170,6 +176,25 @@ links the subtask's design/report doc.
   The 3 scores/prompt, gate decisions, and injected content are
   unchanged; both goldens unchanged. See the Subtask-11 outcome section
   below for the follow-up fixes and corrected numbers.
+- **Subtask 12 — write-path tiers.** AIOS only (no Cerebrum change).
+  `aios/memory/learner/fact_types.py` (pure `type_write`),
+  `aios/memory/learner/write_tiers.py` (`WriteTiersConfig`,
+  `WriteTierSubscriber`, `register_write_tiers`, the static/learner-only
+  probation rule), `store.py` schema v2 (`shadow_memories`, probation
+  columns, in-place v1→v2 migration), `episodes.py` (write-event tier
+  fields, `tier` event), `attribution.py` (`shadow:<id>`, expired
+  probation memories), `manager.py` (`_write_tier_info`,
+  `_probation_admits`, `_init_write_tiers`, `set_memory_tier`,
+  `delete_memory`), `providers/mem0.py` (`tier` metadata,
+  `set_user_memory_metadata`, `delete_user_memory`), wired in
+  `runtime/launch.py`. Scripts: `fact_type_report.py` (new),
+  `episodes.py`, `check_episodes.py` (`write_tiers` invariant),
+  `learner_store.py`, `e2e_smoke.py` (`shadow_store`,
+  `--probation-pass`). Tests: `test_fact_types.py`,
+  `test_write_tiers.py`, `test_promotion_metadata.py` (real Mem0 +
+  Chroma), `test_e2e_smoke_probation.py`. Evidence:
+  `docs/WRITE_TIERS.md`. Both goldens unchanged. See the Subtask-12
+  outcome section below.
 
 ## Open decisions
 
@@ -245,6 +270,31 @@ links the subtask's design/report doc.
 11. **`test_extractor_thread_carries_run_id_trial_id` times out when run
     in isolation** (`-k`), because the extractor thread's cold imports
     exceed its 5 s wait; it passes in the full file and the full suite.
+12. **Profile writes that differ only in the `user_name` / `name` key
+    look changed.** The ProfileAgent spells the name field both ways.
+    Such a write scores about 0.96 similarity to the stored profile (not
+    1.0), is typed `profile:multi` (`fields_changed = ["name",
+    "user_name"]`; keys are deliberately not aliased), and with a
+    probation band reaching 0.96 it is admitted on probation as if it
+    were a real update (seen in the probation smoke pass at band 0.4; at
+    the live band 0.30 it was rejected into the shadow store). Every
+    `profile:multi` write in the Subtask-12 live runs (7 of 7) is this
+    case. To be fixed with the agent upsert in Subtask 13.
+13. **Probation does nothing useful under the tuned qwen similarity
+    threshold (0.9).** Nothing is injected at that threshold, so a
+    probation memory can never be labeled used and can only expire.
+    Promotion was only observed with the similarity threshold lowered to
+    0.51 (Subtask-12 live run (c)).
+14. **Probation is not available under `linucb`.** A band > 0 there logs
+    a startup WARNING and is ignored, because a probation admit would be
+    credited to the bandit as an admit by an arm that rejected. Enabling
+    it needs a decision on what reward a probation outcome earns.
+15. **Three test modules outside the unit suite fail to collect**
+    (`tests/modules/llm/openai/test_concurrent.py`, `test_single.py`,
+    `tests/modules/storage/storage_api_test.py`:
+    `ModuleNotFoundError: fakeredis`). Pre-existing and unrelated to the
+    memory work; `pytest tests/` stops on them, the unit-suite command
+    above does not include them.
 
 ## Corrected duplicate-memory finding (Subtask 10 follow-up)
 
@@ -356,6 +406,55 @@ under-measured; the follow-up fixed the causes.
   splitting `retrieval_gate` from `retrieval_miss` needed injector-path
   candidate capture was a misdiagnosis of the join bug and is withdrawn.
 
+## Subtask 12 outcome
+
+Mechanism only: three write tiers and a fact-type label, with no learned
+boundary. With the default config (`probation_band: 0.0`) no gate
+decision, stored memory, prompt or injected content changes.
+
+- **Fact typing.** Over the 12 saved logs (97 writes), 16 of 33 profile
+  writes are `profile:unchanged` and 5 differ from their predecessor only
+  in the `user_name` / `name` key (typed `profile:multi`). No
+  single-field type occurs.
+- **Shadow store.** Every gated reject is kept; `write_gate` misses now
+  carry `shadow:<id>` (9 of 9 in live run (a)).
+- **Probation: two changes to the original spec.**
+  1. *Static and learner modes only.* Under linucb the novelty decision
+     for a near-miss is a reject; admitting it anyway would skip the
+     arm's reject reward and record the reject as a non-decisive admit.
+     A band > 0 under linucb logs one WARNING and is ignored.
+  2. *Idle trials count trials without being KEPT or injected*, not
+     "without being retrieved". Mem0 returns stored memories as
+     candidates every trial, so under the first rule a probation memory
+     that the similarity gate always dropped could neither be promoted
+     nor expire (found in the probation smoke run: 7 memories, 12
+     candidate appearances, 0 kept).
+- **Promotion metadata.** ChromaDB 1.5.8 merges metadata on update, so
+  promotion never dropped Mem0's `data` / `user_id` / `memory_type`. The
+  real-store test did find that an unknown id was reported as promoted;
+  the update is now read–merge–write and returns False for a missing id.
+- **Live validation** (qwen2.5:7b, static tuned, 1 user × 8, missing-fact
+  judge gpt-5.4; a different synthetic user per run, so qualitative
+  only):
+
+  | | (a) band 0.0 | (b) band 0.30, max_trials 3 | (c) as (b) + similarity 0.51 |
+  |---|---|---|---|
+  | probation admits | 0 | 10 | 4 |
+  | promotions / expiries | — | 0 / 5 (`max_trials`) | 1 / 1 (`max_trials`) |
+  | rejects → shadow | 21 | 11 | 18 |
+  | final store | 3 | 8 | 5 |
+  | misses (retrieval_gate / write_gate / injected_unused) | 49 / 9 / 0 | 57 / 7 / 0 | 10 / 1 / 7 |
+
+  Band 0.30 puts 9 of run (a)'s 17 non-duplicate rejects inside the band.
+  The mechanism works end to end. The runs do not show whether probation
+  helps: (a) and (b) look alike, and the improvement in (c) comes with
+  the similarity threshold change. No `max_injections` expiry occurred
+  live (unit-tested only).
+- **Verification.** Unit suite 630 passed, 24 skipped. Smoke suite plus
+  probation pass: PASS (`logs/smoke/20261006_155756`). All three live
+  runs passed every smoke check; config restored byte-identical; no
+  kernel or scratch collection left.
+
 ## Tags (subtask → final commit)
 
 Annotated tags, not pushed. Each AIOS tag is anchored on its subtask's
@@ -376,6 +475,7 @@ that repo.
 | subtask-09 | `302efd9` | this file (dev monitoring) | — |
 | subtask-10 | `2525ebe` | `USAGE_LABELER.md` | — |
 | subtask-11 | this subtask's final `docs:` commit (the `subtask-11` tag; follows `df7706e`, `bddb99a`, `7b5faf6`) | `MISS_ATTRIBUTION.md` | `a24c9ba` (`fix(judge):`) |
+| subtask-12 | this subtask's final `docs(memory):` commit (the `subtask-12` tag; follows `28eefe8`, `c9a3e46`, `c0b9cbc`) | `WRITE_TIERS.md` | — (Cerebrum unchanged) |
 
 The AIOS `subtask-01…10` tags were re-pointed to the commits above per
 the Subtask-11 follow-up tag table. Subtask 1 starts at `e23ec97`;
@@ -435,11 +535,13 @@ the start of all work on the branch.
 
 ## Verification
 
-- **Smoke suite baseline:** `logs/smoke/20261001_161834/report.txt` —
-  **OVERALL: PASS**. All four modes (none/static/linucb/native) pass the
+- **Smoke suite baseline:** `logs/smoke/20261006_155756/report.txt` —
+  **OVERALL: PASS**. All four modes (none/static/linucb/native) and the
+  probation pass pass the
   per-mode checks: config-consistent, gating-status match, harness
   success, episode invariants, store-count cross-check (`logged==direct`
   for every user), kernel-log clean, no kernel leftover.
+- **Unit suite (Subtask 12):** 630 passed, 24 skipped.
 - **Unit suite:** `tests/modules/memory/`,
   `tests/modules/llm/test_ollama_context_window.py`,
   `tests/environment/` green (with the 24 environment-gated skips noted
