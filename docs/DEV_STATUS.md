@@ -305,6 +305,12 @@ links the subtask's design/report doc.
     `_await_searchable` timeout. Native mode (`search(top_k=k)`) was not
     affected. All five `get_all` calls now pass
     `Mem0Provider._GET_ALL_TOP_K`.
+    **Related date range:** the agents' upsert existence check was
+    broken from Cerebrum `0b217a9` (2026-09-15) until Subtask 13 (Known
+    issue 8: the kernel never dispatched `retrieve_memory_raw`), so every
+    run in that period stored a new profile and a new task_context memory
+    per interaction. Those duplicates are why stores reached 20 so
+    quickly.
     **Impact on saved runs** (a gates-off session writes 3 memories per
     interaction, so it crosses 20 during its 7th interaction):
     - *Confirmed from episode logs (admitted writes > 20):*
@@ -331,15 +337,21 @@ links the subtask's design/report doc.
       comparison), every 5-interaction run (Subtasks 9-11, at most 15
       writes per user), the Subtask-12 live runs (at most 13 admitted
       writes per user) and all smoke runs.
-17. **Kernel-mode retrieval is not similarity-ranked before `k` is
-    applied.** `Mem0Provider.retrieve_memory` returns the first `k` rows
-    of `get_all` in storage order, and the injector asks for
-    `k = max_injected_memories` (5) of the user's own memories and 20
-    shared ones. Once a user has more memories than that, the newer ones
-    never become candidates, whatever their similarity. The novelty probe
-    no longer depends on this (it reads every row); the injector still
-    does. **Open — needs a decision**, because ranking before the slice
-    changes the injected content of every kernel mode.
+17. **Kernel-mode retrieval was not similarity-ranked before `k` was
+    applied (fixed in Subtask 13).** `Mem0Provider.retrieve_memory`
+    returned the first `k` rows of `get_all` in storage order, and the
+    injector asks for `k = max_injected_memories` (5) of the user's own
+    memories and 20 shared ones. Once a user had more memories than that,
+    the newer ones never became candidates, whatever their similarity.
+    It now scores every row the caller can see (after the sharing
+    filter), sorts by similarity descending (ties and unscored rows keep
+    storage order) and then takes `k`; the `k` values are unchanged.
+    **This changes baseline behavior for every kernel mode** (`none`,
+    `static`, `linucb`): the injected memories of any user with more
+    than 5 own or 20 shared memories differ from before. Native mode is
+    unchanged. **All results before Subtask 13 used storage-order
+    candidates.** Both golden tests are unchanged (they use stub
+    providers).
 
 ## Corrected duplicate-memory finding (Subtask 10 follow-up)
 

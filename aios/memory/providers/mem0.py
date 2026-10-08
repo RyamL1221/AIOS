@@ -48,10 +48,10 @@ class Mem0Provider(MemoryProvider):
     # every call passes this bound to read the user's whole collection.
     _GET_ALL_TOP_K: int = 100000
 
-    # ``retrieve_memory`` returns the first ``k`` rows in STORAGE order
-    # (get_all is not ranked), so the novelty probe asks for every row
-    # to take its maximum over the whole collection. Native mode's
-    # ``search()`` is ranked by Mem0; its ``k`` is left as requested.
+    # The novelty probe asks for every row: besides the maximum
+    # similarity it needs to know whether ANY stored memory has the
+    # candidate's memory_type, which a top-k slice cannot tell it.
+    # Native mode's ``search()`` keeps the caller's ``k``.
     novelty_probe_k: int = _GET_ALL_TOP_K
 
     def __init__(self):
@@ -1583,8 +1583,21 @@ class Mem0Provider(MemoryProvider):
                     sharing_policy,
                 )
 
-            # Map filtered items to standard format,
-            # respecting k on the filtered set.
+            # Rank the rows this caller can see (after the sharing
+            # filter) by similarity, most similar first, THEN take k.
+            # get_all returns storage order, so slicing first would
+            # hide every memory stored after the first k. The sort is
+            # stable: ties, and rows with no similarity (probe
+            # failed), keep storage order, after the scored rows.
+            items = sorted(
+                items,
+                key=lambda item: -(
+                    similarity_by_id.get(item.get("id"), float("-inf"))
+                    if isinstance(item, dict) else float("-inf")
+                ),
+            )
+
+            # Map ranked items to standard format, respecting k.
             search_results = []
             for item in items[:k]:
                 if not isinstance(item, dict):
