@@ -84,6 +84,19 @@ def changed_fields(new: Dict[str, Any], old: Dict[str, Any]) -> List[str]:
     )
 
 
+def same_content(new_text: Optional[str], old_text: Optional[str]) -> bool:
+    """Whether an update would change nothing (Subtask 13).
+
+    Two JSON objects are the same when no field differs
+    (``changed_fields``: strings trimmed and casefolded, lists as sets).
+    Anything else is compared as trimmed text.
+    """
+    new, old = parse_object(new_text), parse_object(old_text)
+    if new is not None and old is not None:
+        return not changed_fields(new, old)
+    return (new_text or "").strip() == (old_text or "").strip()
+
+
 def type_write(
     memory_type: Optional[str],
     text: Optional[str],

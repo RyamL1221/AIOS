@@ -1177,6 +1177,30 @@ class Mem0Provider(MemoryProvider):
                 "set_user_memory_metadata failed for %s: %s", memory_id, e)
             return False
 
+    def get_user_memory(
+        self, memory_id: str, user_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """One stored memory read from ``user_id``'s collection:
+        ``{"content": text, "metadata": dict}``, or ``None`` when the id
+        is not there. (``get_memory`` has no user context and reads the
+        default user's collection.)"""
+        try:
+            client = self._get_client_for_user(user_id)
+            collection = getattr(
+                getattr(client, "vector_store", None), "collection", None)
+            if collection is None:
+                return None
+            got = collection.get(ids=[memory_id], include=["metadatas"])
+            if not got.get("ids"):
+                return None
+            metadata = dict((got.get("metadatas") or [None])[0] or {})
+            return {"content": metadata.get("data", ""),
+                    "metadata": metadata}
+        except Exception as e:
+            logger.warning(
+                "get_user_memory failed for %s: %s", memory_id, e)
+            return None
+
     def update_memory(self, memory_note: 'MemoryNote') -> MemoryResponse:
         """Update an existing memory in Mem0.
         
@@ -1209,8 +1233,26 @@ class Mem0Provider(MemoryProvider):
                 "Routing update_memory to user_id=%s",
                 user_id,
             )
-            # Mem0 update takes memory_id and new data
+            before = self.get_user_memory(memory_note.id, user_id)
+            # Mem0 update takes memory_id and new data; it re-embeds
+            # the text and rewrites data / hash / updated_at.
             client.update(memory_note.id, memory_note.content)
+            # Mem0 rebuilds the payload from a short list of keys. Put
+            # back any other key (memory_type, owner_agent,
+            # sharing_policy, tier, ...) the vector store did not keep,
+            # so the result does not depend on whether it merges or
+            # replaces metadata on update.
+            if before is not None:
+                after = self.get_user_memory(memory_note.id, user_id)
+                lost = {
+                    key: value
+                    for key, value in before["metadata"].items()
+                    if after is not None
+                    and key not in after["metadata"]
+                }
+                if lost:
+                    self.set_user_memory_metadata(
+                        memory_note.id, user_id, lost)
             return MemoryResponse(success=True, memory_id=memory_note.id)
         except Exception as e:
             return MemoryResponse(

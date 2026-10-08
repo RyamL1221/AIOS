@@ -49,6 +49,11 @@ MODES = ("none", "static", "linucb", "native")
 
 # Modes in which the gates actually run (so gate signals are populated).
 _GATED_MODES = ("static", "linucb")
+# Write-event decisions. ``update`` / ``noop`` (Subtask 13) are an
+# in-place update of an existing memory and an update that changed
+# nothing; neither goes through the novelty gate.
+_UPDATE_DECISIONS = ("update", "noop")
+_WRITE_DECISIONS = ("admit", "reject") + _UPDATE_DECISIONS
 
 # Valid miss-attribution categories (Subtask 11). Mirrors
 # aios.memory.learner.attribution.ATTRIBUTION_CATEGORIES; duplicated here
@@ -193,7 +198,15 @@ def _check_write_gate_signal(events, mode):
     bad: List[str] = []
     for e in writes:
         ms, th = e.get("max_sim"), e.get("threshold")
-        if gated:
+        if e.get("decision") not in _WRITE_DECISIONS:
+            bad.append(
+                f"trial {e.get('trial_id')!r}: unknown write decision "
+                f"{e.get('decision')!r}"
+            )
+            continue
+        # Updates and no-ops (Subtask 13) are not gated: no probe ran,
+        # so both signals are null in every mode.
+        if gated and e.get("decision") not in _UPDATE_DECISIONS:
             if ms is None or th is None:
                 bad.append(
                     f"trial {e.get('trial_id')!r} mem {e.get('memory_id')!r}: "
@@ -463,6 +476,24 @@ def _check_write_tiers(events, mode, expect_shadow=None):
             bad.append(f"trial {e.get('trial_id')!r} mem "
                        f"{e.get('memory_id')!r}: admit with tier="
                        f"{e.get('tier')!r}")
+
+    # Updates / no-ops (Subtask 13): each names a memory this user was
+    # admitted earlier in the log, and says what changed.
+    admitted_so_far = set()
+    for e in writes:
+        key = (e.get("user_id"), e.get("memory_id"))
+        if e.get("decision") == "admit":
+            admitted_so_far.add(key)
+        elif e.get("decision") in _UPDATE_DECISIONS:
+            where = (f"trial {e.get('trial_id')!r} "
+                     f"{e.get('decision')} of {e.get('memory_id')!r}")
+            if not e.get("memory_id") or key not in admitted_so_far:
+                bad.append(f"{where}: not admitted earlier in this log")
+            if not isinstance(e.get("fact_type"), str):
+                bad.append(f"{where}: no fact_type")
+            if e.get("decision") == "noop" and e.get("fields_changed"):
+                bad.append(f"{where}: noop with fields_changed="
+                           f"{e.get('fields_changed')!r}")
 
     rejects = [e for e in writes if _gate_reject(e)]
     with_shadow = [e for e in rejects if e.get("shadow_id")]

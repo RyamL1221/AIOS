@@ -127,6 +127,11 @@ def fold_run(
                 "probation_writes": 0,
                 "promoted": 0,
                 "expired": 0,
+                # Subtask 13: write decisions (admit = a new memory).
+                "admits": 0,
+                "rejects": 0,
+                "updates": 0,
+                "noops": 0,
             }
         return trials[trial_id]
 
@@ -146,8 +151,12 @@ def fold_run(
             row["extract_tokens"] += int(
                 xt.get("prompt_logical_tokens", 0) or 0
             )
-            if ev.get("tier") == "probation":
+            if ev.get("tier") == "probation" and (
+                    ev.get("decision") == "admit"):
                 row["probation_writes"] += 1
+            _dkey = _DECISION_KEYS.get(ev.get("decision"))
+            if _dkey:
+                row[_dkey] += 1
         elif etype == "tier":
             # Subtask 12: per-trial promote / expire counts.
             if ev.get("action") == "promote":
@@ -339,6 +348,29 @@ def _print_summary(run_id: str, trials: "OrderedDict[str, dict]") -> None:
                   + ", ".join(f"{k}={v}" for k, v in sorted(totals.items())))
 
 
+# write-event decision -> per-trial counter (Subtask 13).
+_DECISION_KEYS = {"admit": "admits", "reject": "rejects",
+                  "update": "updates", "noop": "noops"}
+
+
+def _print_write_decisions(trials: "OrderedDict[str, dict]") -> None:
+    """Subtask 13: per-trial write decisions. Printed only when the run
+    has an update or a no-op (older logs have neither)."""
+    keys = ("admits", "rejects", "updates", "noops")
+    if not any(r.get(k) for r in trials.values()
+               for k in ("updates", "noops")):
+        return
+    print("\n  Write decisions (per trial):")
+    totals = {k: 0 for k in keys}
+    for row in trials.values():
+        print(f"    trial {str(row['trial']):<8} "
+              + "  ".join(f"{k}={row.get(k, 0)}" for k in keys))
+        for k in keys:
+            totals[k] += row.get(k, 0)
+    print("  Write decisions (run totals): "
+          + ", ".join(f"{k}={v}" for k, v in totals.items()))
+
+
 def _print_tiers(trials: "OrderedDict[str, dict]") -> None:
     """Subtask 12: per-trial probation writes, promotions, expiries."""
     keys = ("probation_writes", "promoted", "expired")
@@ -416,6 +448,7 @@ def main() -> int:
     else:
         _print_summary(run_id, trials)
         _print_tiers(trials)
+        _print_write_decisions(trials)
     return 0
 
 

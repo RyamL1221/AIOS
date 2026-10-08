@@ -208,6 +208,7 @@ links the subtask's design/report doc.
 | (f) | baseline option (which baseline to compare against) | **chosen: option 3** |
 | (g) | gate re-search grids | **resolved** — recorded in `docs/USAGE_LABELER.md` (and Subtask-10 outcome below) |
 | (h) | extraction model (which model runs native Mem0 fact extraction) | **model-under-test recommended, awaiting confirmation** |
+| (i) | should the learned write gate filter UPDATES per field? Updates are applied ungated today (Subtask 13); a per-field gate would let the learner drop low-value field changes | **open** — for Subtask 16 |
 
 ## Known issues
 

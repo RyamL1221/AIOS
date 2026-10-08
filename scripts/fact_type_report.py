@@ -36,6 +36,7 @@ def report_log(path: str) -> Dict[str, Any]:
     """Type every text-carrying write in one episode log."""
     previous: Dict[tuple, str] = {}
     types: Counter = Counter()
+    decisions: Counter = Counter()
     n_writes = n_typed = n_profile = n_alias = n_alias_only = 0
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -54,6 +55,11 @@ def report_log(path: str) -> Dict[str, Any]:
                 continue
             n_typed += 1
             mtype = e.get("memory_type") or ""
+            # admit / reject / update / noop, per memory type. An update
+            # or no-op (Subtask 13) is typed like any other write:
+            # against the previous write of that type, i.e. the content
+            # it replaces.
+            decisions[f"{mtype}:{e.get('decision')}"] += 1
             key = (e.get("user_id"), mtype)
             nearest = previous.get(key)
             fact_type, fields = type_write(mtype, text, nearest)
@@ -79,6 +85,7 @@ def report_log(path: str) -> Dict[str, Any]:
         "writes": n_writes,
         "typed": n_typed,
         "fact_types": dict(sorted(types.items())),
+        "decisions": dict(sorted(decisions.items())),
         "profile_writes": n_profile,
         "profile_unchanged": types.get("profile:unchanged", 0),
         "profile_key_alias_mismatch": n_alias,
@@ -108,6 +115,8 @@ def main() -> int:
               f"(only difference in {r['profile_alias_only_difference']})")
         for fact_type, n in r["fact_types"].items():
             print(f"    {fact_type:32s} {n}")
+        print("    decisions: " + ", ".join(
+            f"{k}={n}" for k, n in r["decisions"].items()))
         for k in ("typed", "profile_writes", "profile_unchanged",
                   "profile_key_alias_mismatch",
                   "profile_alias_only_difference"):

@@ -829,6 +829,115 @@ class MemoryManager:
         except Exception:  # pragma: no cover - defensive
             pass
 
+    def _update_memory(self, memory_syscall) -> MemoryResponse:
+        """The ``update_memory`` branch of ``address_request``
+        (Subtask 13).
+
+        An update that carries content and the owning ``user_id`` is
+        compared with the stored content (``fact_types.same_content``):
+
+        - unchanged: the provider is not called; the existing
+          ``memory_id`` is returned and a write event with
+          ``decision="noop"`` is logged;
+        - changed: ``provider.update_memory`` is applied and a write
+          event with ``decision="update"`` is logged, with
+          ``fact_type`` / ``fields_changed`` against the OLD content.
+
+        Updates are not gated. A metadata-only update, an update with no
+        ``user_id``, or a provider without ``get_user_memory`` takes the
+        plain provider path as before. In native Mem0 mode an update is
+        written as a new memory instead, so Mem0's own extraction
+        handles it exactly as it handles every other write.
+        """
+        query = memory_syscall.query
+        params = query.params
+        metadata = params.get("metadata") or {}
+        memory_id = params.get("memory_id")
+        new_text = params.get("content")
+        user_id = metadata.get("user_id") or params.get("user_id")
+        getter = getattr(self.provider, "get_user_memory", None)
+
+        if (
+            getattr(self, "_mem0_native_mode", False)
+            and new_text is not None and user_id
+        ):
+            query.operation_type = "add_memory"
+            params.pop("memory_id", None)
+            return self.address_request(memory_syscall)
+
+        memory_note = self._analyze_query_to_memory(query)
+        if (
+            new_text is None or not memory_id or not user_id
+            or not callable(getter)
+        ):
+            return self.provider.update_memory(memory_note)
+
+        existing = getter(memory_id, user_id)
+        if not isinstance(existing, dict):
+            # Not in this user's collection: let the provider report it.
+            return self.provider.update_memory(memory_note)
+
+        from aios.memory.learner.fact_types import (
+            same_content, type_write,
+        )
+        old_text = existing.get("content") or ""
+        old_meta = existing.get("metadata") or {}
+        memory_type = (
+            metadata.get("memory_type") or old_meta.get("memory_type")
+        )
+        fact_type, fields = type_write(memory_type, new_text, old_text)
+
+        if same_content(new_text, old_text):
+            decision = "noop"
+            resp = MemoryResponse(success=True, memory_id=memory_id)
+        else:
+            decision = "update"
+            resp = self.provider.update_memory(memory_note)
+            if not getattr(resp, "success", False):
+                return resp
+        self._log_update_episode(
+            query=query, decision=decision, memory_id=memory_id,
+            user_id=user_id, memory_type=memory_type, text=new_text,
+            fact_type=fact_type, fields_changed=fields,
+            tier=old_meta.get("tier") or "active",
+        )
+        return resp
+
+    def _log_update_episode(
+        self, *, query, decision: str, memory_id, user_id,
+        memory_type, text, fact_type, fields_changed, tier,
+    ) -> None:
+        """Emit the ``write`` event of an update (``decision`` is
+        ``"update"`` or ``"noop"``). No gate ran, so ``gate`` /
+        ``threshold`` / ``max_sim`` are null; ``nearest_memory_id`` is
+        the memory itself (the comparison was against its old content).
+        Best-effort; a no-op without an episode logger."""
+        el = getattr(self, "_episode_logger", None)
+        if el is None or not getattr(el, "enabled", False):
+            return
+        try:
+            from aios.memory.learner.episodes import count_tokens
+            el.log_write(
+                run_id=self._extract_run_id(query),
+                trial_id=self._extract_trial_id(query),
+                user_id=user_id,
+                llm_core=self._resolve_llm_core(query),
+                memory_type=memory_type,
+                gate=None,
+                threshold=None,
+                max_sim=None,
+                decision=decision,
+                memory_id=memory_id,
+                content_tokens=count_tokens(text or ""),
+                memory_text=text or "",
+                fact_type=fact_type,
+                fields_changed=fields_changed,
+                nearest_memory_id=memory_id,
+                tier=tier,
+            )
+        except Exception:  # pragma: no cover - defensive
+            pass
+
     def _novelty_gate_admits(
         self, memory_note, user_id: Optional[str], query=None
     ) -> "tuple[bool, Any]":
@@ -1885,8 +1994,7 @@ class MemoryManager:
             return self.provider.remove_memory(query.params["memory_id"])
         
         elif operation_type == "update_memory":
-            memory_note = self._analyze_query_to_memory(query)
-            return self.provider.update_memory(memory_note)
+            return self._update_memory(memory_syscall)
         
         elif operation_type == "get_memory":
             return self.provider.get_memory(query.params["memory_id"])

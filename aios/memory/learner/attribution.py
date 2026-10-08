@@ -303,19 +303,24 @@ def _rejected_writes(trial_events: List[Dict[str, Any]],
 
 def _stored_memories(prior_write_events: List[Dict[str, Any]],
                      trial_events: List[Dict[str, Any]]):
-    """[(memory_id, text)] of ADMITTED writes (the user's stored set) —
-    from prior writes and this trial's admits, minus probation memories
-    that have since expired (deleted from the store)."""
+    """[(memory_id, text)] of the user's stored set — admitted writes
+    from prior trials and this one, minus probation memories that have
+    since expired (deleted from the store). A memory updated in place
+    (``decision="update"``, Subtask 13) is listed once, with its LATEST
+    text."""
     expired = _expired_ids(trial_events, prior_write_events)
-    out = []
+    latest: Dict[Any, str] = {}
     for e in list(prior_write_events) + list(trial_events):
         if e.get("event") != "write":
             continue
-        if e.get("decision") == "admit" and (
-                e.get("memory_id") not in expired):
-            out.append((e.get("memory_id"),
-                        e.get("memory_text", "") or ""))
-    return out
+        memory_id = e.get("memory_id")
+        if e.get("decision") not in ("admit", "update") or (
+                memory_id in expired):
+            continue
+        # dicts keep first-insertion order, so an update keeps the
+        # memory's original position.
+        latest[memory_id] = e.get("memory_text", "") or ""
+    return list(latest.items())
 
 
 # --------------------------------------------------------------------------
