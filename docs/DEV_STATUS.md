@@ -295,6 +295,51 @@ links the subtask's design/report doc.
     `ModuleNotFoundError: fakeredis`). Pre-existing and unrelated to the
     memory work; `pytest tests/` stops on them, the unit-suite command
     above does not include them.
+16. **Mem0 `get_all` was capped at 20 rows (fixed in Subtask 13).** Mem0
+    2.0.0's `get_all` returns at most `top_k=20` rows by default and
+    every kernel-mode read used the default. For a user with more than 20
+    stored memories this hid the 21st+ memory (in storage order) from
+    retrieval candidates, from the novelty probe, from
+    `retrieve_memory_raw` (the agents' upsert existence check) and from
+    `store_count`, and made every write past the 20th wait the full 10 s
+    `_await_searchable` timeout. Native mode (`search(top_k=k)`) was not
+    affected. All five `get_all` calls now pass
+    `Mem0Provider._GET_ALL_TOP_K`.
+    **Impact on saved runs** (a gates-off session writes 3 memories per
+    interaction, so it crosses 20 during its 7th interaction):
+    - *Confirmed from episode logs (admitted writes > 20):*
+      `s9_data_gpt4o_b` and `s9_data_qwen_b` (2 users x 8 interactions
+      each, 24 admitted writes per user). `store_count` reads 20 where
+      the store held 21 and 24; candidates stop growing at 14 on the last
+      two trials of each user. These runs fed the Subtask 9/10
+      usage-labeler pairs: the labels on the pairs are valid, but the
+      injected sets of those 4 late trials were drawn from a truncated
+      candidate list. `kernel-393dfe3ceab9` and `kernel-671eaea3b2ed`
+      (`scripts/validate_usage_labeler.py`, one synthetic user with 600+
+      writes) retrieved from the first 20 rows only.
+    - *Possible, not verifiable (no episode log; 7 or more interactions
+      per session under a gated condition, so the admitted count is
+      unknown):* `adaptive_report_v2_accum/*` (i10, i15),
+      `kernel_shared_adaptive_realscale`, `kernel_shared_adaptive_rerun`,
+      `clean_combined_pilot*`, `subtask4_2x10_clean`,
+      `subtask4_fresh_1x15`, `session_pilot_3x12_gpt`, `s18d_v3_verify`,
+      `s24_p2c_optd_verify`. Affected metrics, if a user did cross 20:
+      judge scores and injected counts of the late trials, and the
+      novelty decisions (and LinUCB novelty rewards) of late writes.
+    - *Not affected:* every single-interaction result set (the
+      `*_report_v2` baselines, `threshold_search_full`, the four-method
+      comparison), every 5-interaction run (Subtasks 9-11, at most 15
+      writes per user), the Subtask-12 live runs (at most 13 admitted
+      writes per user) and all smoke runs.
+17. **Kernel-mode retrieval is not similarity-ranked before `k` is
+    applied.** `Mem0Provider.retrieve_memory` returns the first `k` rows
+    of `get_all` in storage order, and the injector asks for
+    `k = max_injected_memories` (5) of the user's own memories and 20
+    shared ones. Once a user has more memories than that, the newer ones
+    never become candidates, whatever their similarity. The novelty probe
+    no longer depends on this (it reads every row); the injector still
+    does. **Open — needs a decision**, because ranking before the slice
+    changes the injected content of every kernel mode.
 
 ## Corrected duplicate-memory finding (Subtask 10 follow-up)
 

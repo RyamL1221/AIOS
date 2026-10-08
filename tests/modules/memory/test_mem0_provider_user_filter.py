@@ -121,9 +121,9 @@ class TestRetrieveMemoryUserIdPreFilter(unittest.TestCase):
         )
 
     def test_top_k_passed_to_get_all(self):
-        """Per-user collections are small so the top_k=1000
-        workaround is removed. get_all should be called
-        without an explicit top_k argument."""
+        """Mem0 2.0.0's get_all stops at 20 rows by default, so
+        get_all must be called with an explicit top_k that reads
+        the user's whole collection."""
         provider, mock_client = _create_provider_with_mock_client()
 
         query = MemoryQuery(
@@ -138,11 +138,7 @@ class TestRetrieveMemoryUserIdPreFilter(unittest.TestCase):
         provider.retrieve_memory(query)
 
         kwargs = mock_client.get_all.call_args[1]
-        self.assertNotIn(
-            "top_k",
-            kwargs,
-            "top_k workaround should be removed for per-user collections.",
-        )
+        self.assertGreaterEqual(kwargs.get("top_k", 0), 100000)
 
     def test_no_user_id_falls_back_to_agent_name(self):
         """When user_id is absent, the filter should use
@@ -313,9 +309,9 @@ class TestRetrieveMemoryRawUserIdPreFilter(unittest.TestCase):
         self.assertIsNotNone(filters["user_id"])
 
     def test_top_k_passed_to_get_all(self):
-        """Per-user collections are small so the top_k=1000
-        workaround is removed. get_all should be called
-        without an explicit top_k argument."""
+        """Mem0 2.0.0's get_all stops at 20 rows by default, so
+        get_all must be called with an explicit top_k that reads
+        the user's whole collection."""
         provider, mock_client = _create_provider_with_mock_client()
 
         query = MemoryQuery(
@@ -330,7 +326,7 @@ class TestRetrieveMemoryRawUserIdPreFilter(unittest.TestCase):
         provider.retrieve_memory_raw(query)
 
         kwargs = mock_client.get_all.call_args[1]
-        self.assertNotIn("top_k", kwargs)
+        self.assertGreaterEqual(kwargs.get("top_k", 0), 100000)
 
 
 class TestPreFilterNotPostFilter(unittest.TestCase):

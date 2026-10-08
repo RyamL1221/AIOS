@@ -427,9 +427,14 @@ class MemoryManager:
         """
         from cerebrum.memory.apis import MemoryQuery
 
+        # A provider whose retrieve_memory is not similarity-ranked
+        # (Mem0 kernel mode) names the k that covers its whole store.
+        probe_k = getattr(self.provider, "novelty_probe_k", None)
+        if not isinstance(probe_k, int) or isinstance(probe_k, bool):
+            probe_k = 5
         probe = MemoryQuery(
             operation_type="retrieve_memory",
-            params={"content": content, "k": 5},
+            params={"content": content, "k": probe_k},
         )
         if user_id:
             probe.params["user_id"] = user_id

@@ -42,6 +42,18 @@ class Mem0Provider(MemoryProvider):
         default_agent_id: Default agent ID for memory operations
     """
     
+    # Mem0 2.0.0's ``Memory.get_all`` returns at most 20 rows unless
+    # ``top_k`` is passed. Kernel-mode reads all go through ``get_all``
+    # (candidates, raw retrieval, counts, the searchability poll), so
+    # every call passes this bound to read the user's whole collection.
+    _GET_ALL_TOP_K: int = 100000
+
+    # ``retrieve_memory`` returns the first ``k`` rows in STORAGE order
+    # (get_all is not ranked), so the novelty probe asks for every row
+    # to take its maximum over the whole collection. Native mode's
+    # ``search()`` is ranked by Mem0; its ``k`` is left as requested.
+    novelty_probe_k: int = _GET_ALL_TOP_K
+
     def __init__(self):
         """Initialize the Mem0Provider with empty state.
         
@@ -817,7 +829,8 @@ class Mem0Provider(MemoryProvider):
         while waited < max_wait:
             try:
                 all_memories = target_client.get_all(
-                    filters={"user_id": user_id}
+                    filters={"user_id": user_id},
+                    top_k=self._GET_ALL_TOP_K,
                 )
             except Exception:
                 logger.exception(
@@ -1034,7 +1047,7 @@ class Mem0Provider(MemoryProvider):
             try:
                 all_for_user = client.get_all(
                     filters={"user_id": user_id},
-                    top_k=100,
+                    top_k=self._GET_ALL_TOP_K,
                 )
                 stored_count = len(
                     self._normalize_get_all_result(
@@ -1492,9 +1505,9 @@ class Mem0Provider(MemoryProvider):
                     client, content, k, search_user_id, agent_id
                 )
 
-            # Per-user collections are small (only one user's
-            # memories), so the top_k=1000 workaround for
-            # interleaved insertion order is no longer needed.
+            # Read the user's WHOLE collection: Mem0's get_all
+            # stops at 20 rows unless top_k says otherwise (see
+            # _GET_ALL_TOP_K).
             get_all_filters: dict = {
                 "user_id": search_user_id,
             }
@@ -1503,6 +1516,7 @@ class Mem0Provider(MemoryProvider):
 
             raw_result = client.get_all(
                 filters=get_all_filters,
+                top_k=self._GET_ALL_TOP_K,
             )
 
             # Normalise get_all response into a flat list.
@@ -1669,8 +1683,7 @@ class Mem0Provider(MemoryProvider):
             search_user_id,
         )
 
-        # Per-user collections are small — no top_k=1000
-        # workaround needed.
+        # Read the user's WHOLE collection (see _GET_ALL_TOP_K).
         get_all_filters: dict = {
             "user_id": search_user_id,
         }
@@ -1680,6 +1693,7 @@ class Mem0Provider(MemoryProvider):
         try:
             raw_result = client.get_all(
                 filters=get_all_filters,
+                top_k=self._GET_ALL_TOP_K,
             )
         except Exception:
             return []
@@ -1775,10 +1789,16 @@ class Mem0Provider(MemoryProvider):
         NEVER routes through the gated retrieve path, so a retrieve gate
         dropping everything still reports the true stored count. Returns
         0 on any error (best-effort).
+
+        ``top_k`` is passed explicitly (see ``_GET_ALL_TOP_K``); the
+        default page silently capped this count at 20.
         """
         try:
             client = self._get_client_for_user(user_id)
-            raw = client.get_all(filters={"user_id": user_id})
+            raw = client.get_all(
+                filters={"user_id": user_id},
+                top_k=self._GET_ALL_TOP_K,
+            )
             return len(self._normalize_get_all_result(raw))
         except Exception:  # pragma: no cover - defensive
             return 0

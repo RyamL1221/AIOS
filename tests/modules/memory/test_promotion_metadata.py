@@ -136,5 +136,31 @@ class PromotionMetadataTest(unittest.TestCase):
         self.assertEqual(self.provider.count_user_memories(USER), 1)
 
 
+@unittest.skipUnless(
+    _ollama_has_embedder(),
+    "needs a local Ollama at localhost:11434 serving nomic-embed-text",
+)
+class StoreCountTest(PromotionMetadataTest):
+    """``count_user_memories`` is the episode ``store_count`` metric.
+    Mem0 2.0.0's ``get_all`` returns at most ``top_k=20`` rows unless
+    told otherwise, so the count must not silently stop at 20."""
+
+    # Only the count test runs here, not the inherited promotion tests.
+    test_promotion_merges_tier_and_keeps_everything_else = None
+    test_unknown_memory_id_is_not_reported_as_promoted = None
+
+    def test_count_is_not_capped_at_mem0s_default_page(self):
+        n = 23
+        for i in range(n):
+            resp = self.provider.add_memory(MemoryNote(
+                content=f"Note {i}: the build number is {1000 + i}.",
+                metadata={"user_id": USER, "memory_type": "conversation"},
+            ))
+            self.assertTrue(resp.success, resp.error)
+        client = self.provider._get_client_for_user(USER)
+        self.assertEqual(client.vector_store.collection.count(), n)
+        self.assertEqual(self.provider.count_user_memories(USER), n)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
