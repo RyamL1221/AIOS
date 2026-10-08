@@ -1030,6 +1030,20 @@ class SyscallExecutor:
                 return self.execute_memory_syscall(agent_name, query)
             elif query.operation_type == "get_memory":
                 return self.execute_memory_syscall(agent_name, query)
+            elif query.operation_type == "retrieve_memory_raw":
+                return self.execute_memory_syscall(agent_name, query)
+            # Never fall through to None: over HTTP that is a 200
+            # with body ``null``, which callers read as "no result".
+            error = (
+                f"Unsupported memory operation_type "
+                f"{query.operation_type!r}"
+            )
+            logger.warning(
+                "execute_request: %s (agent=%s)", error, agent_name
+            )
+            return {
+                "response": MemoryResponse(success=False, error=error)
+            }
         elif isinstance(query, StorageQuery):
             return self.execute_storage_syscall(agent_name, query)
 
