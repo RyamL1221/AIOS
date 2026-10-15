@@ -285,7 +285,7 @@ from a single session.)
 Episode logs: `logs/episodes/s10_novelty_{gpt4o,qwen,llama5}.jsonl` and
 the gates-off verification `s10_gatesoff_gpt4o.jsonl`.
 
-### Decision (g) re-search grids — RESOLVED
+### Decision (g) re-search grids — RESOLVED in Subtask 10, REOPENED in Subtask 13
 
 These are the per-gate threshold **search grids** for the next gated
 re-search, derived from the distributions above (similarity + novelty
@@ -326,6 +326,60 @@ differs from the retriever's similarity space (the documented calibration
 caveat in `memory-providers.md`); sample sizes are modest (llama
 smallest). The `1.01` and `0.0` anchors are accepted by the config loader
 and the tuned-search runner (verified — see `DEV_STATUS.md`).
+
+### Re-measured on pm_v1 with ranked candidates (Subtask 13)
+
+**Decision (g) is reopened.** The grids above were derived on per-run
+generated users, storage-order candidates (Known issue 17) and stores
+holding duplicate profile/task writes (Known issue 8). They must be
+re-derived on ranked candidates and the fixed dataset (dev split)
+before the Subtask 15 pilot. First distributions on pm_v1 (qwen2.5:7b,
+dev split, users `u020_laura_mitchell` + `u026_alexandra_miller`, 6
+interactions each; `scripts/gate_signal_report.py`):
+
+**Retrieval similarity** (every candidate on every `retrieval` event):
+
+| source | n | p10 | p25 | p50 | p75 | p90 |
+|--------|---|-----|-----|-----|-----|-----|
+| old: gpt-4o (`EPISODE_LOG.md`, GATE_TRACE) | 745 | 0.465 | 0.470 | 0.511 | 0.578 | 0.599 |
+| old: qwen2.5:7b (same source) | 8 | 0.476 | 0.488 | 0.496 | 0.540 | 0.594 |
+| pm_v1 kernel_shared run a (gates off) | 54 | 0.465 | 0.491 | 0.561 | 0.598 | 0.609 |
+| pm_v1 kernel_shared run b (gates off) | 54 | 0.465 | 0.491 | 0.566 | 0.585 | 0.600 |
+| pm_v1 kernel_shared_tuned (static) | 34 | 0.465 | 0.467 | 0.505 | 0.613 | 0.649 |
+
+**Novelty `max_sim`** (gated `write` events; null in `none` mode, so
+only the tuned run has it):
+
+| source | n | p10 | p25 | p50 | p75 | p90 |
+|--------|---|-----|-----|-----|-----|-----|
+| old: gpt-4o (`EPISODE_LOG.md`) | 322 | 0.747 | 0.828 | 0.929 | 1.000 | 1.000 |
+| old: qwen2.5:7b (`EPISODE_LOG.md`) | 12 | 0.052 | 0.527 | 0.656 | 0.961 | 0.973 |
+| old: qwen2.5:7b static all-pass, excl. exact dups (above; p30/p70 there) | 11 | 0.509 | — | 0.937 | — | 0.964 |
+| pm_v1 tuned, all gated writes | 16 | 0.254 | 0.564 | 0.934 | 0.946 | 0.958 |
+| pm_v1 tuned, conversation | 12 | 0.627 | 0.929 | 0.944 | 0.949 | 0.963 |
+| pm_v1 tuned, task_context (first write) | 2 | 0.512 | 0.518 | 0.527 | 0.536 | 0.542 |
+| pm_v1 tuned, profile (first write) | 2 | 0 | 0 | 0 | 0 | 0 |
+
+What changed:
+
+- **No more saturation at 1.0.** Profile and task_context are written
+  once per user and then updated in place (`update` / `noop` are not
+  gated), so the gated writes are the two first writes and the
+  conversations. The old p75/p90 of 1.0 were exact-duplicate profile
+  re-creations.
+- **Conversation writes sit at ~0.93–0.96.** At the tuned qwen novelty
+  threshold (0.6) 10 of 12 conversation writes were rejected (each
+  user keeps only its first conversation).
+- **Retrieval similarity still tops out around 0.61–0.65** (best
+  candidate per trial 0.51–0.65), the same band as before. The tuned
+  qwen similarity threshold (0.9) therefore kept and injected nothing
+  in all 12 trials (Known issue 13), versus 2–5 injected per trial with
+  gates off.
+- Samples are small (2 users × 6). The re-derivation for Subtask 15
+  should use more dev users and a static all-pass collection pass for
+  `max_sim`.
+
+Episode logs: `logs/episodes/s13_{ks_a,ks_b,tuned}_20261015_161027.jsonl`.
 
 ## Related files
 

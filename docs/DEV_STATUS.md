@@ -16,6 +16,11 @@ stands, the open decisions, the known issues, and the standing rules.
 3. **Update this file** (`docs/DEV_STATUS.md`) as part of the subtask.
 4. **Tag each subtask** with an annotated `subtask-NN` tag on its final
    commit (do not push tags unless asked).
+5. **Dev split for everything except the final evaluation.** All
+   development, pilots and tuning replay the benchmark dataset's `dev`
+   split (`run_evaluation.py --dataset ... --split dev`); the `test`
+   split is used only for the final evaluation (Subtask 22). See
+   `docs/BENCHMARK_DATASET.md`.
 
 ## Smoke suite
 
@@ -44,14 +49,23 @@ The invariant checker is also standalone / importable:
 python scripts/check_episodes.py logs/episodes/<run_id>.jsonl --mode static
 ```
 
+Every run replays the fixed benchmark dataset (Subtask 13):
+`--dataset` defaults to `../Cerebrum/benchmarks/shared_memory/
+datasets/pm_v1.json` and `--split` to `dev`; `--no-dataset` restores
+per-run generated users. Kernel modes (`none`, `static`, `linucb`) also
+run the `upsert_single_memory` check: at most one profile and one
+task_context memory per user, and every later write of that type is an
+`update` or a `noop`.
+
 `--probation-pass` (Subtask 12) adds a fifth run: static mode with
 `memory.write_tiers.probation_band=0.4`, 4 interactions, and a
 `probation_accounting` check. Every mode also runs a `shadow_store`
 check against a scratch learner sidecar under the artifacts directory.
 
-Latest baseline report: `logs/smoke/20261006_155756/report.txt` —
-**OVERALL: PASS** (all four modes plus the probation pass; every check
-green, incl. `write_tiers`, `shadow_store`, `probation_accounting`, the
+Latest baseline report: `logs/smoke/20261015_155640/report.txt` —
+**OVERALL: PASS** (Subtask 13, on pm_v1 dev; all four modes plus the
+probation pass; every check green, incl. `upsert_single_memory`,
+`write_tiers`, `shadow_store`, `probation_accounting`, the
 `store_count` cross-check `logged==direct` and `no_kernel_leftover`). (`logs/` is gitignored, so the report lives
 only in the working tree; re-generate with `python scripts/e2e_smoke.py`.)
 
@@ -71,7 +85,7 @@ re-creation).
 
 ## Subtask progression
 
-Twelve of the plan's 22 subtasks are done. Tags `subtask-01 … subtask-12` mark the
+Thirteen of the plan's 22 subtasks are done. Tags `subtask-01 … subtask-13` mark the
 final commit of each (mapping in the Tags section). "Live-check evidence"
 links the subtask's design/report doc.
 
@@ -89,6 +103,7 @@ links the subtask's design/report doc.
 | 10 | **Usage labeler + held-out validation.** Post-response usage labeler (`aios/memory/learner/usage.py`); held-out 70/30 validation with known negatives; decision (g) gate re-search grids. | done | `docs/USAGE_LABELER.md` |
 | 11 | **Missing-fact judge + miss attribution.** The second (loosening) learning signal: a separate GPT-5.4 judge finds relevant-but-absent facts; `attribute_misses` assigns each to where it was lost (never_written → injected_unused), matching on the fact sentence or its bare value; the first `EpisodeLogger.subscribe` consumer emits `miss` events. Follow-up fixed the `trial_id` join bug that hid every `retrieval_gate` attribution. No change to the 3 scores/prompt, gates, or injected content. | done | `docs/MISS_ATTRIBUTION.md` |
 | 12 | **Write-path tiers.** Fact typing on write events (observation only); shadow store for rejected writes (LearnerStore schema v2); probation tier (off by default, static/learner modes only) with promotion on use and expiry into shadow; `memory.write_tiers` config; `--probation-pass` smoke run. Mechanism only — no boundary is learned yet, and the defaults change no decision. | done | `docs/WRITE_TIERS.md` |
+| 13 | **Fixed benchmark dataset and agent upsert fix.** Versioned dataset pm_v1 (40 users × 12, gpt-4o, dev/test 20/20, resumable generation) replayed by the harness and the smoke suite; ProfileAgent/TaskAgent update their memory in place (the kernel now dispatches `retrieve_memory_raw`); Mem0 `get_all` uncapped; kernel-mode retrieval ranked by similarity before `k`; `update` / `noop` write events. | done | `docs/BENCHMARK_DATASET.md` |
 
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
 
@@ -195,6 +210,24 @@ links the subtask's design/report doc.
   Chroma), `test_e2e_smoke_probation.py`. Evidence:
   `docs/WRITE_TIERS.md`. Both goldens unchanged. See the Subtask-12
   outcome section below.
+- **Subtask 13 — fixed benchmark dataset and agent upsert fix.** AIOS
+  `f0c6a52` (Mem0 `get_all` uncapped), `209d432` (dispatch
+  `retrieve_memory_raw`; explicit error for unhandled memory ops),
+  `f46fef6` (rank retrieval candidates before truncating), `717d7b6`
+  (`update` / `noop` write events, `_update_memory`), `f9dbde5` (smoke
+  suite on the fixed dataset + `upsert_single_memory` check), `1dd7a01`
+  (`scripts/gate_signal_report.py`), and the closing `docs:` commit
+  (the `subtask-13` tag). Cerebrum `cb81415` (agents upsert in place),
+  `50cc3a6` (dataset module, dev/test split, `--dataset` / `--split`),
+  `e108d5a` (resumable generation), `c37dd24` (create the dataset
+  directory), `078a886` (pm_v1), and `ccabd00` (`docs:`, the
+  Cerebrum `subtask-13` tag). Tests: `test_mem0_get_all_cap.py`,
+  `test_mem0_retrieval_ranking.py`, `test_memory_update_path.py`,
+  `test_memory_query_dispatch.py`,
+  `test_e2e_smoke_dataset.py`, `test_gate_signal_report.py` (AIOS);
+  `test_agent_upsert*.py`, `test_benchmark_dataset.py` (Cerebrum).
+  Evidence: `docs/BENCHMARK_DATASET.md`, the Subtask-13 outcome below.
+  Both goldens unchanged.
 
 ## Open decisions
 
@@ -206,7 +239,7 @@ links the subtask's design/report doc.
 | (d) | δ (delta) initialization for the gate learner | **open** |
 | (e) | static "all-mechanisms" variant | **reopened** — exact-duplicate profile writes make a dedup-aware baseline necessary (see Known issue 1) |
 | (f) | baseline option (which baseline to compare against) | **chosen: option 3** |
-| (g) | gate re-search grids | **resolved** — recorded in `docs/USAGE_LABELER.md` (and Subtask-10 outcome below) |
+| (g) | gate re-search grids | **reopened (Subtask 13)** — the grids in `docs/USAGE_LABELER.md` were derived on per-run generated users and storage-order candidates (with duplicate profile/task writes). They must be re-derived on ranked candidates and the fixed dataset (dev split) before the Subtask 15 pilot. First distributions on pm_v1: Subtask-13 outcome below |
 | (h) | extraction model (which model runs native Mem0 fact extraction) | **model-under-test recommended, awaiting confirmation** |
 | (i) | should the learned write gate filter UPDATES per field? Updates are applied ungated today (Subtask 13); a per-field gate would let the learner drop low-value field changes | **open** — for Subtask 16 |
 
@@ -231,7 +264,9 @@ links the subtask's design/report doc.
    `gate_policy.mode: linucb` from a prior live-verify run. The tracked
    `config.yaml.example` is clean. The smoke suite normalizes gating per
    mode and restores byte-identical, so this does not affect smoke runs,
-   but a fresh dev kernel inherits the leftover flags.
+   but a fresh dev kernel inherits the leftover flags. Baseline sha256
+   of the working `config.yaml` as of Subtask 13 (live runs restore to
+   it): `38fa0c625b14527682d6bfa36ccfb414507cb5b5d7a615ddf4347f0d0a6a34c8`.
 4. **No Cerebrum unit tests for the harness paths changed in Subtasks 4
    and 8** (trial_id/model passthrough on writes; run_id threading +
    store_count user scoping). These are exercised end-to-end by the
@@ -244,17 +279,24 @@ links the subtask's design/report doc.
    kernel's LiteLLM→Ollama path, and a high synthetic-data-generation
    failure rate (JSON parse failures) in the harness. Pre-existing;
    llama results are the least reliable.
-7. **Non-reproducible synthetic data.** Generated by the model-under-test
-   at temperature 1.0 with **no fixed seed**, regenerated fresh every run
-   (no disk cache; in-memory cache only under `--method all`). The same
-   `--run-id` pins only the `user_id` suffix, not the generated content.
-   See Known issue 8 and the Subtask-10 investigation.
-8. **Profile re-creation.** The ProfileAgent writes a NEW profile memory
-   every interaction instead of updating the existing one (distinct
-   memory_id each time; identical content → novelty `max_sim = 1.0`).
-   Cause still open — the gate-bypassing existence check returns no match
-   at write time even though the record is stored and correctly typed.
-   See the corrected duplicate-memory finding below.
+7. **Non-reproducible synthetic data — RESOLVED (Subtask 13).** Was:
+   users generated by the model under test at temperature 1.0 with no
+   seed, fresh every run. Now the harness and the smoke suite replay the
+   fixed dataset pm_v1 (`docs/BENCHMARK_DATASET.md`); two runs on the
+   same split get identical trial data (verified, Subtask-13 outcome).
+   What remains: `--no-dataset` / runs without `--dataset` still
+   generate per run, and the assistant and judge are still sampled, so
+   responses and scores are not deterministic.
+8. **Profile re-creation — RESOLVED (Subtask 13).** Cause: the kernel
+   never dispatched `retrieve_memory_raw` (`SyscallExecutor` returned
+   HTTP 200 `null`), so the agents' existence check always came back
+   empty and they created a new profile and task_context memory every
+   interaction (broken from Cerebrum `0b217a9`, 2026-09-15). Fixed by
+   AIOS `209d432` (dispatch) and Cerebrum `cb81415` (upsert in place,
+   full-store existence check, key normalization). Every run between
+   2026-09-15 and Subtask 13 stored duplicate profile and task_context
+   memories; all results before Subtask 13 used per-run generated users
+   and storage-order candidates.
 
 9. **The missing-fact judge is noisy.** 25% of cross-user decoys are
    judged relevant (response-style facts almost always), and a quarter
@@ -280,7 +322,10 @@ links the subtask's design/report doc.
     were a real update (seen in the probation smoke pass at band 0.4; at
     the live band 0.30 it was rejected into the shadow store). Every
     `profile:multi` write in the Subtask-12 live runs (7 of 7) is this
-    case. To be fixed with the agent upsert in Subtask 13.
+    case. **RESOLVED (Subtask 13):** the agents normalize the JSON to
+    the `SyntheticProfile` / `SyntheticTaskContext` keys before writing
+    (`KEY_ALIASES`, e.g. `name` → `user_name`), and an unchanged profile
+    is now a `noop` update, not a new write.
 13. **Probation does nothing useful under the tuned qwen similarity
     threshold (0.9).** Nothing is injected at that threshold, so a
     probation memory can never be labeled used and can only expire.
@@ -353,6 +398,53 @@ links the subtask's design/report doc.
     unchanged. **All results before Subtask 13 used storage-order
     candidates.** Both golden tests are unchanged (they use stub
     providers).
+18. **Cerebrum `tests/agents` is not green (pre-existing; triage to be
+    scheduled).** `../Cerebrum/.venv/bin/python -m pytest tests/agents`
+    before Subtask 13: 17 failed + 2 errors; after: **15 failed + 2
+    errors, 358 passed, none new** (the two fixed are the upsert tests,
+    which patched a function the agents no longer import). An earlier
+    count of "31 before, 29 after" included 12 captured log lines and
+    was wrong. Not fixed in Subtask 13. Guesses, one line each:
+
+    | test | failure | guess |
+    |------|---------|-------|
+    | `run-single-agent/test_ollama.py::test_all_agents_from_agenthub` (ERROR) | HTTP 500 from `app.aios.foundation/cerebrum/get_all_agents` | **external service**: needs the public agent hub; not a unit test |
+    | `run-single-agent/test_ollama.py::test_all_agents_from_local_folder` (ERROR) | same fixture, same HTTP 500 | **external service** |
+    | `test_kernel_shared_preservation.py::test_kernel_shared_via_run_trial_calls_agent_pipeline` | mock `tracking_run()` got unexpected keyword `trial_id` | **stale test**: mock predates the `trial_id` / `run_id` arguments (Subtasks 4, 8) |
+    | `test_kernel_shared_preservation.py::test_kernel_shared_method_user_id_scoping` | same `trial_id` TypeError | **stale test** |
+    | `test_unified_trial_data_props.py::test_same_trial_data_passed_to_all_methods` | `kernel_shared` called 0 times (mock `run_trial` rejects `trial_id`, the trial is recorded as failed) | **stale test** |
+    | `test_mem0_default_unit.py::test_add_called_before_search` | `memory.add` was never called | **stale test (likely)**: patches `mem0.Memory`, which the `mem0_default` path no longer seems to construct; confirm the path still writes |
+    | `test_mem0_default_unit.py::test_add_called_twice_before_search` | 0 `add` calls, expected 2 | **stale test (likely)**, same cause |
+    | `test_mem0_default_unit.py::test_add_exception_sets_retrieved_context_count_zero` | `retrieved_context_count` is `None`, expected 0 | **possible real bug**: either the mock is bypassed (same cause as above) or the error path stopped setting the count |
+    | `test_mem0_default_unit.py::test_search_exception_sets_retrieved_context_count_zero` | `retrieved_context_count` is `None`, expected 0 | **possible real bug**, same as above |
+    | `test_results_props.py::test_summary_mean_and_std_match_statistics_module` | `memory_private` mean 0.0, expected 0.5 | **stale test**: `compute_summary_statistics` deliberately reads `effective_memory_counts(trial)` (the reconciled source) instead of the per-trial `memory_counts` the test still mirrors |
+    | `test_results_props.py::test_single_element_std_is_zero` | `memory_private` mean 0.0, expected 1.0 | **stale test**, same cause |
+    | `test_kernel_write_barrier_bug_condition.py::test_e_hypothesis_property` | injected set empty, expected the shared write | **intentional bug-demonstration test**: simulates the pre-barrier kernel in-process and is written to fail on it |
+    | `test_write_barrier_bug_condition.py::test_a_fast_inference_race` | injected count 0, expected 2 | **intentional bug-demonstration test** (the file header says it MUST FAIL on the unfixed kernel; it models the race itself, not the real kernel) |
+    | `test_write_barrier_bug_condition.py::test_b_slow_inference_nondeterminism` | 32 of 50 iterations succeed | **intentional bug-demonstration test** |
+    | `test_write_barrier_bug_condition.py::test_c_rerun_determinism` | all 50 runs inject 0 | **intentional bug-demonstration test** |
+    | `test_write_barrier_bug_condition.py::test_d_mixed_sharing_policy` | injected count 0, expected 2 | **intentional bug-demonstration test** |
+    | `test_write_barrier_bug_condition.py::test_e_hypothesis_pbt_race_condition` | injected count 0, expected 1 | **intentional bug-demonstration test** |
+
+    `test_naive_concat_props.py::test_method_is_naive_concat` failed in
+    one of three full runs and passed in the other two (a hypothesis
+    property test): **flaky**, cause not looked at.
+
+19. **Cerebrum tests that reach a live kernel on port 8000.** Some
+    `tests/agents` tests send real requests when a kernel is up: during
+    the 2026-10-08 pm_v1 generation attempt they created
+    `mem0_memories_eve_davis_mem0_default` and
+    `mem0_memories_test_user_abc_mem0_default` in the dev store (both
+    dropped in Subtask 13). They must be isolated (mock the transport or
+    skip without an explicit opt-in); scheduled for the Subtask 14 test
+    triage. Until then, never run the Cerebrum suite while a kernel is
+    listening on port 8000.
+20. **A lid close on battery sleeps the Mac despite `caffeinate`.**
+    Both interrupted Subtask-13 live runs (2026-10-08 generation;
+    2026-10-13 smoke suite, `native` + probation failed with "kernel did
+    not become ready") were clamshell sleeps on battery; `caffeinate
+    -dims` does not prevent them. Run long jobs detached, on power, lid
+    open; check `pmset -g log` after any unexplained failure.
 
 ## Corrected duplicate-memory finding (Subtask 10 follow-up)
 
@@ -513,6 +605,53 @@ decision, stored memory, prompt or injected content changes.
   runs passed every smoke check; config restored byte-identical; no
   kernel or scratch collection left.
 
+## Subtask 13 outcome
+
+The harness now replays a fixed dataset and the agents keep one profile
+and one task_context memory per user.
+
+- **pm_v1** (`docs/BENCHMARK_DATASET.md`): 40 users × 12 interactions,
+  gpt-4o, dev/test 20/20, content sha256 `c88694b2…5d95415`, 831 KB.
+  55 attempts, 15 rejected (all duplicate user names), 3.31 task-context
+  fields changed per interaction. The first generation attempt
+  (2026-10-08) was lost to a clamshell sleep; generation was made
+  resumable before the second, which completed in one 35-minute run.
+- **Determinism** (qwen2.5:7b, dev, 2 users × 6, `kernel_shared` twice
+  with different run ids): the replayed trial data (profile, task
+  context, query per trial) is byte-identical (sha256 `e19668e1…` for
+  both runs and for the tuned run). Stores and write decisions are
+  identical too; only the sampled responses and judge scores differ
+  (mean profile/task/integration 4.75/4.75/4.75 vs 5.0/4.92/4.92).
+- **Store composition and write decisions** (per user, both users
+  alike):
+
+  | run | store (profile / task_context / conversation) | profile | task_context | conversation |
+  |-----|-----------------------------------------------|---------|--------------|--------------|
+  | kernel_shared a | 1 / 1 / 6 | create 1, noop 5 | create 1, update 5 | create 6 |
+  | kernel_shared b | 1 / 1 / 6 | create 1, noop 5 | create 1, update 5 | create 6 |
+  | kernel_shared_tuned | 1 / 1 / 1 | create 1, noop 5 | create 1, update 5 | create 1, reject 5 |
+
+  Fact types: 10 of 12 profile writes `profile:unchanged` (all now
+  `noop`), every task-context update `task_context:multi`, 0
+  `user_name` / `name` mismatches (Known issue 12 gone).
+- **Tuned qwen injects nothing.** With the tuned similarity threshold
+  0.9 no candidate was kept in any of the 12 trials (best candidate
+  similarity 0.51–0.65), so the tuned run scored ~2.2 against ~4.8 with
+  gates off. Known issue 13 applies beyond probation; the static grids
+  are reopened (decision (g)).
+- **Gate-signal percentiles** on the new logs, against the old decision
+  (g) numbers: `docs/USAGE_LABELER.md` → "Re-measured on pm_v1". The
+  1.0 saturation in novelty `max_sim` is gone; retrieval similarity
+  still sits in 0.46–0.65.
+- **Verification.** AIOS unit suite 674 passed, 24 skipped; both
+  goldens unchanged. Cerebrum `test_benchmark_dataset.py` 22 passed.
+  Smoke suite + probation pass on pm_v1 dev: **OVERALL: PASS**
+  (`logs/smoke/20261015_155640`); the 2026-10-13 run failed `native`
+  and probation only because the Mac slept (Known issue 20). Step-6
+  artifacts: `logs/smoke/s13_step6_20261015_161027/`. Config restored to
+  the baseline hash after every live run; no kernel or scratch
+  collection left.
+
 ## Tags (subtask → final commit)
 
 Annotated tags, not pushed. Each AIOS tag is anchored on its subtask's
@@ -534,6 +673,7 @@ that repo.
 | subtask-10 | `2525ebe` | `USAGE_LABELER.md` | — |
 | subtask-11 | this subtask's final `docs:` commit (the `subtask-11` tag; follows `df7706e`, `bddb99a`, `7b5faf6`) | `MISS_ATTRIBUTION.md` | `a24c9ba` (`fix(judge):`) |
 | subtask-12 | this subtask's final `docs(memory):` commit (the `subtask-12` tag; follows `28eefe8`, `c9a3e46`, `c0b9cbc`) | `WRITE_TIERS.md` | — (Cerebrum unchanged) |
+| subtask-13 | the final `docs:` commit (follows `1dd7a01`) | `BENCHMARK_DATASET.md` | `ccabd00` |
 
 The AIOS `subtask-01…10` tags were re-pointed to the commits above per
 the Subtask-11 follow-up tag table. Subtask 1 starts at `e23ec97`;
@@ -593,13 +733,13 @@ the start of all work on the branch.
 
 ## Verification
 
-- **Smoke suite baseline:** `logs/smoke/20261006_155756/report.txt` —
-  **OVERALL: PASS**. All four modes (none/static/linucb/native) and the
+- **Smoke suite baseline:** `logs/smoke/20261015_155640/report.txt` —
+  **OVERALL: PASS** (pm_v1 dev, Subtask 13). All four modes (none/static/linucb/native) and the
   probation pass pass the
   per-mode checks: config-consistent, gating-status match, harness
   success, episode invariants, store-count cross-check (`logged==direct`
   for every user), kernel-log clean, no kernel leftover.
-- **Unit suite (Subtask 12):** 630 passed, 24 skipped.
+- **Unit suite (Subtask 13):** 674 passed, 24 skipped.
 - **Unit suite:** `tests/modules/memory/`,
   `tests/modules/llm/test_ollama_context_window.py`,
   `tests/environment/` green (with the 24 environment-gated skips noted
