@@ -73,6 +73,14 @@ CHROMA_DIR = os.path.join(_ROOT, ".mem0", "chroma")
 # Default Cerebrum checkout (sibling of the AIOS repo).
 CEREBRUM_DIR = os.path.abspath(os.path.join(_ROOT, "..", "Cerebrum"))
 
+# The fixed benchmark dataset every smoke run replays (dev split), so
+# runs are compared on the same users (Subtask 13).
+DEFAULT_DATASET = os.path.join(
+    CEREBRUM_DIR, "benchmarks", "shared_memory", "datasets", "pm_v1.json")
+DEFAULT_SPLIT = "dev"
+# Memory types the agents keep as ONE memory per user (upsert).
+SINGLE_MEMORY_TYPES = ("profile", "task_context")
+
 # Method the harness pre-flight expects per mode.
 _METHOD_FOR_MODE = {
     "none": "kernel_shared",
@@ -422,7 +430,9 @@ def run_harness(mode: str, run_id: str, model: str, judge_model: str,
                 log_path: str, out_dir: str,
                 missing_facts: str = "off",
                 missing_facts_model: Optional[str] = None,
-                interactions: int = 2) -> Tuple[bool, str]:
+                interactions: int = 2,
+                dataset: Optional[str] = None,
+                split: str = DEFAULT_SPLIT) -> Tuple[bool, str]:
     method = _METHOD_FOR_MODE[mode]
     venv_py = os.path.join(CEREBRUM_DIR, ".venv", "bin", "python")
     py = venv_py if os.path.exists(venv_py) else sys.executable
@@ -439,6 +449,9 @@ def run_harness(mode: str, run_id: str, model: str, judge_model: str,
         cmd += ["--missing-facts", missing_facts]
         if missing_facts_model:
             cmd += ["--missing-facts-model", missing_facts_model]
+    if dataset:
+        # Replay the fixed dataset: no synthetic-data generation.
+        cmd += ["--dataset", dataset, "--split", split]
     with open(log_path, "w", encoding="utf-8") as fh:
         proc = subprocess.run(
             cmd, cwd=CEREBRUM_DIR, stdout=fh, stderr=subprocess.STDOUT,
@@ -525,6 +538,80 @@ def direct_store_count(user_id: str) -> Optional[int]:
         return None
     except Exception:
         return None
+
+
+def direct_store_types(user_id: str) -> Optional[Dict[str, int]]:
+    """Stored memories of ``user_id`` per ``memory_type``, read directly
+    from ChromaDB. Returns None if the collection can't be read."""
+    try:
+        import chromadb
+        client = chromadb.PersistentClient(path=CHROMA_DIR)
+        name = _collection_name_for_user(user_id)
+        if not name or name not in {
+                c.name for c in client.list_collections()}:
+            return None
+        got = client.get_collection(name).get(include=["metadatas"])
+        counts: Dict[str, int] = {}
+        for meta in got.get("metadatas") or []:
+            mtype = (meta or {}).get("memory_type") or ""
+            counts[mtype] = counts.get(mtype, 0) + 1
+        return counts
+    except Exception:
+        return None
+
+
+def _check_single_memory_upsert(
+    episode_log: str, store_types=direct_store_types,
+) -> Tuple[bool, str]:
+    """Kernel-mode upsert check (Subtask 13): per user the store holds
+    at most one profile and one task_context memory, and once a user has
+    one, every later write of that type is an ``update`` or a ``noop``
+    (never another memory)."""
+    import json
+    problems: List[str] = []
+    stored: set = set()             # (user, type) with an admitted write
+    decisions: Dict[str, int] = {}
+    users: List[str] = []
+    for line in open(episode_log, encoding="utf-8"):
+        d = json.loads(line)
+        if d.get("event") != "write":
+            continue
+        user, mtype = d.get("user_id"), d.get("memory_type")
+        if user and user not in users:
+            users.append(user)
+        if mtype not in SINGLE_MEMORY_TYPES:
+            continue
+        decision = d.get("decision")
+        decisions[decision] = decisions.get(decision, 0) + 1
+        key = (user, mtype)
+        if key in stored and decision not in ("update", "noop"):
+            problems.append(
+                f"{str(user)[:24]}: {mtype} write at trial "
+                f"{d.get('trial_id')!r} is {decision!r} though one is "
+                "already stored")
+        if decision == "admit":
+            stored.add(key)
+    if not users:
+        return False, "no write events"
+    readable = 0
+    for user in users:
+        counts = store_types(user)
+        if counts is None:
+            continue
+        readable += 1
+        for mtype in SINGLE_MEMORY_TYPES:
+            if counts.get(mtype, 0) > 1:
+                problems.append(
+                    f"{user[:24]}: {counts[mtype]} {mtype} memories "
+                    "in the store")
+    if not readable:
+        problems.append("no user's store could be read")
+    if problems:
+        return False, "; ".join(problems[:4]) + (
+            f" (+{len(problems) - 4} more)" if len(problems) > 4 else "")
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(decisions.items()))
+    return True, (f"{len(users)} user(s): at most one profile and one "
+                  f"task_context stored; profile/task writes: {summary}")
 
 
 def store_count_crosscheck(episode_log: str) -> Tuple[bool, str]:
@@ -780,7 +867,8 @@ def scan_kernel_log(log_path: str) -> Tuple[bool, str]:
 CHECK_NAMES = (
     "config_consistent", "gating_status", "harness", "episode_invariants",
     "store_count_crosscheck", "kernel_log_clean", "miss_events_present",
-    "shadow_store", "probation_accounting", "no_kernel_leftover",
+    "upsert_single_memory", "shadow_store", "probation_accounting",
+    "no_kernel_leftover",
 )
 
 # The probation pass (--probation-pass): static mode with this band. With
@@ -797,6 +885,8 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
              label: Optional[str] = None,
              probation_band: Optional[float] = None,
              interactions: int = 2,
+             dataset: Optional[str] = None,
+             split: str = DEFAULT_SPLIT,
              ) -> Dict[str, Tuple[bool, str]]:
     """Run one mode end to end. Returns {check_name: (passed, detail)}.
     Restores the config in a finally block.
@@ -845,6 +935,7 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             missing_facts=missing_facts,
             missing_facts_model=missing_facts_model,
             interactions=interactions,
+            dataset=dataset, split=split,
         )
         if not results["harness"][0]:
             return results
@@ -893,6 +984,13 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             # subscriber emitted the matching miss events.
             if missing_facts and missing_facts != "off":
                 results["miss_events_present"] = _check_miss_pass(episode_log)
+
+            # 5b'. Upsert (Subtask 13): kernel modes keep one profile
+            # and one task_context memory per user. Native mode writes
+            # every update as a new memory for Mem0's own extraction.
+            if mode != "native":
+                results["upsert_single_memory"] = (
+                    _check_single_memory_upsert(episode_log))
 
             # 5c. Write tiers (Subtask 12): rejected writes are in the
             # scratch shadow store; on the probation pass every probation
@@ -1010,9 +1108,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="also run the Subtask-12 probation pass: static "
                          f"mode with probation_band={PROBATION_BAND}, "
                          f"{PROBATION_INTERACTIONS} interactions")
+    ap.add_argument("--dataset", default=DEFAULT_DATASET,
+                    help="fixed benchmark dataset the harness replays "
+                         "(default: the committed Cerebrum pm_v1.json)")
+    ap.add_argument("--split", default=DEFAULT_SPLIT,
+                    choices=["dev", "test"],
+                    help="dataset split (default: dev; test is for the "
+                         "final evaluation only)")
+    ap.add_argument("--no-dataset", action="store_true",
+                    help="let the harness generate its own synthetic "
+                         "users instead of replaying the dataset")
     ap.add_argument("--dry-run", action="store_true",
                     help="only validate the configs each mode would write")
     args = ap.parse_args(argv)
+    dataset = None if args.no_dataset else args.dataset
 
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     for m in modes:
@@ -1023,10 +1132,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.dry_run:
         return dry_run(modes, probation_pass=args.probation_pass)
 
+    if dataset and not os.path.exists(dataset):
+        print(f"dataset not found: {dataset} (use --dataset or "
+              "--no-dataset)", file=sys.stderr)
+        return 2
+
     ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     artifacts_root = os.path.join(_ROOT, "logs", "smoke", ts)
     os.makedirs(artifacts_root, exist_ok=True)
     print(f"Smoke suite: modes={modes} model={args.model} ts={ts}")
+    print(f"Dataset: {dataset or 'none (generated users)'}"
+          + (f" split={args.split}" if dataset else ""))
     print(f"Artifacts: {artifacts_root}")
 
     all_results: Dict[str, Dict[str, Tuple[bool, str]]] = {}
@@ -1040,7 +1156,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                        missing_facts=args.missing_facts,
                        missing_facts_model=args.missing_facts_model,
                        label=label, probation_band=band,
-                       interactions=interactions)
+                       interactions=interactions,
+                       dataset=dataset, split=args.split)
         all_results[label] = res
         for check in CHECK_NAMES:
             r = res.get(check)
