@@ -34,6 +34,21 @@ Schema v2 also adds the probation lifecycle fields to ``memory_stats``
 (``tier``, ``user_id``, ``idle_trials``, ``probation_payload``). A v1
 file is upgraded in place on open (``_migrate``).
 
+Schema v3 (Subtask 14, the fast loop) adds per-trial outcome statistics:
+``fl_*`` columns on ``memory_stats``, outcome counters on
+``fact_type_stats`` (plus a ``memory_type`` column; the fact type already
+names its memory type, so the key is unchanged), and the tables
+``gate_bins`` (per gate / llm_core / memory_type / score bin),
+``trial_stats`` (one row per trial) and the bookkeeping tables
+``fl_applied`` (idempotency keys), ``fl_clocks``, ``fl_history`` /
+``fl_base`` (discounting) and ``fl_refs`` (shadow ids). Raw counts are
+integers; weighted miss sums are integer micro-units (weight x 1e6), so
+every raw value is exact and independent of event arrival order. Each
+row also keeps a discounted copy of its counters (``discounted`` JSON
+at clock ``d_clock``), recomputed from the row's per-clock history in
+clock order, so it too is independent of arrival order. A v2 file is
+upgraded in place.
+
 CONCURRENCY: a SINGLE sqlite3 connection (``check_same_thread=False``)
 guarded by a re-entrant lock (``threading.RLock``), with the database in
 WAL mode. Every public method takes the lock for its whole body, so all
@@ -63,12 +78,54 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 # Schema version bumped on any incompatible table change. A file whose
 # stored version is higher than this (written by newer code) is rejected
 # loudly rather than silently misread.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Redundancy pair-similarity bin width (MiniLM cosine). A sim of 0.734
 # lands in bin index int(0.734 / 0.02) = 36. Kept as a module constant
 # so callers bin consistently and the doc/tool can reproduce it.
 SIM_BIN_WIDTH = 0.02
+
+# --------------------------------------------------------------------------
+# Fast-loop statistics (schema v3)
+# --------------------------------------------------------------------------
+# Logical tables the fast loop writes counters to (``FastLoopBatch``).
+FL_MEMORY = "memory"
+FL_FACT = "fact"
+FL_BIN = "bin"
+FL_TABLES = (FL_MEMORY, FL_FACT, FL_BIN)
+
+# Integer counter columns per logical table. Counters whose name starts
+# with ``miss:`` / ``missw:`` are per-category maps kept in a JSON column
+# (raw count / weighted micro-units).
+FL_MEMORY_COUNTERS = (
+    "fl_retrievals", "fl_kept", "fl_injected", "fl_used", "fl_unused",
+    "fl_injected_tokens",
+)
+FL_FACT_COUNTERS = (
+    "admits", "rejects", "updates", "noops", "probation_admits",
+    "probation_promotions", "probation_expiries", "write_gate_misses",
+    "write_gate_misses_w", "injected", "labeled_used", "labeled_unused",
+)
+FL_BIN_COUNTERS = (
+    # retrieval (similarity)
+    "kept_used", "kept_unused", "kept_not_injected", "dropped",
+    "dropped_then_missed", "dropped_then_missed_w",
+    # novelty (max_sim)
+    "admitted", "admitted_later_used", "admitted_never_used", "rejected",
+    "rejected_then_missed", "rejected_then_missed_w",
+)
+# Gates with bin tables.
+GATE_RETRIEVAL = "retrieval"
+GATE_NOVELTY = "novelty"
+GATE_REDUNDANCY = "redundancy"
+FL_GATES = (GATE_RETRIEVAL, GATE_NOVELTY, GATE_REDUNDANCY)
+
+# Weighted counters are stored as integer micro-units (weight x 1e6).
+FL_MICRO = 1_000_000
+
+# Discount history older than this many clocks behind a row's latest
+# clock is folded into the row's base value (keeps history bounded).
+FL_HISTORY_WINDOW = 64
 
 
 class LearnerStoreError(RuntimeError):
@@ -226,6 +283,43 @@ class EpisodeDelta:
     memory_last_used_at: Dict[str, float] = field(default_factory=dict)
 
 
+@dataclass
+class FastLoopBatch:
+    """One fast-loop application (a trial, or late events of a trial),
+    applied all-or-nothing by :meth:`LearnerStore.apply_fast_loop_batch`.
+
+    ``contributions`` are ``(table, key, counter, clock, delta)`` with
+    ``table`` in :data:`FL_TABLES` and integer ``delta``; each adds to
+    the raw counter and to the row's discount history at ``clock``.
+    """
+
+    run_id: str
+    trial_id: str
+    gamma: float = 0.98
+    # True when the trial is applied for the first time; False for late
+    # events of an already-applied trial (informational).
+    on_time: bool = True
+    # trial_stats: full row on first application, else None.
+    new_trial: Optional[Dict[str, Any]] = None
+    # trial_stats increments / overwrites / per-category miss increments.
+    trial_increments: Dict[str, int] = field(default_factory=dict)
+    trial_set: Dict[str, Any] = field(default_factory=dict)
+    trial_misses: Dict[str, int] = field(default_factory=dict)
+    trial_misses_w: Dict[str, int] = field(default_factory=dict)
+    # (scope, key) -> clock.
+    clock_updates: Dict[tuple, int] = field(default_factory=dict)
+    contributions: List[tuple] = field(default_factory=list)
+    # memory_id -> fields set only where the stored value is empty.
+    memory_meta: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    # memory_id -> fields overwritten.
+    memory_set: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    # memory_id -> {column: value} kept at the max.
+    memory_max: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    # ref_id -> payload (shadow ids).
+    refs: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    applied_keys: List[str] = field(default_factory=list)
+
+
 class LearnerStore:
     """SQLite-backed learned-state store. Thread-safe, namespace-scoped.
 
@@ -240,6 +334,8 @@ class LearnerStore:
     _TABLES = (
         "memory_stats", "fact_type_stats", "pair_stats",
         "skip_dataset", "gate_params", "shadow_memories",
+        "gate_bins", "trial_stats", "fl_applied", "fl_clocks",
+        "fl_history", "fl_base", "fl_refs",
     )
 
     def __init__(
@@ -347,6 +443,39 @@ class LearnerStore:
         ("probation_payload", "TEXT"),
     )
 
+    # Columns added in schema v3 (Subtask 14, fast loop): (name, DDL).
+    _V3_MEMORY_COLUMNS = (
+        *((c, "INTEGER NOT NULL DEFAULT 0") for c in FL_MEMORY_COUNTERS),
+        ("last_injected_trial", "INTEGER"),
+        ("last_used_trial", "INTEGER"),
+        ("fl_misses", "TEXT NOT NULL DEFAULT '{}'"),
+        ("fl_misses_w", "TEXT NOT NULL DEFAULT '{}'"),
+        ("fl_run_id", "TEXT NOT NULL DEFAULT ''"),
+        ("fl_admit_bin", "INTEGER"),
+        ("fl_admit_llm_core", "TEXT NOT NULL DEFAULT ''"),
+        ("fl_admit_memory_type", "TEXT NOT NULL DEFAULT ''"),
+        ("fl_first_used_clock", "INTEGER"),
+        ("fl_never_used", "INTEGER NOT NULL DEFAULT 0"),
+        ("fl_discounted", "TEXT NOT NULL DEFAULT '{}'"),
+        ("fl_d_clock", "INTEGER"),
+    )
+    _V3_FACT_COLUMNS = (
+        ("memory_type", "TEXT NOT NULL DEFAULT ''"),
+        *((c, "INTEGER NOT NULL DEFAULT 0") for c in FL_FACT_COUNTERS),
+        ("discounted", "TEXT NOT NULL DEFAULT '{}'"),
+        ("d_clock", "INTEGER"),
+    )
+
+    @staticmethod
+    def _add_columns(cur: sqlite3.Cursor, table: str, columns) -> None:
+        existing = {
+            row["name"] for row in cur.execute(
+                f"PRAGMA table_info({table})").fetchall()
+        }
+        for name, ddl in columns:
+            if name not in existing:
+                cur.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
     def _migrate(self, cur: sqlite3.Cursor, frm: int, to: int) -> None:
         """Upgrade schema from ``frm`` to ``to`` in place.
 
@@ -356,17 +485,16 @@ class LearnerStore:
 
         v1 -> v2 (Subtask 12): the probation lifecycle columns on
         ``memory_stats``. ``shadow_memories`` is a new table.
+
+        v2 -> v3 (Subtask 14): the fast-loop columns on ``memory_stats``
+        and ``fact_type_stats``. ``gate_bins``, ``trial_stats`` and the
+        ``fl_*`` bookkeeping tables are new.
         """
         if frm < 2:
-            existing = {
-                row["name"] for row in cur.execute(
-                    "PRAGMA table_info(memory_stats)").fetchall()
-            }
-            for name, ddl in self._V2_MEMORY_COLUMNS:
-                if name not in existing:
-                    cur.execute(
-                        f"ALTER TABLE memory_stats ADD COLUMN {name} {ddl}"
-                    )
+            self._add_columns(cur, "memory_stats", self._V2_MEMORY_COLUMNS)
+        if frm < 3:
+            self._add_columns(cur, "memory_stats", self._V3_MEMORY_COLUMNS)
+            self._add_columns(cur, "fact_type_stats", self._V3_FACT_COLUMNS)
 
     @staticmethod
     def _create_tables(cur: sqlite3.Cursor) -> None:
@@ -460,6 +588,97 @@ class LearnerStore:
             "  guardrail_result TEXT NOT NULL DEFAULT '{}',"
             "  created_at REAL NOT NULL DEFAULT 0,"
             "  PRIMARY KEY (namespace, snapshot_id)"
+            ")"
+        )
+        # ---- schema v3: fast-loop statistics ----
+        # The v3 columns of memory_stats / fact_type_stats (idempotent;
+        # a migrated file gets them again in _migrate, a no-op).
+        LearnerStore._add_columns(
+            cur, "memory_stats", LearnerStore._V3_MEMORY_COLUMNS)
+        LearnerStore._add_columns(
+            cur, "fact_type_stats", LearnerStore._V3_FACT_COLUMNS)
+        bin_cols = "".join(
+            f"  {c} INTEGER NOT NULL DEFAULT 0," for c in FL_BIN_COUNTERS)
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS gate_bins ("
+            "  namespace TEXT NOT NULL,"
+            "  gate TEXT NOT NULL,"
+            "  llm_core TEXT NOT NULL,"
+            "  memory_type TEXT NOT NULL,"
+            "  bin INTEGER NOT NULL,"
+            + bin_cols +
+            "  discounted TEXT NOT NULL DEFAULT '{}',"
+            "  d_clock INTEGER,"
+            "  PRIMARY KEY (namespace, gate, llm_core, memory_type, bin)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS trial_stats ("
+            "  namespace TEXT NOT NULL,"
+            "  run_id TEXT NOT NULL,"
+            "  trial_id TEXT NOT NULL,"
+            "  user_id TEXT NOT NULL DEFAULT '',"
+            "  llm_core TEXT NOT NULL DEFAULT '',"
+            "  user_clock INTEGER NOT NULL DEFAULT 0,"
+            "  core_clock INTEGER NOT NULL DEFAULT 0,"
+            "  block_tokens INTEGER NOT NULL DEFAULT 0,"
+            "  injected_count INTEGER NOT NULL DEFAULT 0,"
+            "  used_count INTEGER NOT NULL DEFAULT 0,"
+            "  unused_count INTEGER NOT NULL DEFAULT 0,"
+            "  misses TEXT NOT NULL DEFAULT '{}',"
+            "  misses_w TEXT NOT NULL DEFAULT '{}',"
+            "  missing_expected INTEGER NOT NULL DEFAULT 0,"
+            "  reward REAL,"
+            "  trial_index TEXT NOT NULL DEFAULT '{}',"
+            "  PRIMARY KEY (namespace, run_id, trial_id)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS fl_applied ("
+            "  namespace TEXT NOT NULL,"
+            "  run_id TEXT NOT NULL,"
+            "  trial_id TEXT NOT NULL,"
+            "  event_key TEXT NOT NULL,"
+            "  PRIMARY KEY (namespace, run_id, trial_id, event_key)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS fl_clocks ("
+            "  namespace TEXT NOT NULL,"
+            "  scope TEXT NOT NULL,"
+            "  key TEXT NOT NULL,"
+            "  clock INTEGER NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (namespace, scope, key)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS fl_history ("
+            "  namespace TEXT NOT NULL,"
+            "  tbl TEXT NOT NULL,"
+            "  row_key TEXT NOT NULL,"
+            "  counter TEXT NOT NULL,"
+            "  clock INTEGER NOT NULL,"
+            "  delta INTEGER NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (namespace, tbl, row_key, counter, clock)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS fl_base ("
+            "  namespace TEXT NOT NULL,"
+            "  tbl TEXT NOT NULL,"
+            "  row_key TEXT NOT NULL,"
+            "  counter TEXT NOT NULL,"
+            "  base_clock INTEGER NOT NULL,"
+            "  value REAL NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (namespace, tbl, row_key, counter)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS fl_refs ("
+            "  namespace TEXT NOT NULL,"
+            "  ref_id TEXT NOT NULL,"
+            "  payload TEXT NOT NULL DEFAULT '{}',"
+            "  PRIMARY KEY (namespace, ref_id)"
             ")"
         )
 
@@ -1246,6 +1465,581 @@ class LearnerStore:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    # ------------------------------------------------------------------
+    # Fast-loop statistics (schema v3)
+    # ------------------------------------------------------------------
+    # Logical table -> (SQL table, key columns, discounted column,
+    # discount-clock column).
+    _FL_SQL = {
+        FL_MEMORY: ("memory_stats", ("memory_id",), "fl_discounted",
+                    "fl_d_clock"),
+        FL_FACT: ("fact_type_stats", ("llm_core", "memory_type",
+                                      "fact_type"), "discounted", "d_clock"),
+        FL_BIN: ("gate_bins", ("gate", "llm_core", "memory_type", "bin"),
+                 "discounted", "d_clock"),
+    }
+    # fact_type_stats is keyed by (llm_core, fact_type); memory_type is a
+    # plain column (a fact type names its memory type).
+    _FL_PK = {
+        FL_MEMORY: ("memory_id",),
+        FL_FACT: ("llm_core", "fact_type"),
+        FL_BIN: ("gate", "llm_core", "memory_type", "bin"),
+    }
+    # Per-category map counters on memory_stats: prefix -> JSON column.
+    _FL_MAPS = {"miss:": "fl_misses", "missw:": "fl_misses_w"}
+    _TRIAL_INT_COLS = (
+        "block_tokens", "injected_count", "used_count", "unused_count",
+        "missing_expected",
+    )
+
+    @staticmethod
+    def _fl_row_key(key: Sequence[Any]) -> str:
+        return json.dumps(list(key), separators=(",", ":"))
+
+    def fl_clock(self, scope: str, key: str,
+                 namespace: Optional[str] = None) -> int:
+        """Current fast-loop clock for ``(scope, key)`` (0 if unset).
+
+        Scopes: ``"user"`` (a user's applied trials; memory rows decay on
+        it) and ``"core"`` (an llm_core's applied trials; fact-type and
+        gate-bin rows decay on it).
+        """
+        ns = self._ns(namespace)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT clock FROM fl_clocks WHERE namespace = ? AND "
+                "scope = ? AND key = ?", (ns, scope, key or ""),
+            ).fetchone()
+        return int(row["clock"]) if row else 0
+
+    def get_trial_stats(self, run_id: str, trial_id: str,
+                        namespace: Optional[str] = None
+                        ) -> Optional[Dict[str, Any]]:
+        """One ``trial_stats`` row as a dict, or None."""
+        ns = self._ns(namespace)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM trial_stats WHERE namespace = ? AND "
+                "run_id = ? AND trial_id = ?",
+                (ns, run_id or "", str(trial_id)),
+            ).fetchone()
+        return self._trial_row(row) if row else None
+
+    def list_trial_stats(self, run_id: Optional[str] = None,
+                         namespace: Optional[str] = None
+                         ) -> List[Dict[str, Any]]:
+        """``trial_stats`` rows (optionally one run's), in apply order."""
+        ns = self._ns(namespace)
+        where, vals = "namespace = ?", [ns]
+        if run_id is not None:
+            where += " AND run_id = ?"
+            vals.append(run_id)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM trial_stats WHERE {where} "
+                "ORDER BY run_id, user_id, user_clock, trial_id", vals,
+            ).fetchall()
+        return [self._trial_row(r) for r in rows]
+
+    @staticmethod
+    def _trial_row(row: sqlite3.Row) -> Dict[str, Any]:
+        out = {k: row[k] for k in row.keys() if k != "namespace"}
+        for k in ("misses", "misses_w", "trial_index"):
+            out[k] = json.loads(out[k] or "{}")
+        return out
+
+    def fl_applied_keys(self, run_id: str, trial_id: str,
+                        namespace: Optional[str] = None) -> set:
+        """Event keys already applied for one trial."""
+        ns = self._ns(namespace)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT event_key FROM fl_applied WHERE namespace = ? AND "
+                "run_id = ? AND trial_id = ?",
+                (ns, run_id or "", str(trial_id)),
+            ).fetchall()
+        return {r["event_key"] for r in rows}
+
+    def get_fl_memory(self, memory_id: str,
+                      namespace: Optional[str] = None
+                      ) -> Optional[Dict[str, Any]]:
+        """A memory's fast-loop fields (and its static fields), or None."""
+        ns = self._ns(namespace)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM memory_stats WHERE namespace = ? AND "
+                "memory_id = ?", (ns, memory_id),
+            ).fetchone()
+        return self._fl_memory_row(row) if row else None
+
+    _FL_MEMORY_FIELDS = (
+        "memory_id", "user_id", "llm_core", "memory_type", "fact_type",
+        "written_trial_id", *FL_MEMORY_COUNTERS, "last_injected_trial",
+        "last_used_trial", "fl_misses", "fl_misses_w", "fl_run_id",
+        "fl_admit_bin", "fl_admit_llm_core", "fl_admit_memory_type",
+        "fl_first_used_clock", "fl_never_used", "fl_discounted",
+        "fl_d_clock",
+    )
+
+    @classmethod
+    def _fl_memory_row(cls, row: sqlite3.Row) -> Dict[str, Any]:
+        out = {k: row[k] for k in cls._FL_MEMORY_FIELDS}
+        for k in ("fl_misses", "fl_misses_w", "fl_discounted"):
+            out[k] = json.loads(out[k] or "{}")
+        return out
+
+    def list_fl_memories(self, namespace: Optional[str] = None
+                         ) -> List[Dict[str, Any]]:
+        """Fast-loop fields of every memory the fast loop has touched."""
+        ns = self._ns(namespace)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memory_stats WHERE namespace = ? AND "
+                "(fl_retrievals > 0 OR fl_injected > 0 OR fl_run_id != '' "
+                " OR fl_misses != '{}') ORDER BY memory_id", (ns,),
+            ).fetchall()
+        return [self._fl_memory_row(r) for r in rows]
+
+    def list_fact_type_stats(self, namespace: Optional[str] = None
+                             ) -> List[Dict[str, Any]]:
+        """Every ``fact_type_stats`` row as a dict."""
+        ns = self._ns(namespace)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM fact_type_stats WHERE namespace = ? "
+                "ORDER BY llm_core, memory_type, fact_type", (ns,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = {k: r[k] for k in r.keys() if k != "namespace"}
+            d["discounted"] = json.loads(d.get("discounted") or "{}")
+            out.append(d)
+        return out
+
+    def list_gate_bins(self, gate: Optional[str] = None,
+                       namespace: Optional[str] = None
+                       ) -> List[Dict[str, Any]]:
+        """``gate_bins`` rows (optionally one gate's), ordered by key."""
+        ns = self._ns(namespace)
+        where, vals = "namespace = ?", [ns]
+        if gate is not None:
+            where += " AND gate = ?"
+            vals.append(gate)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM gate_bins WHERE {where} "
+                "ORDER BY gate, llm_core, memory_type, bin", vals,
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = {k: r[k] for k in r.keys() if k != "namespace"}
+            d["discounted"] = json.loads(d.get("discounted") or "{}")
+            out.append(d)
+        return out
+
+    def get_fl_ref(self, ref_id: str, namespace: Optional[str] = None
+                   ) -> Optional[Dict[str, Any]]:
+        ns = self._ns(namespace)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload FROM fl_refs WHERE namespace = ? AND "
+                "ref_id = ?", (ns, ref_id),
+            ).fetchone()
+        return json.loads(row["payload"]) if row else None
+
+    def list_fl_run_memories(self, run_id: str,
+                             namespace: Optional[str] = None
+                             ) -> List[Dict[str, Any]]:
+        """Memories the fast loop recorded as admitted in ``run_id``."""
+        ns = self._ns(namespace)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memory_stats WHERE namespace = ? AND "
+                "fl_run_id = ? ORDER BY memory_id", (ns, run_id),
+            ).fetchall()
+        return [self._fl_memory_row(r) for r in rows]
+
+    def apply_fast_loop_batch(self, batch: FastLoopBatch,
+                              namespace: Optional[str] = None) -> None:
+        """Apply one fast-loop batch in a SINGLE transaction.
+
+        Raw counters are integer adds (exact). For every touched row the
+        discounted copy is recomputed from its per-clock history in clock
+        order, so the stored state does not depend on the order in which
+        late events arrive. History more than a
+        :data:`FL_HISTORY_WINDOW` behind a row's latest clock is folded
+        into the row's base value at fixed epoch boundaries.
+        """
+        ns = self._ns(namespace)
+        run_id, trial_id = batch.run_id or "", str(batch.trial_id)
+        with self._lock:
+            try:
+                cur = self._conn.cursor()
+                if batch.new_trial is not None:
+                    t = dict(batch.new_trial)
+                    cur.execute(
+                        "INSERT OR IGNORE INTO trial_stats "
+                        "(namespace, run_id, trial_id, user_id, llm_core, "
+                        " user_clock, core_clock, missing_expected, reward) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (ns, run_id, trial_id, t.get("user_id") or "",
+                         t.get("llm_core") or "",
+                         int(t.get("user_clock") or 0),
+                         int(t.get("core_clock") or 0),
+                         int(t.get("missing_expected") or 0),
+                         t.get("reward")),
+                    )
+                self._fl_update_trial(cur, ns, run_id, trial_id, batch)
+                for (scope, key), clock in batch.clock_updates.items():
+                    cur.execute(
+                        "INSERT INTO fl_clocks (namespace, scope, key, "
+                        "clock) VALUES (?, ?, ?, ?) ON CONFLICT(namespace, "
+                        "scope, key) DO UPDATE SET clock = "
+                        "MAX(clock, excluded.clock)",
+                        (ns, scope, key or "", int(clock)),
+                    )
+                for ref_id, payload in batch.refs.items():
+                    cur.execute(
+                        "INSERT OR REPLACE INTO fl_refs (namespace, ref_id, "
+                        "payload) VALUES (?, ?, ?)",
+                        (ns, ref_id, json.dumps(payload, sort_keys=True)),
+                    )
+                for mid in (set(batch.memory_meta) | set(batch.memory_set)
+                            | set(batch.memory_max)):
+                    self._fl_ensure_row(cur, ns, FL_MEMORY, (mid,))
+                for mid, meta in batch.memory_meta.items():
+                    for col, val in meta.items():
+                        if val in (None, ""):
+                            continue
+                        cur.execute(
+                            f"UPDATE memory_stats SET {col} = ? WHERE "
+                            f"namespace = ? AND memory_id = ? AND "
+                            f"({col} IS NULL OR {col} = '')",
+                            (val, ns, mid),
+                        )
+                for mid, sets in batch.memory_set.items():
+                    for col, val in sets.items():
+                        cur.execute(
+                            f"UPDATE memory_stats SET {col} = ? WHERE "
+                            "namespace = ? AND memory_id = ?",
+                            (val, ns, mid),
+                        )
+                for mid, maxes in batch.memory_max.items():
+                    for col, val in maxes.items():
+                        cur.execute(
+                            f"UPDATE memory_stats SET {col} = "
+                            f"MAX(COALESCE({col}, ?), ?) WHERE "
+                            "namespace = ? AND memory_id = ?",
+                            (int(val), int(val), ns, mid),
+                        )
+                touched = self._fl_apply_contributions(
+                    cur, ns, batch.contributions)
+                for tbl, key in sorted(touched):
+                    self._fl_recompute_discounted(
+                        cur, ns, tbl, json.loads(key), batch.gamma)
+                for k in batch.applied_keys:
+                    cur.execute(
+                        "INSERT OR IGNORE INTO fl_applied (namespace, "
+                        "run_id, trial_id, event_key) VALUES (?, ?, ?, ?)",
+                        (ns, run_id, trial_id, k),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def _fl_update_trial(self, cur, ns, run_id, trial_id,
+                         batch: FastLoopBatch) -> None:
+        if not (batch.trial_increments or batch.trial_set
+                or batch.trial_misses or batch.trial_misses_w):
+            return
+        row = cur.execute(
+            "SELECT misses, misses_w FROM trial_stats WHERE namespace = ? "
+            "AND run_id = ? AND trial_id = ?", (ns, run_id, trial_id),
+        ).fetchone()
+        if row is None:
+            return
+        sets, vals = [], []
+        for col, d in batch.trial_increments.items():
+            if col not in self._TRIAL_INT_COLS:
+                raise LearnerStoreError(f"unknown trial counter {col!r}")
+            sets.append(f"{col} = {col} + ?")
+            vals.append(int(d))
+        for col, val in batch.trial_set.items():
+            if col not in ("reward", "trial_index", "user_id", "llm_core"):
+                raise LearnerStoreError(f"unknown trial field {col!r}")
+            sets.append(f"{col} = ?")
+            vals.append(
+                json.dumps(val, sort_keys=True) if col == "trial_index"
+                else val)
+        for col, add in (("misses", batch.trial_misses),
+                         ("misses_w", batch.trial_misses_w)):
+            if add:
+                cur_map = json.loads(row[col] or "{}")
+                for cat, d in add.items():
+                    cur_map[cat] = int(cur_map.get(cat, 0)) + int(d)
+                sets.append(f"{col} = ?")
+                vals.append(json.dumps(cur_map, sort_keys=True))
+        if sets:
+            cur.execute(
+                f"UPDATE trial_stats SET {', '.join(sets)} WHERE "
+                "namespace = ? AND run_id = ? AND trial_id = ?",
+                (*vals, ns, run_id, trial_id),
+            )
+
+    def _fl_ensure_row(self, cur, ns, tbl, key) -> None:
+        sql_table, key_cols, _, _ = self._FL_SQL[tbl]
+        if tbl == FL_MEMORY:
+            cur.execute(
+                "INSERT OR IGNORE INTO memory_stats (namespace, memory_id, "
+                "created_at) VALUES (?, ?, 0)", (ns, key[0]),
+            )
+            return
+        cols = ", ".join(key_cols)
+        marks = ", ".join("?" for _ in key_cols)
+        cur.execute(
+            f"INSERT OR IGNORE INTO {sql_table} (namespace, {cols}) "
+            f"VALUES (?, {marks})", (ns, *key),
+        )
+
+    def _fl_where(self, tbl, key):
+        """WHERE clause + values for a fast-loop row (namespace first)."""
+        key_cols = self._FL_SQL[tbl][1]
+        pk = self._FL_PK[tbl]
+        named = dict(zip(key_cols, key))
+        clause = " AND ".join(f"{c} = ?" for c in pk)
+        return clause, [named[c] for c in pk]
+
+    def _fl_apply_contributions(self, cur, ns, contributions) -> set:
+        """Raw adds + history rows. Returns the touched (tbl, row_key)."""
+        touched = set()
+        for tbl, key, counter, clock, delta in contributions:
+            delta = int(delta)
+            if tbl not in self._FL_SQL:
+                raise LearnerStoreError(f"unknown fast-loop table {tbl!r}")
+            key = tuple(key)
+            self._fl_ensure_row(cur, ns, tbl, key)
+            if tbl == FL_FACT:
+                # memory_type is a plain column on fact_type_stats.
+                cur.execute(
+                    "UPDATE fact_type_stats SET memory_type = ? WHERE "
+                    "namespace = ? AND llm_core = ? AND fact_type = ? AND "
+                    "memory_type = ''", (key[1], ns, key[0], key[2]),
+                )
+            sql_table = self._FL_SQL[tbl][0]
+            clause, wvals = self._fl_where(tbl, key)
+            prefix = next(
+                (p for p in self._FL_MAPS if counter.startswith(p)), None)
+            if prefix is not None:
+                if tbl != FL_MEMORY:
+                    raise LearnerStoreError(
+                        f"map counter {counter!r} on table {tbl!r}")
+                col = self._FL_MAPS[prefix]
+                cat = counter[len(prefix):]
+                row = cur.execute(
+                    f"SELECT {col} FROM memory_stats WHERE namespace = ? "
+                    f"AND {clause}", (ns, *wvals),
+                ).fetchone()
+                cur_map = json.loads(row[col] or "{}")
+                cur_map[cat] = int(cur_map.get(cat, 0)) + delta
+                cur.execute(
+                    f"UPDATE memory_stats SET {col} = ? WHERE namespace = ? "
+                    f"AND {clause}",
+                    (json.dumps(cur_map, sort_keys=True), ns, *wvals),
+                )
+            else:
+                allowed = {
+                    FL_MEMORY: FL_MEMORY_COUNTERS,
+                    FL_FACT: FL_FACT_COUNTERS, FL_BIN: FL_BIN_COUNTERS,
+                }[tbl]
+                if counter not in allowed:
+                    raise LearnerStoreError(
+                        f"unknown counter {counter!r} for table {tbl!r}")
+                cur.execute(
+                    f"UPDATE {sql_table} SET {counter} = {counter} + ? "
+                    f"WHERE namespace = ? AND {clause}",
+                    (delta, ns, *wvals),
+                )
+            row_key = self._fl_row_key(key)
+            cur.execute(
+                "INSERT INTO fl_history (namespace, tbl, row_key, counter, "
+                "clock, delta) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(namespace, tbl, row_key, counter, clock) "
+                "DO UPDATE SET delta = delta + excluded.delta",
+                (ns, tbl, row_key, counter, int(clock), delta),
+            )
+            # A credit moved to an earlier clock (+1 / -1) leaves a zero
+            # row; drop it so it cannot move the row's latest clock.
+            cur.execute(
+                "DELETE FROM fl_history WHERE namespace = ? AND tbl = ? "
+                "AND row_key = ? AND counter = ? AND clock = ? AND "
+                "delta = 0", (ns, tbl, row_key, counter, int(clock)),
+            )
+            touched.add((tbl, row_key))
+        return touched
+
+    def _fl_recompute_discounted(self, cur, ns, tbl, key, gamma,
+                                 compact=True) -> None:
+        """Recompute a row's discounted counters from base + history.
+
+        value(T) = base * g^(T - base_clock) + sum(delta_c * g^(T - c)),
+        with T the row's latest clock, evaluated in clock order. History
+        at or before the epoch boundary ``h`` (the largest multiple of
+        :data:`FL_HISTORY_WINDOW` at least one window behind T) is folded
+        into the base one epoch at a time. Both steps depend only on the
+        set of (clock, delta) contributions, never on the order they were
+        written in, so online and offline application give identical
+        floats. (A contribution older than an already-folded epoch — more
+        than a window late — is added into the base directly; that is the
+        one inexact case.)
+        """
+        W = FL_HISTORY_WINDOW
+        g = float(gamma)
+        row_key = self._fl_row_key(key)
+        hist = cur.execute(
+            "SELECT counter, clock, delta FROM fl_history WHERE "
+            "namespace = ? AND tbl = ? AND row_key = ? "
+            "ORDER BY counter, clock", (ns, tbl, row_key),
+        ).fetchall()
+        bases = {
+            r["counter"]: (int(r["base_clock"]), float(r["value"]))
+            for r in cur.execute(
+                "SELECT counter, base_clock, value FROM fl_base WHERE "
+                "namespace = ? AND tbl = ? AND row_key = ?",
+                (ns, tbl, row_key),
+            ).fetchall()
+        }
+        by_counter: Dict[str, List[tuple]] = {}
+        for r in hist:
+            by_counter.setdefault(r["counter"], []).append(
+                (int(r["clock"]), int(r["delta"])))
+        clocks = [c for items in by_counter.values() for c, _ in items]
+        clocks += [b[0] for b in bases.values()]
+        if not clocks:
+            return
+        latest = max(clocks)
+        horizon = ((latest - W) // W) * W if latest >= W else None
+
+        for counter in sorted(set(by_counter) | set(bases)):
+            items = by_counter.get(counter, [])
+            b_clock, b_val = bases.get(counter, (None, 0.0))
+            changed = False
+            if b_clock is not None:
+                late = [(c, d) for c, d in items if c <= b_clock]
+                for c, d in late:
+                    b_val += d * (g ** (b_clock - c))
+                    changed = True
+                items = [(c, d) for c, d in items if c > b_clock]
+            if (compact and horizon is not None and items
+                    and (b_clock is None or horizon > b_clock)
+                    and items[0][0] <= horizon):
+                if b_clock is None:
+                    b_clock = ((items[0][0] - 1) // W) * W
+                    b_val = 0.0
+                e = b_clock
+                while e < horizon:
+                    e_next = e + W
+                    val, prev = b_val, e
+                    for c, d in items:
+                        if e < c <= e_next:
+                            val = val * (g ** (c - prev)) + d
+                            prev = c
+                    b_val = val * (g ** (e_next - prev))
+                    e = e_next
+                b_clock = horizon
+                items = [(c, d) for c, d in items if c > horizon]
+                changed = True
+            if changed:
+                cur.execute(
+                    "DELETE FROM fl_history WHERE namespace = ? AND tbl = ? "
+                    "AND row_key = ? AND counter = ? AND clock <= ?",
+                    (ns, tbl, row_key, counter, b_clock),
+                )
+                cur.execute(
+                    "INSERT OR REPLACE INTO fl_base (namespace, tbl, "
+                    "row_key, counter, base_clock, value) VALUES "
+                    "(?, ?, ?, ?, ?, ?)",
+                    (ns, tbl, row_key, counter, b_clock, b_val),
+                )
+            bases[counter] = (b_clock, b_val)
+            by_counter[counter] = items
+
+        values: Dict[str, float] = {}
+        for counter in sorted(set(by_counter) | set(bases)):
+            b_clock, val = bases.get(counter, (None, 0.0))
+            prev = b_clock
+            for c, d in by_counter.get(counter, []):
+                if prev is not None:
+                    val = val * (g ** (c - prev))
+                val = val + d
+                prev = c
+            if prev is not None:
+                val = val * (g ** (latest - prev))
+            values[counter] = val
+        sql_table, _, disc_col, clock_col = self._FL_SQL[tbl]
+        clause, wvals = self._fl_where(tbl, key)
+        cur.execute(
+            f"UPDATE {sql_table} SET {disc_col} = ?, {clock_col} = ? "
+            f"WHERE namespace = ? AND {clause}",
+            (json.dumps(values, sort_keys=True), latest, ns, *wvals),
+        )
+
+    def fast_loop_snapshot(self, run_id: Optional[str] = None,
+                           namespace: Optional[str] = None
+                           ) -> Dict[str, Any]:
+        """Canonical, timestamp-free dump of the fast-loop state.
+
+        Two stores hold the same fast-loop state iff their snapshots are
+        equal (compare ``json.dumps(snapshot, sort_keys=True)``). With
+        ``run_id`` only that run's ``trial_stats`` / applied keys are
+        included (the aggregate tables are namespace-wide).
+        """
+        ns = self._ns(namespace)
+        with self._lock:
+            def rows(sql, vals):
+                return [
+                    {k: r[k] for k in r.keys() if k != "namespace"}
+                    for r in self._conn.execute(sql, vals).fetchall()
+                ]
+
+            run_filter, run_vals = "", []
+            if run_id is not None:
+                run_filter, run_vals = " AND run_id = ?", [run_id]
+            snap = {
+                "memories": self.list_fl_memories(namespace=ns),
+                "fact_types": [
+                    {k: v for k, v in r.items()
+                     if k not in ("written", "used", "missed_due_to_reject",
+                                  "tau")}
+                    for r in self.list_fact_type_stats(namespace=ns)
+                ],
+                "gate_bins": self.list_gate_bins(namespace=ns),
+                "trials": [
+                    t for t in self.list_trial_stats(namespace=ns)
+                    if run_id is None or t["run_id"] == run_id
+                ],
+                "clocks": rows(
+                    "SELECT scope, key, clock FROM fl_clocks WHERE "
+                    "namespace = ? ORDER BY scope, key", [ns]),
+                "history": rows(
+                    "SELECT tbl, row_key, counter, clock, delta FROM "
+                    "fl_history WHERE namespace = ? ORDER BY tbl, row_key, "
+                    "counter, clock", [ns]),
+                "base": rows(
+                    "SELECT tbl, row_key, counter, base_clock, value FROM "
+                    "fl_base WHERE namespace = ? ORDER BY tbl, row_key, "
+                    "counter", [ns]),
+                "refs": rows(
+                    "SELECT ref_id, payload FROM fl_refs WHERE namespace = ? "
+                    "ORDER BY ref_id", [ns]),
+                "applied": rows(
+                    "SELECT run_id, trial_id, event_key FROM fl_applied "
+                    "WHERE namespace = ?" + run_filter +
+                    " ORDER BY run_id, trial_id, event_key",
+                    [ns, *run_vals]),
+            }
+        return snap
 
     # ------------------------------------------------------------------
     # Lifecycle

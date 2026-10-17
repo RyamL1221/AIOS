@@ -100,6 +100,37 @@ memory:
   gate_learner:
     sidecar_path: ".aios_state/gate_learner.sqlite"
     namespace: "default"
+    # Fast loop (Subtask 14): after each trial, fold its episode events
+    # into per-memory / per-fact-type / per-gate-bin statistics in the
+    # sidecar. OBSERVATION ONLY (no gate decision, stored memory or
+    # injected content changes); runs on a background worker. Each row
+    # also keeps a discounted copy (x discount_gamma per trial).
+    # bin_width: gate score bins over [0, 1.02). See docs/FAST_LOOP.md.
+    fast_loop:
+      enabled: false
+      discount_gamma: 0.98
+      bin_width: 0.02
+    # Miss reliability weight per fact category = 1 - its decoy
+    # false-relevance rate (docs/MISS_ATTRIBUTION.md); profile_style is
+    # excluded (0.0). "default" applies to any other category.
+    miss_weights:
+      profile_name: 1.0
+      profile_tool: 0.897
+      profile_language: 0.8
+      profile_style: 0.0
+      task_project: 0.75
+      task_experiment: 0.667
+      task_blocker: 0.733
+      task_next_step: 0.8
+      default: 0.75
+    # Usage-labeler noise per memory type (Subtask-10 held-out
+    # validation, docs/USAGE_LABELER.md), used to correct usage rates at
+    # read time (aios/memory/learner/estimators.py).
+    labeler_noise:
+      conversation: {fpr: 0.24, fnr: 0.04}
+      profile: {fpr: 0.19, fnr: 0.06}
+      task_context: {fpr: 0.46, fnr: 0.02}
+      default: {fpr: 0.32, fnr: 0.029}
 
   # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
   # gate decision, stored memory, prompt or injected content changes.

@@ -449,7 +449,8 @@ class MigrationTest(unittest.TestCase):
         self.assertNotIn("shadow_memories", tables)
 
     def test_v1_is_upgraded_in_place_keeping_its_rows(self):
-        self.assertEqual(SCHEMA_VERSION, 2)
+        # v1 -> v2 -> v3 (current): the whole migration chain runs.
+        self.assertEqual(SCHEMA_VERSION, 3)
         store = LearnerStore(self.path)
         try:
             a = store.get_memory_stats("mem-a")
@@ -478,7 +479,7 @@ class MigrationTest(unittest.TestCase):
         finally:
             store.close()
         self.assertEqual(self._raw("SELECT version FROM schema_version"),
-                         [(2,)])
+                         [(SCHEMA_VERSION,)])
         # Re-opening an already-migrated file is a no-op.
         store = LearnerStore(self.path)
         try:

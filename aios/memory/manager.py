@@ -192,6 +192,11 @@ class MemoryManager:
         # ``register_write_tiers`` at kernel startup; until then rejects
         # carry no shadow_id.
         self._init_write_tiers(memory_config)
+        # Fast loop (Subtask 14): validate memory.gate_learner.fast_loop /
+        # miss_weights / labeler_noise at startup. The subscriber itself
+        # is registered by runtime/launch.py (off the request path).
+        from aios.memory.learner.fast_loop import FastLoopConfig
+        self._fast_loop_config = FastLoopConfig.from_config(memory_config)
         # Thread the opt-in trace flag into the policy (used by the
         # LinUCB write-side TRACE lines).
         if hasattr(self.gate_policy, "_gate_trace_enabled"):

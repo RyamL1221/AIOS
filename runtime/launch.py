@@ -481,6 +481,23 @@ def initialize_components() -> dict:
                 except Exception as _wte:
                     print(f"⚠️ write-tier subscriber setup "
                           f"failed (non-fatal): {_wte}")
+                # Fast loop (Subtask 14): per-trial statistics updates
+                # in the learner sidecar, on a background worker (off
+                # the request path, never raises). Off by default
+                # (memory.gate_learner.fast_loop.enabled). Registered
+                # after the miss and write-tier subscribers, so it sees
+                # their miss / tier events.
+                try:
+                    from aios.memory.learner.fast_loop import (
+                        register_fast_loop,
+                    )
+                    if register_fast_loop(
+                        components["memory"], _ep_logger, memory_config
+                    ):
+                        print("✅ Fast loop enabled")
+                except Exception as _fle:
+                    print(f"⚠️ fast-loop subscriber setup "
+                          f"failed (non-fatal): {_fle}")
                 # Hand the executor a direct reference to the
                 # MemoryManager so ``_execute_syscall`` can stamp
                 # ``barrier_seq`` / ``barrier_snapshot`` on memory
