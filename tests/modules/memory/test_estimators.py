@@ -32,6 +32,19 @@ class EstimatorTest(unittest.TestCase):
         self.assertLess(big.width(), small.width())
         self.assertEqual((small.n, big.n), (10.0, 1000.0))
 
+    def test_interval_contains_the_point_at_the_boundaries(self):
+        # 0 of n (or n of n): the equal-tailed interval would exclude the
+        # observed rate; the interval is one-sided there instead.
+        from aios.memory.learner.estimators import rate
+        none = rate(0, 7)
+        self.assertEqual((none.p, none.lo), (0.0, 0.0))
+        self.assertLess(none.hi, 0.5)
+        allof = rate(7, 7)
+        self.assertEqual((allof.p, allof.hi), (1.0, 1.0))
+        e = corrected_usage_rate(13, 0, 0.19, 0.06)
+        self.assertLessEqual(e.lo, e.p)
+        self.assertEqual(e.obs_hi, 1.0)
+
     def test_no_evidence(self):
         e = corrected_usage_rate(0, 0, 0.2, 0.05)
         self.assertIsNone(e.p)

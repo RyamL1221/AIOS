@@ -64,9 +64,19 @@ class Estimate:
 
 def beta_interval(successes: float, failures: float,
                   level: float = DEFAULT_LEVEL) -> Tuple[float, float]:
-    """Equal-tailed credible interval of ``Beta(s + 1, f + 1)``."""
-    a = max(float(successes), 0.0) + 1.0
-    b = max(float(failures), 0.0) + 1.0
+    """Credible interval of ``Beta(s + 1, f + 1)`` at ``level``.
+
+    Equal-tailed, except with no successes (no failures) it is one-sided
+    from 0 (up to 1): the equal-tailed interval would exclude the
+    observed rate of 0 (1).
+    """
+    s = max(float(successes), 0.0)
+    f = max(float(failures), 0.0)
+    a, b = s + 1.0, f + 1.0
+    if s == 0 and f > 0:
+        return 0.0, float(_beta.ppf(level, a, b))
+    if f == 0 and s > 0:
+        return float(_beta.ppf(1.0 - level, a, b)), 1.0
     tail = (1.0 - level) / 2.0
     return float(_beta.ppf(tail, a, b)), float(_beta.ppf(1.0 - tail, a, b))
 
