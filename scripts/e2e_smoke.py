@@ -41,6 +41,13 @@ a ``probation_accounting`` check that every memory admitted on probation
 is accounted for — promoted to active, still on probation, or expired
 into the shadow store — with valid ``tier`` events.
 
+Every run also turns the learner's fast loop on (Subtask 14,
+``memory.gate_learner.fast_loop.enabled``; ``--no-fast-loop`` leaves it
+as the baseline has it): the episode checker runs its ``fast_loop``
+check against the scratch sidecar, and ``fast_loop_replay_equal``
+replays the run's log into a second scratch sidecar and requires the two
+to hold identical fast-loop statistics.
+
 ``--dry-run`` only validates (does not apply) the configs it would write
 for each mode — no kernel, no harness, no config mutation.
 """
@@ -141,14 +148,17 @@ def _set_first_key_after(text: str, header: str, key: str, value: str) -> str:
 
 def build_mode_config(baseline_text: str, mode: str,
                       sidecar_path: Optional[str] = None,
-                      probation_band: Optional[float] = None) -> str:
+                      probation_band: Optional[float] = None,
+                      fast_loop: Optional[bool] = None) -> str:
     """Return the config text for ``mode``, derived from the live baseline.
 
     Edits only the gating knobs; everything else (provider, personalization,
     thresholds, model list) is left exactly as the baseline has it.
     ``sidecar_path`` redirects the learner sidecar (shadow store) to a
     scratch file; ``probation_band`` sets the write-tier band (the
-    probation pass). Both are left as the baseline has them when None.
+    probation pass); ``fast_loop`` sets
+    ``memory.gate_learner.fast_loop.enabled``. Each is left as the
+    baseline has it when None.
     """
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}")
@@ -182,6 +192,9 @@ def build_mode_config(baseline_text: str, mode: str,
     if probation_band is not None:
         text = _set_first_key_after(
             text, "write_tiers", "probation_band", repr(float(probation_band)))
+    if fast_loop is not None:
+        text = _set_first_key_after(
+            text, "fast_loop", "enabled", "true" if fast_loop else "false")
     return text
 
 
@@ -868,7 +881,7 @@ CHECK_NAMES = (
     "config_consistent", "gating_status", "harness", "episode_invariants",
     "store_count_crosscheck", "kernel_log_clean", "miss_events_present",
     "upsert_single_memory", "shadow_store", "probation_accounting",
-    "no_kernel_leftover",
+    "fast_loop_replay_equal", "no_kernel_leftover",
 )
 
 # The probation pass (--probation-pass): static mode with this band. With
@@ -887,6 +900,7 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
              interactions: int = 2,
              dataset: Optional[str] = None,
              split: str = DEFAULT_SPLIT,
+             fast_loop: bool = True,
              ) -> Dict[str, Tuple[bool, str]]:
     """Run one mode end to end. Returns {check_name: (passed, detail)}.
     Restores the config in a finally block.
@@ -910,7 +924,8 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
         try:
             mode_cfg = build_mode_config(
                 baseline, mode, sidecar_path=sidecar,
-                probation_band=probation_band)
+                probation_band=probation_band,
+                fast_loop=True if fast_loop else None)
             _assert_config_consistent(mode_cfg, mode)
             results["config_consistent"] = (True, f"{mode} config built + consistent")
         except Exception as e:
@@ -956,7 +971,13 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
                 False, f"episode log not found: {episode_log}")
         else:
             shadow_on = _shadow_setting(mode_cfg)
-            report = check_log(episode_log, mode, expect_shadow=shadow_on)
+            if fast_loop:
+                # The fast loop applies on a background worker; let it
+                # catch up with the last trial before reading.
+                _wait_for_fast_loop(episode_log, sidecar)
+            report = check_log(
+                episode_log, mode, expect_shadow=shadow_on,
+                fast_loop_sidecar=sidecar if fast_loop else None)
             # Save the per-check report alongside artifacts.
             with open(os.path.join(artifacts_dir, f"invariants_{label}.txt"),
                       "w", encoding="utf-8") as fh:
@@ -1001,6 +1022,13 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
                 results["probation_accounting"] = (
                     _check_probation_accounting(episode_log, sidecar))
 
+            # 5d. Fast loop (Subtask 14): the online sidecar equals an
+            # offline replay of the run's log.
+            if fast_loop:
+                results["fast_loop_replay_equal"] = (
+                    _check_fast_loop_replay(episode_log, sidecar,
+                                            artifacts_dir, label))
+
         # 6. Kernel-log error scan.
         results["kernel_log_clean"] = scan_kernel_log(kernel_log)
 
@@ -1023,6 +1051,75 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             fh.write(baseline)
 
 
+def _rewarded_trials(episode_log: str) -> int:
+    from scripts.check_episodes import load_events
+    return len({(e.get("run_id"), str(e.get("trial_id")))
+                for e in load_events(episode_log)
+                if e.get("event") == "reward"})
+
+
+def _wait_for_fast_loop(episode_log: str, sidecar: str,
+                        timeout_s: float = 30.0) -> None:
+    """Wait until the kernel's fast-loop worker has a trial row for every
+    rewarded trial in the log (or ``timeout_s`` passes)."""
+    from aios.memory.learner.store import LearnerStore
+    want = _rewarded_trials(episode_log)
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if os.path.exists(sidecar):
+            store = LearnerStore(sidecar)
+            try:
+                if len(store.list_trial_stats()) >= want:
+                    return
+            finally:
+                store.close()
+        time.sleep(0.5)
+
+
+def _check_fast_loop_replay(episode_log: str, sidecar: str,
+                            artifacts_dir: str, label: str
+                            ) -> Tuple[bool, str]:
+    """Replay the run's log into a fresh scratch sidecar and compare it
+    with the kernel's (online) one: identical fast-loop statistics."""
+    from aios.memory.learner.fast_loop import (
+        FastLoopConfig, read_episode_log, replay_events)
+    from aios.memory.learner.store import LearnerStore
+    from scripts.fast_loop import compare_sidecars
+    import yaml
+
+    if not os.path.exists(sidecar):
+        return False, f"no online sidecar at {sidecar}"
+    with open(CONFIG_PATH, encoding="utf-8") as fh:
+        mem = yaml.safe_load(fh).get("memory", {})
+    cfg = FastLoopConfig.from_config(mem)
+    replay_path = os.path.join(artifacts_dir,
+                               f"fast_loop_replay_{label}.sqlite")
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(replay_path + suffix):
+            os.remove(replay_path + suffix)
+    store = LearnerStore(replay_path)
+    try:
+        out = replay_events(read_episode_log(episode_log), store,
+                            config=cfg)
+    finally:
+        store.close()
+    equal, diff = compare_sidecars(sidecar, replay_path)
+    online = LearnerStore(sidecar)
+    try:
+        n_online = len(online.list_trial_stats())
+        bins = len(online.list_gate_bins())
+    finally:
+        online.close()
+    if not equal:
+        return False, (f"online != replay in {', '.join(diff)} "
+                       f"(online {n_online} trials, replay "
+                       f"{out['trials']})")
+    if n_online == 0:
+        return False, "no trials applied online (fast loop not running?)"
+    return True, (f"online == replay: {n_online} trials, {bins} gate "
+                  "bins")
+
+
 # --------------------------------------------------------------------------
 # Dry run
 # --------------------------------------------------------------------------
@@ -1037,7 +1134,7 @@ def dry_run(modes: List[str], probation_pass: bool = False) -> int:
         try:
             cfg = build_mode_config(
                 baseline, mode, sidecar_path="/tmp/smoke dry run.sqlite",
-                probation_band=band)
+                probation_band=band, fast_loop=True)
             _assert_config_consistent(cfg, mode)
             import yaml
             from aios.memory.learner.write_tiers import WriteTiersConfig
@@ -1049,6 +1146,9 @@ def dry_run(modes: List[str], probation_pass: bool = False) -> int:
             if band is not None and tiers.probation_band != band:
                 raise AssertionError(
                     f"probation_band={tiers.probation_band} (want {band})")
+            from aios.memory.learner.fast_loop import FastLoopConfig
+            if not FastLoopConfig.from_config(memory).enabled:
+                raise AssertionError("fast_loop.enabled was not set")
             print(f"[PASS] {label}: config builds and is consistent")
         except Exception as e:
             ok = False
@@ -1118,6 +1218,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--no-dataset", action="store_true",
                     help="let the harness generate its own synthetic "
                          "users instead of replaying the dataset")
+    ap.add_argument("--no-fast-loop", action="store_true",
+                    help="leave memory.gate_learner.fast_loop as the "
+                         "baseline has it (default: enable it in every "
+                         "mode and check online == replay)")
     ap.add_argument("--dry-run", action="store_true",
                     help="only validate the configs each mode would write")
     args = ap.parse_args(argv)
@@ -1157,7 +1261,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                        missing_facts_model=args.missing_facts_model,
                        label=label, probation_band=band,
                        interactions=interactions,
-                       dataset=dataset, split=args.split)
+                       dataset=dataset, split=args.split,
+                       fast_loop=not args.no_fast_loop)
         all_results[label] = res
         for check in CHECK_NAMES:
             r = res.get(check)

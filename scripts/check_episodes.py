@@ -32,6 +32,11 @@ to extend — add a function to ``_CHECKS``):
   judge score lie within the judge's ``[1, 5]`` range.
 * ``store_count_monotonic`` — within a single user's session the
   ``store_count`` never decreases (ordered by trial_id).
+* ``fast_loop`` (only with ``--fast-loop-sidecar``, Subtask 14) — every
+  trial with a ``reward`` event has a ``trial_stats`` row in the sidecar,
+  and the sidecar's fast-loop statistics equal a fresh replay of the log
+  (the full canonical snapshot when the sidecar holds only this run;
+  otherwise this run's trial rows).
 
 Exit code: 0 if every check passes, 1 if any fails.
 """
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -552,16 +558,78 @@ _CHECKS: List[tuple] = [
 
 
 # --------------------------------------------------------------------------
+def check_fast_loop(events: List[Dict[str, Any]], sidecar_path: str,
+                    namespace: Optional[str] = None,
+                    config=None) -> "tuple[bool, str]":
+    """The ``fast_loop`` invariant (Subtask 14): trial rows exist for
+    every rewarded trial and the sidecar equals a replay of the log."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from aios.memory.learner.fast_loop import FastLoopConfig, replay_events
+    from aios.memory.learner.store import LearnerStore
+
+    if not os.path.exists(sidecar_path):
+        return False, f"no sidecar at {sidecar_path}"
+    runs = sorted({e.get("run_id") for e in events if e.get("run_id")})
+    rewarded = {(e.get("run_id"), _norm_trial(e.get("trial_id")))
+                for e in events
+                if e.get("event") == "reward" and e.get("trial_id")
+                is not None}
+    cfg = config or FastLoopConfig()
+    online = LearnerStore(sidecar_path, namespace=namespace or "default")
+    try:
+        rows = {(t["run_id"], t["trial_id"])
+                for r in runs
+                for t in online.list_trial_stats(run_id=r)}
+        missing = sorted(rewarded - rows)
+        sidecar_runs = sorted({t["run_id"]
+                               for t in online.list_trial_stats()})
+        only_this = sidecar_runs == runs
+        offline = LearnerStore(":memory:", namespace=namespace or "default")
+        replay_events(events, offline, config=cfg)
+        if only_this:
+            a = online.fast_loop_snapshot()
+            b = offline.fast_loop_snapshot()
+            scope = "full snapshot"
+        else:
+            a = {"trials": [t for r in runs
+                            for t in online.list_trial_stats(run_id=r)]}
+            b = {"trials": [t for r in runs
+                            for t in offline.list_trial_stats(run_id=r)]}
+            scope = (f"trial rows only (sidecar holds {len(sidecar_runs)} "
+                     "runs)")
+        diff = [k for k in sorted(set(a) | set(b))
+                if json.dumps(a.get(k), sort_keys=True)
+                != json.dumps(b.get(k), sort_keys=True)]
+    finally:
+        online.close()
+    problems = []
+    if missing:
+        problems.append(f"{len(missing)} rewarded trial(s) without a "
+                        f"trial_stats row, e.g. {missing[:3]}")
+    if diff:
+        problems.append(f"online != replay ({scope}) in: "
+                        f"{', '.join(diff)}")
+    if problems:
+        return False, "; ".join(problems)
+    return True, (f"{len(rewarded)} rewarded trial(s) all have trial "
+                  f"rows; online == replay ({scope})")
+
+
 # Public API
 # --------------------------------------------------------------------------
 def check_events(
     events: List[Dict[str, Any]], mode: str, log_path: str = "<events>",
     expect_shadow: Optional[bool] = None,
+    fast_loop_sidecar: Optional[str] = None,
 ) -> CheckReport:
     """Run every invariant check over ``events`` for ``mode``.
 
     ``expect_shadow`` tells the ``write_tiers`` check whether the shadow
     store was on for the run (``None`` = infer from the log).
+    ``fast_loop_sidecar`` (the run's learner sidecar, fast loop on) adds
+    the ``fast_loop`` check.
 
     Returns a :class:`CheckReport`; ``report.ok`` is True iff all pass.
     """
@@ -577,15 +645,24 @@ def check_events(
         except Exception as exc:  # a check crash is a failure, not an abort
             passed, detail = False, f"check raised: {type(exc).__name__}: {exc}"
         report.add(name, passed, detail)
+    if fast_loop_sidecar is not None:
+        try:
+            passed, detail = check_fast_loop(events, fast_loop_sidecar)
+        except Exception as exc:
+            passed, detail = False, (
+                f"check raised: {type(exc).__name__}: {exc}")
+        report.add("fast_loop", passed, detail)
     return report
 
 
 def check_log(log_path: str, mode: str,
-              expect_shadow: Optional[bool] = None) -> CheckReport:
+              expect_shadow: Optional[bool] = None,
+              fast_loop_sidecar: Optional[str] = None) -> CheckReport:
     """Load ``log_path`` and run :func:`check_events`."""
     events = load_events(log_path)
     return check_events(events, mode, log_path=log_path,
-                        expect_shadow=expect_shadow)
+                        expect_shadow=expect_shadow,
+                        fast_loop_sidecar=fast_loop_sidecar)
 
 
 def format_report(report: CheckReport) -> str:
@@ -605,11 +682,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--shadow", choices=("on", "off"), default=None,
                     help="whether the shadow store was on for the run "
                          "(default: infer from the log)")
+    ap.add_argument("--fast-loop-sidecar", default=None,
+                    help="the run's learner sidecar (fast loop on): adds "
+                         "the fast_loop check")
     args = ap.parse_args(argv)
 
     report = check_log(
         args.log, args.mode,
-        expect_shadow=None if args.shadow is None else args.shadow == "on")
+        expect_shadow=None if args.shadow is None else args.shadow == "on",
+        fast_loop_sidecar=args.fast_loop_sidecar)
     print(format_report(report))
     return 0 if report.ok else 1
 
