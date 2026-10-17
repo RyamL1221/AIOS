@@ -12,8 +12,12 @@ SUBCOMMANDS:
     list                       Show every namespace present in the file.
     summarize [--namespace N]  Row counts per table, the latest snapshot,
                                shadow-memory counts by reason and
-                               memory_type, and tier counts for one
-                               namespace (default from config).
+                               memory_type, tier counts, and the fast-loop
+                               statistics (Subtask 14): top / bottom
+                               memories by corrected usage, the fact-type
+                               table, per-gate bin tables (bins with
+                               n >= --min-n) and misses by category, for
+                               one namespace (default from config).
     reset --namespace N --confirm
                                Delete ALL rows for namespace N. Refuses
                                to run without --confirm.
@@ -128,7 +132,192 @@ def cmd_summarize(args: argparse.Namespace) -> int:
     if tiers:
         print("  tracked tiers     : "
               + ", ".join(f"{t}={n}" for t, n in tiers.items()))
+    store = LearnerStore(path, namespace=ns)
+    try:
+        for line in fast_loop_report(store, ns, _fast_loop_config(),
+                                     min_n=args.min_n, top=args.top):
+            print(line)
+    finally:
+        store.close()
     return 0
+
+
+def _fast_loop_config():
+    from aios.memory.learner.fast_loop import FastLoopConfig
+
+    try:
+        from aios.config.config_manager import config as global_config
+
+        mem = global_config.config.get("memory", {}) or {}
+    except Exception:
+        mem = {}
+    return FastLoopConfig.from_config(mem)
+
+
+def _iv(est) -> str:
+    """'0.42 [0.31, 0.55]' or '-' when there is no evidence."""
+    if est.p is None:
+        return "-"
+    return f"{est.p:.2f} [{est.lo:.2f}, {est.hi:.2f}]"
+
+
+def fast_loop_report(store, namespace, cfg, min_n: int = 5,
+                     top: int = 5, discounted: bool = False):
+    """Lines of the fast-loop section of ``summarize`` (Subtask 14).
+
+    Usage rates are corrected for labeler noise (FPR / FNR per memory
+    type from ``cfg``); intervals are 90% credible intervals; ``n`` is
+    the evidence behind each rate. Bin tables list bins with total
+    count >= ``min_n``.
+    """
+    from aios.memory.learner.estimators import (
+        bin_miss_rate, bin_usage, fact_type_usage, memory_usage,
+        novelty_later_used,
+    )
+    from aios.memory.learner.store import FL_MICRO
+
+    out = []
+    trials = store.list_trial_stats(namespace=namespace)
+    if not trials:
+        out.append("  fast loop         : (no trials applied)")
+        return out
+    runs = sorted({t["run_id"] for t in trials})
+    out.append(f"  fast loop         : {len(trials)} trial(s) in "
+               f"{len(runs)} run(s): {', '.join(runs)}")
+    if discounted:
+        out.append("    (discounted counts)")
+
+    # Memories by corrected usage.
+    mems = []
+    for row in store.list_fl_memories(namespace=namespace):
+        est = memory_usage(row, cfg, discounted=discounted)
+        if est.p is not None:
+            mems.append((est, row))
+    mems.sort(key=lambda x: (-x[0].p, -x[0].n, x[1]["memory_id"]))
+    out.append(f"  memories by corrected usage ({len(mems)} with labels; "
+               "rate [90% interval], n labels, observed rate):")
+    hdr = (f"    {'memory':10s} {'type':12s} {'fact_type':20s} "
+           f"{'n':>4s} {'obs':>5s}  corrected           misses")
+    shown = mems[:top] + ([None] if len(mems) > 2 * top else []) + (
+        mems[-top:] if len(mems) > top else [])
+    if len(mems) <= 2 * top:
+        shown = mems
+    out.append(hdr)
+    for item in shown:
+        if item is None:
+            out.append("    ...")
+            continue
+        est, row = item
+        misses = ",".join(f"{k}={v}" for k, v in
+                          sorted(row["fl_misses"].items())) or "-"
+        out.append(
+            f"    {row['memory_id'][:10]:10s} "
+            f"{(row['memory_type'] or '?')[:12]:12s} "
+            f"{(row['fact_type'] or '?')[:20]:20s} {est.n:4.0f} "
+            f"{est.p_obs:5.2f}  {_iv(est):19s} {misses}")
+
+    # Fact types.
+    facts = store.list_fact_type_stats(namespace=namespace)
+    facts = [f for f in facts if any(f.get(c) for c in (
+        "admits", "rejects", "updates", "noops", "injected"))]
+    if facts:
+        out.append("  fact types (adm/rej/upd/noop, probation "
+                   "adm/prom/exp, write-gate misses raw/weighted, "
+                   "injected, used/unused, corrected usage):")
+        for f in facts:
+            est = fact_type_usage(f, cfg, discounted=discounted)
+            out.append(
+                f"    {f['llm_core'][:14]:14s} {f['fact_type'][:24]:24s} "
+                f"{f['admits']}/{f['rejects']}/{f['updates']}/"
+                f"{f['noops']}  p {f['probation_admits']}/"
+                f"{f['probation_promotions']}/{f['probation_expiries']}  "
+                f"wg {f['write_gate_misses']}/"
+                f"{f['write_gate_misses_w'] / FL_MICRO:.2f}  "
+                f"inj {f['injected']}  "
+                f"{f['labeled_used']}/{f['labeled_unused']}  {_iv(est)}")
+
+    def _n(row, cols):
+        src = row["discounted"] if discounted else row
+        return sum(float(src.get(c, 0) or 0) for c in cols)
+
+    width = cfg.bin_width
+    for gate, cols in (
+        ("retrieval", ("kept_used", "kept_unused", "kept_not_injected",
+                       "dropped")),
+        ("novelty", ("admitted", "rejected")),
+        ("redundancy", ("dropped",)),
+    ):
+        rows = [r for r in store.list_gate_bins(gate=gate,
+                                                namespace=namespace)
+                if _n(r, cols) >= min_n]
+        if not rows:
+            out.append(f"  {gate + ' bins':18s}: (none with n >= {min_n})")
+            continue
+        if gate == "retrieval":
+            out.append(f"  retrieval bins (similarity; n >= {min_n}): "
+                       "bin, kept used/unused/not-injected, dropped, "
+                       "dropped-then-missed raw/weighted, corrected usage "
+                       "of kept, weighted miss rate of dropped")
+        elif gate == "novelty":
+            out.append(f"  novelty bins (max_sim; n >= {min_n}): bin, "
+                       "admitted, later used / never used, rejected, "
+                       "rejected-then-missed raw/weighted, later-used "
+                       "rate (uncorrected), weighted miss rate of rejected")
+        else:
+            out.append(f"  redundancy bins (pair cosine; n >= {min_n}): "
+                       "bin, dropped, dropped-then-missed raw/weighted, "
+                       "weighted miss rate")
+        group = None
+        for r in rows:
+            if (r["llm_core"], r["memory_type"]) != group:
+                group = (r["llm_core"], r["memory_type"])
+                out.append(f"    [{group[0] or '?'} / "
+                           f"{group[1] or '(no type)'}]")
+            lo = r["bin"] * width
+            label = f"{lo:.2f}-{lo + width:.2f}"
+            miss = bin_miss_rate(r, discounted=discounted)
+            if gate == "retrieval":
+                use = bin_usage(r, cfg, discounted=discounted)
+                out.append(
+                    f"      {label}  {r['kept_used']}/{r['kept_unused']}/"
+                    f"{r['kept_not_injected']}  drop {r['dropped']}  "
+                    f"dtm {r['dropped_then_missed']}/"
+                    f"{r['dropped_then_missed_w'] / FL_MICRO:.2f}  "
+                    f"use {_iv(use)} (n {use.n:.0f})  "
+                    f"miss {_iv(miss)}")
+            elif gate == "novelty":
+                later = novelty_later_used(r, discounted=discounted)
+                out.append(
+                    f"      {label}  adm {r['admitted']}  "
+                    f"{r['admitted_later_used']}/{r['admitted_never_used']}"
+                    f"  rej {r['rejected']}  rtm "
+                    f"{r['rejected_then_missed']}/"
+                    f"{r['rejected_then_missed_w'] / FL_MICRO:.2f}  "
+                    f"later-used {_iv(later)}  miss {_iv(miss)}")
+            else:
+                out.append(
+                    f"      {label}  drop {r['dropped']}  dtm "
+                    f"{r['dropped_then_missed']}/"
+                    f"{r['dropped_then_missed_w'] / FL_MICRO:.2f}  "
+                    f"miss {_iv(miss)}")
+
+    # Misses by attribution and by fact category, raw vs weighted.
+    raw, wtd = {}, {}
+    for t in trials:
+        for k, v in t["misses"].items():
+            raw[k] = raw.get(k, 0) + v
+        for k, v in t["misses_w"].items():
+            wtd[k] = wtd.get(k, 0) + v
+    if raw:
+        for prefix, title in (("attr:", "by attribution"),
+                              ("fact:", "by fact category")):
+            keys = sorted(k for k in raw if k.startswith(prefix))
+            out.append(f"  misses {title} (raw / weighted): " + ", ".join(
+                f"{k[len(prefix):]} {raw[k]}/{wtd.get(k, 0) / FL_MICRO:.2f}"
+                for k in keys))
+    else:
+        out.append("  misses            : (none)")
+    return out
 
 
 def cmd_reset(args: argparse.Namespace) -> int:
@@ -181,6 +370,14 @@ def main() -> int:
     p_sum.add_argument(
         "--namespace", default=None,
         help="Namespace (default: memory.gate_learner.namespace).",
+    )
+    p_sum.add_argument(
+        "--min-n", type=int, default=5,
+        help="Fast-loop bin tables list bins with n >= this (default 5).",
+    )
+    p_sum.add_argument(
+        "--top", type=int, default=5,
+        help="Top / bottom memories by corrected usage (default 5).",
     )
 
     p_reset = sub.add_parser(
