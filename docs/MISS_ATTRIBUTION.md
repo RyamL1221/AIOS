@@ -442,3 +442,18 @@ dropped.
 - `scripts/episodes.py` — offline fold + per-category miss counts.
 - `scripts/miss_attribution_spotcheck.py` — the seeded spot-check table.
 - `scripts/check_episodes.py` — the `miss_events` invariant.
+
+## Subtask 14 correction: redundancy drops
+
+The retrieval event's `kept_ids` are taken after both retrieve gates
+(similarity, then redundancy), not after the similarity gate alone. A
+candidate dropped by the redundancy gate was therefore treated as
+dropped by the similarity gate, and a fact lost there was attributed
+`retrieval_gate`. `attribute_misses` now adds the injection event's
+`redundancy_drops` to the similarity-kept set, so such a fact is
+`injection_gate`. This only affects runs where the redundancy gate ran
+(static / linucb); `miss` events written before Subtask 14 keep the old
+label (the fast loop counts a `retrieval_gate` miss on a redundancy
+drop in the redundancy bin). Test:
+`test_miss_attribution.py::AttributionCategoryTest::test_redundancy_drop_is_injection_gate`.
+
