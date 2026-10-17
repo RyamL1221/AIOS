@@ -380,6 +380,32 @@ class UpdateRuleTest(unittest.TestCase):
         self.assertEqual(trial["misses"]["fact:profile_style"], 1)
         self.assertEqual(trial["misses_w"]["fact:profile_style"], 0)
 
+    def test_redundancy_drop_is_not_a_similarity_drop(self):
+        # As logged: kept_ids exclude the redundancy drop r1.
+        missing = [("f1", "task_project", "retrieval_gate", "r1")]
+        self.apply([
+            _write(0, "k1", "task_context", max_sim=0.0),
+            _write(0, "r1", "task_context", max_sim=0.0),
+            _retrieval(0, [("k1", 0.8), ("r1", 0.7)], kept=["k1"]),
+            _injection(0, ["k1"], drops=[{"dropped_id": "r1",
+                                          "kept_id": "k1",
+                                          "similarity": 0.91}]),
+            _reward(0, missing),
+            *_misses(0, missing),
+        ])
+        b = _bin(self.store, "retrieval", "task_context", 35)
+        self.assertEqual((b["dropped"], b["kept_not_injected"],
+                          b["dropped_then_missed"]), (0, 1, 0))
+        red = _bin(self.store, "redundancy", "task_context", 45)
+        # An old-log retrieval_gate label on a redundancy drop counts in
+        # the redundancy bin.
+        self.assertEqual((red["dropped"], red["dropped_then_missed"]),
+                         (1, 1))
+        hist = [h for h in self.store.fast_loop_snapshot()["history"]
+                if h["counter"] == "dropped" and h["tbl"] == "bin"
+                and '"retrieval"' in h["row_key"]]
+        self.assertEqual(hist, [])
+
     def test_duplicates_do_not_double_count(self):
         events = [_write(0, "p", max_sim=0.1),
                   _retrieval(0, [("p", 0.7)], ["p"]),

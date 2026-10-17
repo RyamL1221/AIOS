@@ -573,10 +573,6 @@ def _on_injection(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
         injected))
     ctx.trial_inc("injected_count", len(injected))
     ctx.trial_inc("block_tokens", int(e.get("memory_block_tokens") or 0))
-    injected_set = set(injected)
-    for mid, (b, mt, kept, core) in sorted(ctx.index["cand"].items()):
-        if kept and mid not in injected_set:
-            ctx.bin(GATE_RETRIEVAL, core, mt, b, "kept_not_injected")
     core = e.get("llm_core") or ctx.core
     for d in e.get("redundancy_drops") or []:
         if not isinstance(d, dict):
@@ -589,6 +585,19 @@ def _on_injection(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
         mt = ctx.meta(dropped)["memory_type"]
         ctx.bin(GATE_REDUNDANCY, core, mt, b, "dropped")
         ctx.index["red"][dropped] = [b, mt, core]
+        # The retrieval event's kept_ids are taken after BOTH retrieve
+        # gates, so the retrieval handler counted this candidate as a
+        # similarity drop. It passed the similarity gate: undo the drop;
+        # the loop below counts it as kept but not injected.
+        cand = ctx.index["cand"].get(dropped)
+        if cand is not None and not cand[2]:
+            ctx.bin(GATE_RETRIEVAL, cand[3], cand[1], cand[0], "dropped",
+                    -1)
+            cand[2] = True
+    injected_set = set(injected)
+    for mid, (b, mt, kept, core) in sorted(ctx.index["cand"].items()):
+        if kept and mid not in injected_set:
+            ctx.bin(GATE_RETRIEVAL, core, mt, b, "kept_not_injected")
 
 
 def _on_usage(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
@@ -670,15 +679,17 @@ def _on_miss(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
         return
     ctx.mem(matched, "miss:" + attribution)
     ctx.mem(matched, "missw:" + attribution, micro)
-    if attribution == ATTR_RETRIEVAL_GATE:
+    red = ctx.index["red"].get(matched)
+    if attribution == ATTR_RETRIEVAL_GATE and red is None:
         cand = ctx.index["cand"].get(matched)
         if cand is not None and not cand[2]:
             b, mt, _, core = cand
             ctx.bin(GATE_RETRIEVAL, core, mt, b, "dropped_then_missed")
             ctx.bin(GATE_RETRIEVAL, core, mt, b, "dropped_then_missed_w",
                     micro)
-    elif attribution == ATTR_INJECTION_GATE:
-        red = ctx.index["red"].get(matched)
+    elif attribution in (ATTR_INJECTION_GATE, ATTR_RETRIEVAL_GATE):
+        # A redundancy drop (logs from before the attribution fix call
+        # it retrieval_gate).
         if red is not None:
             b, mt, core = red
             ctx.bin(GATE_REDUNDANCY, core, mt, b, "dropped_then_missed")

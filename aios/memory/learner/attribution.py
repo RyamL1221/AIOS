@@ -247,10 +247,22 @@ def _injected_from_events(trial_events: List[Dict[str, Any]]):
 
 
 def _candidates_from_events(trial_events: List[Dict[str, Any]]):
-    """[(id, text)] + the kept_ids set from the retrieval event(s)."""
+    """[(id, text)] + the ids that survived the SIMILARITY gate.
+
+    The retrieval event's ``kept_ids`` are taken after both retrieve
+    gates (similarity, then redundancy), so a redundancy drop is not in
+    them. It did pass the similarity gate: the injection event's
+    ``redundancy_drops`` add it back (Subtask 14; before, a fact lost to
+    the redundancy gate was attributed ``retrieval_gate``).
+    """
     cands = []
     kept: set = set()
     for e in trial_events:
+        if e.get("event") == "injection":
+            for d in e.get("redundancy_drops") or []:
+                if isinstance(d, dict) and d.get("dropped_id"):
+                    kept.add(d["dropped_id"])
+            continue
         if e.get("event") != "retrieval":
             continue
         for c in e.get("candidates") or []:
@@ -424,7 +436,8 @@ def attribute_misses(
     candidates, kept_ids = _candidates_from_events(trial_events)
     # Split the non-injected candidates into two DISJOINT buckets so the
     # injection_gate / retrieval_gate ladder steps don't overlap:
-    #   injection_gate — SURVIVED the similarity gate (id in kept_ids) but
+    #   injection_gate — SURVIVED the similarity gate (id in kept_ids,
+    #     which includes redundancy drops) but
     #     was still not injected (dropped by the redundancy gate or the
     #     max_memories / token-budget limit).
     #   retrieval_gate — the similarity gate DROPPED it (id not in

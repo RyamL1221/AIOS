@@ -87,6 +87,25 @@ class AttributionCategoryTest(unittest.TestCase):
         a = self._attr_one(trial, [], _fact("1", "T_SIM"))
         self.assertEqual(a.attribution, "retrieval_gate")
 
+    def test_redundancy_drop_is_injection_gate(self):
+        # The retrieval event's kept_ids are taken after BOTH retrieve
+        # gates, so a redundancy drop is missing from them; the injection
+        # event's redundancy_drops says it passed the similarity gate.
+        trial = [
+            {"event": "retrieval",
+             "candidates": [{"id": "m_keep", "text": "T_KEEP"},
+                            {"id": "m_dup", "text": "T_DUP"}],
+             "kept_ids": ["m_keep"]},
+            {"event": "injection",
+             "injected": [{"id": "m_keep", "text": "T_KEEP"}],
+             "redundancy_drops": [{"dropped_id": "m_dup",
+                                   "kept_id": "m_keep",
+                                   "similarity": 0.91}]},
+        ]
+        a = self._attr_one(trial, [], _fact("1", "T_DUP"))
+        self.assertEqual(a.attribution, "injection_gate")
+        self.assertEqual(a.matched_memory_id, "m_dup")
+
     def test_retrieval_miss(self):
         # A STORED (admitted) memory that was not among the candidates.
         trial = [
