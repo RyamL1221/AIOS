@@ -892,6 +892,40 @@ only, off by default. Full write-up `docs/FAST_LOOP.md`.
   now pins novelty 0.6 (AIOS `b8187e2`). Config baseline hash (winners, labeler v2, pm_v1
   weights): `b499756713907e54d8dc02953aa1311b51220bf0aaef36d221241186f6e3f5e4`.
 
+## Subtask 16 (in progress): batch loop
+
+Steps 1-5 (per-memory-type static thresholds, headroom runs, batch-loop
+framework and learner mode, closed-loop simulation tests, harness method
+and smoke learner mode) are in `docs/BATCH_LOOP.md` and
+`docs/HEADROOM.md`; the outcome is recorded at the close.
+
+**Guardrail defaults changed (review decision).** The batch-loop
+guardrail defaults are now `guard_window` 40, `reference_window` 80,
+`epsilon` 0.25 (`guard_level` 0.9), in the code
+(`BatchLoopConfig`) and `config.yaml.example` (`config.yaml` synced
+after the headroom run). Measured in the closed-loop simulator with
+pm_v1-like reward noise (SD ~0.5), 50 seeds:
+
+| Guardrail (level 0.9 unless noted) | False rollback (no-effect changes) | True loss 0.45 caught | True loss 0.2 caught |
+|---|---|---|---|
+| **40 vs 80 trials, epsilon 0.25 (defaults)** | **0.114** (325 decisions) | 1.000 | 0.805 |
+| 20 vs 20, epsilon 0.15 (first defaults) | 0.668 (581) | 1.000 | 0.916 |
+| 20 vs 20, epsilon 0.15, level 0.8 | 0.540 (630) | | |
+| 20 vs 20, epsilon 0.3 | 0.299 (739) | | |
+| 60 vs 100, epsilon 0.15, level 0.8 | 0.205 (195) | | |
+
+Trade-off: a **0.25-point non-inferiority margin** (a change costing up
+to ~0.25 of mean judge score can be accepted; 0.2 losses are caught 81%
+rather than 92% of the time), and **about two batches per evaluated
+change** (40 non-exploration trials under the change; the first
+proposal, and the first after each verdict, waits for 80 trials under
+the accepted settings). A 48-trial pm_v1 run per model cannot reach a
+guardrail decision. `FalseRollbackTest` pins the defaults at or below
+0.15 and the first defaults above 0.5. Two fixes the longer windows
+needed: settings replaced by an accepted empty-range move stay in the
+reference window, and a sparse range whose discounted evidence is below
+`min_evidence` uses its raw counts.
+
 ## Tags (subtask → final commit)
 
 Annotated tags, not pushed. Each AIOS tag is anchored on its subtask's

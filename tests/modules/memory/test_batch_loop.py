@@ -57,7 +57,7 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(c.enabled)
         self.assertEqual((c.batch_size, c.guard_window, c.ref_window,
                           c.epsilon, c.explore_rate, c.cooldown),
-                         (20, 20, 20, 0.15, 0.05, 3))
+                         (20, 40, 80, 0.25, 0.05, 3))
         c = BatchLoopConfig.from_config({"gate_learner": {"batch_loop": {
             "enabled": True, "batch_size": 10, "reference_window": 40}}})
         self.assertEqual((c.batch_size, c.ref_window), (10, 40))
@@ -367,7 +367,8 @@ class BatchCycleTest(unittest.TestCase):
         self.param = ("similarity", "m", "conversation")
 
     def _loop(self, proposer, **kw):
-        cfg = _cfg(batch_size=10, guard_window=10, cooldown=2, **kw)
+        cfg = _cfg(batch_size=10, guard_window=10, reference_window=10,
+                   cooldown=2, **kw)
         return BatchLoop(self.store, cfg, self.fl, self.settings,
                          proposer=proposer,
                          emit=lambda **f: self.events.append(f))

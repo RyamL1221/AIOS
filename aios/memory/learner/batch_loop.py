@@ -143,9 +143,13 @@ class BatchLoopConfig:
     max_step: float = 0.1
     max_drop_usage: float = 0.1
     max_drop_miss: float = 0.05
-    guard_window: int = 20
-    reference_window: Optional[int] = None
-    epsilon: float = 0.15
+    # Guardrail defaults (Subtask 16 review): 40 trials under a change vs
+    # 80 under the accepted settings, 0.25-point margin. At pm_v1 reward
+    # noise this rolls back ~11% of no-effect changes (20 vs 20 / 0.15:
+    # ~67%); see docs/BATCH_LOOP.md.
+    guard_window: int = 40
+    reference_window: Optional[int] = 80
+    epsilon: float = 0.25
     guard_level: float = 0.9
     cooldown: int = 3
     explore_rate: float = 0.05
@@ -346,12 +350,14 @@ class GateEstimates:
             if m.get("fl_admit_llm_core") == llm_core
             and m.get("fl_admit_bin") is not None]
 
-    def _count(self, row: Dict[str, Any], name: str) -> float:
+    def _count(self, row: Dict[str, Any], name: str,
+               raw: bool = False) -> float:
         # Novelty bins get at most one write per trial, so their
         # discounted counts (x gamma per trial of the core) can never
         # reach ``min_evidence`` in a 0.1-wide range: novelty evidence
         # uses raw counts (as its usage from memory rows does).
-        if not self.cfg.discounted or row.get("gate") == GATE_NOVELTY:
+        if raw or not self.cfg.discounted or row.get(
+                "gate") == GATE_NOVELTY:
             return float(row.get(name) or 0)
         d = row.get("discounted") or {}
         age = max(0, self.clock - int(row.get("d_clock") or self.clock))
@@ -367,6 +373,27 @@ class GateEstimates:
     def _pool(self, gate: str, memory_type: Optional[str], lo: float,
               hi: float, names: Sequence[str]) -> Tuple[List[float],
                                                          List[int]]:
+        """Pooled counts; discounted, unless the discounted evidence
+        (first counter pair's sum) is below ``min_evidence``: a sparse
+        range then uses its all-time raw counts, so it cannot stay
+        undecidable for ever (``self.last_raw`` tells which)."""
+        totals, bins = self._pool_counts(gate, memory_type, lo, hi, names,
+                                         raw=False)
+        self.last_raw = not self.cfg.discounted or gate == NOVELTY
+        if not self.last_raw and self._evidence(names, totals) < (
+                self.cfg.min_evidence):
+            totals, bins = self._pool_counts(gate, memory_type, lo, hi,
+                                             names, raw=True)
+            self.last_raw = True
+        return totals, bins
+
+    @staticmethod
+    def _evidence(names, totals) -> float:
+        if names[0] in ("kept_used", "admitted_later_used"):
+            return totals[0] + totals[1]
+        return totals[0]           # dropped / rejected
+
+    def _pool_counts(self, gate, memory_type, lo, hi, names, raw):
         bins = self.bins_in(lo, hi)
         totals = [0.0] * len(names)
         bgate = BIN_GATE[gate]
@@ -376,7 +403,7 @@ class GateEstimates:
             if memory_type is not None and mt != memory_type:
                 continue
             for i, n in enumerate(names):
-                totals[i] += self._count(row, n)
+                totals[i] += self._count(row, n, raw=raw)
         return totals, bins
 
     def usage(self, gate: str, memory_type: Optional[str], lo: float,
@@ -395,6 +422,7 @@ class GateEstimates:
             return corrected_usage_rate(used, unused, fpr, fnr,
                                         self.cfg.level), bins
         if gate == NOVELTY:
+            self.last_raw = True
             bins = self.bins_in(lo, hi)
             used = unused = 0.0
             for m in self.admits:
@@ -439,11 +467,12 @@ class GateEstimates:
 
 
 def _ev(kind: str, est: Estimate, lo: float, hi: float,
-        bins: List[int]) -> Dict[str, Any]:
+        bins: List[int], raw: bool = False) -> Dict[str, Any]:
     r = lambda x: None if x is None else round(float(x), 6)
     return {"kind": kind, "n": r(est.n), "p": r(est.p), "lo": r(est.lo),
             "hi": r(est.hi), "range": [r(lo), r(hi)],
-            "bins": [bins[0], bins[-1]] if bins else []}
+            "bins": [bins[0], bins[-1]] if bins else [],
+            "counts": "raw" if raw else "discounted"}
 
 
 def _empty_ev(n_seen: float, lo: float, hi: float,
@@ -544,7 +573,7 @@ class GenericProposer(Proposer):
                 m, bins = est.miss(gate, mtype, lo, t)
                 if self._supported_miss(m):
                     return (clamp(snap(lo, self.width)), "loosen",
-                            _ev("miss", m, lo, t, bins))
+                            _ev("miss", m, lo, t, bins, est.last_raw))
             return self._tighten(est, gate, mtype, t, self._edges(
                 t + _EPS, t + step), lambda new: (t, new))
         if gate == NOVELTY:
@@ -553,7 +582,8 @@ class GenericProposer(Proposer):
                 m, bins = est.miss(gate, mtype, t, hi)
                 if self._supported_miss(m):
                     return (looser_value(gate, t, step, self.width),
-                            "loosen", _ev("miss", m, t, hi, bins))
+                            "loosen",
+                            _ev("miss", m, t, hi, bins, est.last_raw))
             top = BIN_TOP if t >= OPEN - _EPS else t
             return self._tighten(est, gate, mtype, t, list(reversed(
                 self._edges(max(0.0, t - step), t - _EPS))),
@@ -577,7 +607,8 @@ class GenericProposer(Proposer):
                 continue
             u, bins = est.usage(gate, mtype, lo, hi)
             if self._supported_usage(u):
-                best = (new, "tighten", _ev("usage", u, lo, hi, bins))
+                best = (new, "tighten",
+                        _ev("usage", u, lo, hi, bins, est.last_raw))
         return best
 
     def _redundancy(self, est, t, step):
@@ -587,7 +618,7 @@ class GenericProposer(Proposer):
             if self._supported_miss(m):
                 return (looser_value(REDUNDANCY, t, step, self.width),
                         "loosen",
-                        _ev("miss", m, t, hi, bins))
+                        _ev("miss", m, t, hi, bins, est.last_raw))
         return None
 
 
@@ -717,7 +748,7 @@ class BatchLoop:
         st = self.store.bl_state(core, namespace=self.ns)
         if st is None:
             st = {"version": 0, "batch_index": 0, "pending": None,
-                  "cooldowns": {}, "accepted_hash": None}
+                  "cooldowns": {}, "accepted_hashes": []}
         return st
 
     def _window(self, trials, versions_ok: Callable[[int], bool],
@@ -751,7 +782,7 @@ class BatchLoop:
                                           namespace=self.ns) is None:
             # First batch of this core: record its initial settings.
             new_versions[int(st["version"])] = cur_keys
-            st["accepted_hash"] = _settings_hash(cur_keys)
+            st["accepted_hashes"] = [_settings_hash(cur_keys)]
             history.append({"kind": "init", "version": int(st["version"]),
                             "settings": cur_keys, "core_clock": clock,
                             "batch_index": bidx})
@@ -776,7 +807,7 @@ class BatchLoop:
             else:
                 post = post[: cfg.guard_window]
                 ref = self._window(
-                    trials, lambda v: vhash(v) == pending["from_hash"],
+                    trials, lambda v: vhash(v) in pending["from_hashes"],
                     max_clock=int(pending["applied_clock"]))
                 ref = ref[-cfg.ref_window:]
                 guard = guardrail(
@@ -786,7 +817,7 @@ class BatchLoop:
                 param = tuple(pending["parameter"])
                 if guard["accept"]:
                     status = "accepted"
-                    st["accepted_hash"] = _settings_hash(cur_keys)
+                    st["accepted_hashes"] = [_settings_hash(cur_keys)]
                     history.append({
                         "kind": "accept", "proposal_id": pending["id"],
                         "parameter": list(param),
@@ -804,7 +835,8 @@ class BatchLoop:
                     cur_keys[param_key(param)] = restore
                     new_versions[new_version] = cur_keys
                     st["version"] = new_version
-                    st["accepted_hash"] = _settings_hash(cur_keys)
+                    # The restored settings are the accepted ones.
+                    st["accepted_hashes"] = list(pending["from_hashes"])
                     st.setdefault("cooldowns", {})[param_key(param)] = (
                         bidx + cfg.cooldown)
                     history.append({
@@ -853,7 +885,7 @@ class BatchLoop:
                     candidates.append((p, d))
             if candidates:
                 ref_n = len(self._window(
-                    trials, lambda v: vhash(v) == st["accepted_hash"]))
+                    trials, lambda v: vhash(v) in st["accepted_hashes"]))
                 if ref_n < cfg.ref_window:
                     for _, d in candidates:
                         d["reason"] = (f"reference window has {ref_n} < "
@@ -869,7 +901,7 @@ class BatchLoop:
                     changes[p.parameter] = (
                         None if abs(p.new_value - init) <= _EPS
                         else p.new_value)
-                    from_hash = st["accepted_hash"]
+                    from_hashes = list(st["accepted_hashes"])
                     cur_keys = dict(cur_keys)
                     cur_keys[param_key(p.parameter)] = p.new_value
                     new_versions[new_version] = cur_keys
@@ -885,7 +917,11 @@ class BatchLoop:
                         # Drops nothing the gate has ever scored: accept
                         # at once, no guardrail window.
                         auto_accepted = applied_id
-                        st["accepted_hash"] = _settings_hash(cur_keys)
+                        # Drops nothing, so trials under the settings it
+                        # replaces still describe the accepted behavior:
+                        # they stay in the reference window.
+                        st["accepted_hashes"].append(
+                            _settings_hash(cur_keys))
                         history.append({
                             "kind": "accept", "proposal_id": applied_id,
                             "parameter": list(p.parameter),
@@ -901,7 +937,7 @@ class BatchLoop:
                             "old_value": p.old_value,
                             "new_value": p.new_value,
                             "version": new_version, "applied_clock": clock,
-                            "from_hash": from_hash}
+                            "from_hashes": from_hashes}
                         status = ("proposed" if status in ("idle",)
                                   else status + "+proposed")
             elif status == "idle":

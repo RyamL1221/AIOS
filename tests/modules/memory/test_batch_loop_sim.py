@@ -138,7 +138,11 @@ class HarmfulProposerTest(unittest.TestCase):
                     self.assertTrue(all(
                         p["reason"] == "parameter on cooldown"
                         for p in e["proposals"]))
-            self.assertEqual(store.bl_settings(), {})
+            # Back to the initial value, unless a harmful change is
+            # pending when the run ends.
+            self.assertEqual(store.bl_settings(), (
+                {("similarity", "sim-model", "profile"): 0.5}
+                if pending else {}))
 
 
 class _Neutral(Proposer):
@@ -175,21 +179,21 @@ def false_rollback_rate(cfg, seeds=50, rounds=100):
 class FalseRollbackTest(unittest.TestCase):
     """Reward noise like pm_v1's (per-trial SD ~0.45-0.5)."""
 
-    def test_default_guardrail_rolls_back_most_null_changes(self):
-        # Spec defaults: guard_window 20 vs 20, epsilon 0.15, one-sided
-        # 90% bound. Recorded: 0.65 over 50 seeds (docs/BATCH_LOOP.md).
+    def test_default_guardrail_bounds_false_rollbacks(self):
+        # Defaults: 40 vs 80 trials, epsilon 0.25, one-sided 90% bound.
+        # Recorded 0.114 over 325 decisions (docs/BATCH_LOOP.md).
         rate, n = false_rollback_rate(_cfg(explore_rate=0.0, cooldown=0))
-        self.assertGreater(n, 300)
-        self.assertLess(rate, 0.75)
-        self.assertGreater(rate, 0.5)
-
-    def test_wider_windows_bound_false_rollbacks(self):
-        # 40 vs 80 trials, epsilon 0.25: recorded 0.13 (bound 0.2).
-        rate, n = false_rollback_rate(_cfg(
-            explore_rate=0.0, cooldown=0, guard_window=40,
-            reference_window=80, epsilon=0.25))
         self.assertGreater(n, 150)
-        self.assertLess(rate, 0.2)
+        self.assertLessEqual(rate, 0.15)
+
+    def test_narrow_windows_roll_back_most_null_changes(self):
+        # The first defaults, 20 vs 20 trials and epsilon 0.15: recorded
+        # 0.668 over 581 decisions; why the defaults changed.
+        rate, n = false_rollback_rate(_cfg(
+            explore_rate=0.0, cooldown=0, guard_window=20,
+            reference_window=20, epsilon=0.15))
+        self.assertGreater(n, 300)
+        self.assertGreater(rate, 0.5)
 
 
 class ExplorationTest(unittest.TestCase):
@@ -236,13 +240,13 @@ class ChangePointTest(unittest.TestCase):
 
     def test_readapts_after_the_useful_range_widens(self):
         # Conversation memories become useful from similarity 0.25 (was
-        # 0.5) at trial 600; the learner loosens back.
+        # 0.5) at trial 900; the learner loosens back.
         res = run_closed_loop(
-            ClosedLoopConfig(seed=5, n_users=4, n_rounds=300, max_inject=40,
-                             change_points=((600, "conversation", 0.25),)),
+            ClosedLoopConfig(seed=5, n_users=4, n_rounds=375, max_inject=40,
+                             change_points=((900, "conversation", 0.25),)),
             _cfg(), OPEN_STATIC)
         traj = res.settings_trajectory
-        at_change = [s for c, s in traj if c <= 600][-1]
+        at_change = [s for c, s in traj if c <= 900][-1]
         self.assertGreaterEqual(at_change["similarity|conversation"], 0.4)
         self.assertLessEqual(abs(_value(res, "similarity|conversation")
                                  - 0.25), 0.1)

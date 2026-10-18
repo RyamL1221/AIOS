@@ -152,9 +152,11 @@ memory:
     # (usage upper bound <= max_drop_usage to tighten, weighted miss
     # lower bound > max_drop_miss to loosen). explore_rate caps the
     # share of trials that run one parameter one step looser. With the
-    # defaults below (20 vs 20 trials, epsilon 0.15) and pm_v1-like
-    # reward noise the guardrail rolls back about 2 / 3 of changes that
-    # have no effect (docs/BATCH_LOOP.md). See docs/BATCH_LOOP.md.
+    # defaults below (40 vs 80 trials, epsilon 0.25: a 0.25-point
+    # non-inferiority margin, about two batches per evaluated change)
+    # and pm_v1-like reward noise the guardrail rolls back ~11% of
+    # changes that have no effect (20 vs 20 / 0.15: ~67%). See
+    # docs/BATCH_LOOP.md.
     batch_loop:
       enabled: false
       batch_size: 20
@@ -162,9 +164,9 @@ memory:
       max_step: 0.1
       max_drop_usage: 0.1
       max_drop_miss: 0.05
-      guard_window: 20
-      reference_window: null
-      epsilon: 0.15
+      guard_window: 40
+      reference_window: 80
+      epsilon: 0.25
       guard_level: 0.9
       cooldown: 3
       explore_rate: 0.05
