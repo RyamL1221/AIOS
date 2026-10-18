@@ -333,7 +333,7 @@ and the tuned-search runner (verified — see `DEV_STATUS.md`).
 generated users, storage-order candidates (Known issue 17) and stores
 holding duplicate profile/task writes (Known issue 8). They must be
 re-derived on ranked candidates and the fixed dataset (dev split)
-before the Subtask 15 pilot. First distributions on pm_v1 (qwen2.5:7b,
+in Subtask 15 (the re-validation subtask inserted before the batch loop). First distributions on pm_v1 (qwen2.5:7b,
 dev split, users `u020_laura_mitchell` + `u026_alexandra_miller`, 6
 interactions each; `scripts/gate_signal_report.py`):
 
@@ -375,11 +375,173 @@ What changed:
   qwen similarity threshold (0.9) therefore kept and injected nothing
   in all 12 trials (Known issue 13), versus 2–5 injected per trial with
   gates off.
-- Samples are small (2 users × 6). The re-derivation for Subtask 15
+- Samples are small (2 users × 6). The re-derivation in Subtask 15
   should use more dev users and a static all-pass collection pass for
   `max_sim`.
 
 Episode logs: `logs/episodes/s13_{ks_a,ks_b,tuned}_20261015_161027.jsonl`.
+
+## pm_v1 re-validation and labeler v2 (Subtask 15)
+
+**Why.** In Subtask 14 the labeler marked every injected memory "used"
+on pm_v1 (124 / 124, 31 / 31). The Subtask-10 negatives were OTHER
+users' memories, which are easy to reject; on pm_v1 a user's memories
+all share that user's vocabulary, and the lexical rule always fires.
+
+**Validation set** (`scripts/usage_validation.py pairs`), from the
+Subtask-13/14 pm_v1 logs and the three Subtask-15 signal runs (4 users,
+qwen2.5:7b / llama3.1:8b / gpt-4o): 2,356 pairs.
+
+* **injected** (737): memories injected into a trial's prompt, labeled
+  by a strict GPT-5.4 judge (`judge`): used = the response contains
+  content attributable to THIS memory and not to the other injected
+  memories or the query (reasons recorded). 125 judged used: conversation
+  41 / 576 (most conversation memories repeat each other), profile
+  29 / 80, task_context 55 / 81.
+* **hard negatives** (899): the same user's stored memories NOT injected
+  in that trial (label 0 by construction).
+* **easy negatives** (720): other users' memories.
+
+**2b. The old labeler (0.70 semantic / 0.35 lexical) on hard
+negatives:** false-positive rate 0.723 on the Subtask-13/14 logs
+(conversation 0.981, profile 0.493, task_context 0.380) and 0.92-0.98 on
+the Subtask-15 runs (qwen 0.980, llama 0.919, gpt-4o 0.919;
+conversation 0.96-1.00). Diagnosis confirmed. It also fails easy
+negatives on pm_v1 (0.50 on the older logs).
+
+**2c. v2 features** (`aios/memory/learner/usage.py`):
+
+* `specific_lexical`: the share of the memory's distinctive tokens that
+  no other memory of the user (the trial's candidates and the other
+  injected memories), the query or the formatter templates contain, and
+  that appear in the response;
+* `margin` (sentence margin): max over response sentences of (this
+  memory's cosine minus the best cosine of any other memory or the
+  query); a global margin (best minus best other) was also computed and
+  separated less well (pooled AUC vs hard negatives: conversation 0.53).
+  The v1 features are kept and logged.
+
+`used = margin >= m OR specific_lexical >= x`, per memory type.
+
+**2d. Judge check by counterfactual** (`counterfactual`, 50 qwen pairs
+balanced by judge label and memory type): the qwen answer regenerated at
+temperature 0 with and without the memory (the injector's memory block
+from the log, minus that memory's entry), and GPT-5.4 asked whether
+memory-specific content disappeared. Agreement 34 / 50 (68%): when the
+judge said used, the content disappeared in 21 / 24 (88%); when it said
+unused, it disappeared in 13 / 26 (50%). The judge's positives are
+reliable; it is conservative (some memories it calls unused did change
+the answer; part of that is generation variance, since removing any
+memory changes a temperature-0 answer). Hard negatives are true by
+construction, so the hard-negative results below do not depend on the
+judge's negatives; the "judged unused" FPR does, and is likely an
+overestimate.
+
+**2e. Thresholds and held-out accuracy** (`evaluate`). With 4 users a
+70 / 30 split by user is 3 / 1, and the held-out user (u035) has no
+judged-used conversation pair, so the held-out estimate is
+**leave-one-user-out** (thresholds fit on three users, scored on the
+fourth, pooled); thresholds shipped are fit on all four.
+
+| memory type | rule | thresholds (margin, specific_lexical) | LOO bal. acc. vs hard | FPR hard | FNR | bal. acc. vs easy | FPR judged-unused |
+|-------------|------|-----------------|------|------|------|------|------|
+| conversation | v2 | 0.175, 0.15 | **0.877** | 0.076 (n 564) | 0.171 (41 pos) | 0.856 | 0.269 (n 535) |
+| profile | v2 | 0.4, 0.15 | **0.904** | 0.054 (n 168) | 0.138 (29) | 0.913 | 0.176 (n 51) |
+| task_context | v2 | 0.325, 0.3 | **0.979** | 0.024 (n 167) | 0.018 (55) | 0.991 | 0.654 (n 26) |
+| conversation | v1 refit (0.8, 0.7) | | 0.742 | 0.369 | 0.146 | 0.923 | 0.400 |
+| profile | v1 refit (0.55, 0.55) | | 0.619 | 0.417 | 0.345 | 0.740 | 0.588 |
+| task_context | v1 refit (0.8, 0.65) | | 0.937 | 0.036 | 0.091 | 0.955 | 0.731 |
+
+Pooled AUC vs hard negatives (v2 features): conversation margin 0.852 /
+specific_lexical 0.886; profile 0.747 / 0.922; task_context 0.916 /
+1.000. The target (held-out balanced accuracy >= 0.75 on hard negatives)
+is met for every type; no local labeler is needed. Caveats: 4 users;
+41 conversation positives; per-fold conversation accuracy 0.75 / 0.91 /
+0.93 (the fourth user has no positive).
+
+**2f. Shipped.** `usage_labeler.version: v2` with the thresholds above
+(config.yaml / config.yaml.example; v1 stays selectable). Estimator
+noise defaults (`memory.gate_learner.labeler_noise`) from the pooled
+leave-one-user-out predictions on injected memories: FPR among judged
+unused, FNR among judged used: conversation 0.269 / 0.171, profile
+0.176 / 0.138, task_context 0.654 / 0.018 (26 negatives), default
+0.278 / 0.096. Regression fixture `tests/fixtures/usage_labels_pm_v1.jsonl`
+(features + labels of all 2,356 pairs; 15 with texts for a feature
+drift check): the shipped v2 must reach its recorded in-sample accuracy
+(0.887 / 0.919 / 0.991) and leave-one-user-out >= 0.75; the old
+labeler (0.508 / 0.609 / 0.668) and an always-used labeler (0.5) fail.
+
+**Replay of the Subtask-14 Step-6 logs with v2** (with the Subtask-15
+re-judged misses; `usage_validation.py relabel` then
+`scripts/fast_loop.py replay`):
+
+* (a) gates off: 37 / 124 injected memories labeled used (v1: 124).
+  Conversation 22 / 100 (corrected rate 0.00 [0.00, 0.05]: the observed
+  rate is below the labeler's FPR); profile 4 / 12 (0.23 [0.00, 0.58]);
+  task_context 11 / 12 (0.80 [0.09, 0.97]). Retrieval bins: conversation
+  corrected usage 0.00-0.23 in every similarity bin 0.50-0.64,
+  task_context 0.62-1.00.
+* (b) tuned 0.56: 26 / 31 labeled used (all conversations above 0.60;
+  with no task context injected they carry its content). Dropped
+  task_context: weighted miss rate 0.59 [0.39, 0.76]; dropped
+  conversations: 0.00.
+
+The labels now carry signal: with the task context injected,
+conversation memories add little specific content; the task context is
+used and its loss is missed.
+
+### Decision (g) grids re-derived on pm_v1 (Subtask 15)
+
+**Runs.** One run per model, pm_v1 dev split, the first 4 users x 12
+interactions (u020, u026, u001, u035), local qwen2.5:7b scoring judge,
+artifacts `logs/smoke/s15_signals_20261017_200228/`. They use
+**permissive static thresholds** (similarity 0.0, novelty 1.01,
+redundancy 1.01, no per-model overrides): nothing is dropped or
+rejected, so injected content is the same as gates-off, but the kernel
+computes and logs the novelty probe and every pairwise cosine, which
+`none` mode does not. Every episode invariant and online == replay
+passed (gpt-4o's in-run replay check compared against a fast-loop
+module loaded before a mid-run code change; a fresh replay is EQUAL).
+
+**Signals** (`scripts/gate_signal_report.py`), p10 / p25 / p50 / p75 /
+p90:
+
+| model | signal | pooled | by memory type |
+|-------|--------|--------|----------------|
+| qwen2.5:7b | retrieval similarity (n=354) | 0.467 / 0.526 / 0.581 / 0.614 / 0.643 | conversation 0.541-0.646; profile 0.460-0.468; task_context 0.493-0.541 |
+| qwen2.5:7b | novelty max_sim, non-dup (n=51) | 0.519 / 0.899 / 0.967 / 0.994 / 0.998 | conversation 0.889-0.998; profile 0.0 (first write); task_context 0.511-0.539 |
+| qwen2.5:7b | redundancy pairwise (n=1386) | 0.165 / 0.485 / 0.766 / 0.889 / 0.979 | conv/conv 0.751-0.995; conv/task 0.467-0.701; conv/profile 0.035-0.221; profile/task 0.171-0.275 |
+| llama3.1:8b | retrieval similarity (n=354) | 0.467 / 0.509 / 0.571 / 0.584 / 0.612 | conversation 0.525-0.617; profile 0.456-0.468; task_context 0.479-0.533 |
+| llama3.1:8b | novelty max_sim, non-dup (n=54) | 0.521 / 0.911 / 0.967 / 0.988 / 0.994 | conversation 0.908-0.994 |
+| llama3.1:8b | redundancy pairwise (n=1386) | 0.115 / 0.400 / 0.756 / 0.894 / 0.947 | conv/conv 0.720-0.971; conv/task 0.349-0.654; conv/profile 0.058-0.156 |
+| gpt-4o | retrieval similarity (n=354) | 0.467 / 0.520 / 0.562 / 0.591 / 0.605 | conversation 0.525-0.605; profile 0.460-0.468; task_context 0.493-0.541 |
+| gpt-4o | novelty max_sim, non-dup (n=56) | 0.522 / 0.919 / 0.953 / 0.967 / 0.974 | conversation 0.911-0.976 |
+| gpt-4o | redundancy pairwise (n=1386) | 0.117 / 0.465 / 0.771 / 0.863 / 0.907 | conv/conv 0.732-0.917; conv/task 0.432-0.676; conv/profile 0.048-0.139 |
+
+Exact duplicates (max_sim >= 0.999) excluded from novelty: 5 (qwen), 2
+(llama), 0 (gpt-4o).
+
+**Grids** by the stated rule (similarity {0.0, p25, p50, p75, p90} of
+the pooled candidates; novelty {p50, p75, p90, 0.99, 1.01} of
+non-duplicate max_sim; redundancy {p50, p75, p90, 0.99, 1.01} of the
+pairwise cosine; values to 3 places, duplicates dropped):
+
+| model | similarity_threshold | novelty_threshold | redundancy_threshold |
+|-------|----------------------|-------------------|----------------------|
+| qwen2.5:7b | 0.0, 0.526, 0.581, 0.614, 0.643 | 0.967, 0.99, 0.994, 0.998, 1.01 | 0.766, 0.889, 0.979, 0.99, 1.01 |
+| llama3.1:8b | 0.0, 0.509, 0.571, 0.584, 0.612 | 0.967, 0.988, 0.99, 0.994, 1.01 | 0.756, 0.894, 0.947, 0.99, 1.01 |
+| gpt-4o | 0.0, 0.52, 0.562, 0.591, 0.605 | 0.953, 0.967, 0.974, 0.99, 1.01 | 0.771, 0.863, 0.907, 0.99, 1.01 |
+
+**What the grids imply.** Every non-zero similarity point is above all
+profile candidates (0.456-0.468) and most task_context ones
+(0.479-0.541) in all three models: with one threshold per model, any
+non-zero setting drops the profile on every trial and the task context
+on most. The Subtask-15 replay of the re-judged Subtask-14 trials shows
+that costs misses (every dropped task_context led to a miss, weighted
+rate 0.59 [0.39, 0.76]; dropped conversations to none). Per-memory-type
+thresholds are open decision (e). The novelty grid sits at 0.95-1.0
+because a conversation write is close to the previous ones (same user,
+similar query).
 
 ## Related files
 

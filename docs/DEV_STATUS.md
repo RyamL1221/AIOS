@@ -25,7 +25,7 @@ stands, the open decisions, the known issues, and the standing rules.
 5. **Dev split for everything except the final evaluation.** All
    development, pilots and tuning replay the benchmark dataset's `dev`
    split (`run_evaluation.py --dataset ... --split dev`); the `test`
-   split is used only for the final evaluation (Subtask 22). See
+   split is used only for the final evaluation (Subtask 23). See
    `docs/BENCHMARK_DATASET.md`.
 
 ## Smoke suite
@@ -86,6 +86,43 @@ The kernel runs in its own process group; teardown SIGTERMs the group,
 waits up to 10 seconds, SIGKILLs it, and `no_kernel_leftover` verifies
 no kernel process from the run remains.
 
+25. **`tests/modules/syscall` was failing (fixed in Subtask 15, AIOS
+    `a94a649`).** Its stub injector predated the `run_id` argument
+    (Subtask 8). The directory is outside the standing unit-suite
+    command, so it went unnoticed.
+26. **Profiles are injected as generic `key: value` text.** The
+    ProfileAgent writes `user_name` / `preferred_tools` / ...; the
+    MemoryFormatter's profile template expects `name` / `tools` / ..., so
+    it falls back to `user_name: ... preferred_tools: ...`. Pre-existing,
+    harmless to the labeler (template tokens are excluded); not changed.
+27. **Search runner is single-interaction.** `threshold_search.py`
+    runs `--trials N` on generated users; the Subtask-15 re-search needs
+    session mode on pm_v1 (a runner change, Step 5).
+
+## Subtask 15 status (in progress, stopped after Step 4 for approval)
+
+Steps 1-4 done: retrieval thresholds logged (Known issue 21); usage
+labeler v2 validated and shipped (Known issue 23); missing-fact judge
+re-measured on pm_v1 offline and miss weights updated (Known issue 24;
+`docs/MISS_ATTRIBUTION.md`); decision (g) grids re-derived (table in
+Open decisions and `docs/USAGE_LABELER.md`). Step 5 (tuned threshold
+re-search) awaits approval. Config baseline hash (labeler v2, pm_v1
+noise rates and miss weights): `6241cad463a412039105fff79ed09683a03d3ceeaadbc80c648a8ac0483d8d18`.
+
+## Plan change (recorded at the start of Subtask 15)
+
+A new **Subtask 15, "Re-validate the learning signals and the tuned
+baseline on pm_v1"**, was inserted before the batch loop. The plan is
+now **23 subtasks**; the former Subtasks 15–22 are now **16–23** (the
+batch loop is Subtask 16, the memory-stats merge/dedup pass Subtask 19,
+the final evaluation Subtask 23). Subtasks 1–14 keep their numbers and
+tags. Forward references were renumbered. (References to "Subtask
+16/17/18…" in the gate code and its tests, e.g. "Subtask 18c", are the
+pre-plan MANIFEST numbering and were left alone, as were the historical
+numbers in `GATE_LEARNER_INVESTIGATION_REPORT.md`.) Subtask 14 showed the
+usage labeler, the miss signal and the qwen tuned thresholds were not
+usable on pm_v1 (Known issues 23 and 24, the plan note below).
+
 ## Plan change (recorded at the start of Subtask 12)
 
 A new **Subtask 13, "Fixed benchmark dataset and agent upsert fix"**, was
@@ -98,7 +135,7 @@ re-creation).
 
 ## Subtask progression
 
-Fourteen of the plan's 22 subtasks are done. Tags `subtask-01 … subtask-14` mark the
+Fourteen of the plan's 23 subtasks are done. Tags `subtask-01 … subtask-14` mark the
 final commit of each (mapping in the Tags section). "Live-check evidence"
 links the subtask's design/report doc.
 
@@ -267,9 +304,9 @@ links the subtask's design/report doc.
 | (d) | δ (delta) initialization for the gate learner | **open** |
 | (e) | static "all-mechanisms" variant | **reopened** — exact-duplicate profile writes make a dedup-aware baseline necessary (see Known issue 1) |
 | (f) | baseline option (which baseline to compare against) | **chosen: option 3** |
-| (g) | gate re-search grids | **reopened (Subtask 13)** — the grids in `docs/USAGE_LABELER.md` were derived on per-run generated users and storage-order candidates (with duplicate profile/task writes). They must be re-derived on ranked candidates and the fixed dataset (dev split) before the Subtask 15 pilot. First distributions on pm_v1: Subtask-13 outcome below |
+| (g) | gate re-search grids | **re-derived (Subtask 15)** on pm_v1 dev, 4 users x 12 per model, permissive static runs, by the rule similarity {0.0, p25, p50, p75, p90}, novelty and redundancy {p50, p75, p90, 0.99, 1.01}: qwen sim {0, 0.526, 0.581, 0.614, 0.643} / nov {0.967, 0.99, 0.994, 0.998, 1.01} / red {0.766, 0.889, 0.979, 0.99, 1.01}; llama sim {0, 0.509, 0.571, 0.584, 0.612} / nov {0.967, 0.988, 0.99, 0.994, 1.01} / red {0.756, 0.894, 0.947, 0.99, 1.01}; gpt-4o sim {0, 0.52, 0.562, 0.591, 0.605} / nov {0.953, 0.967, 0.974, 0.99, 1.01} / red {0.771, 0.863, 0.907, 0.99, 1.01}. Tables in `docs/USAGE_LABELER.md`. The re-search (Step 5) awaits approval |
 | (h) | extraction model (which model runs native Mem0 fact extraction) | **model-under-test recommended, awaiting confirmation** |
-| (i) | should the learned write gate filter UPDATES per field? Updates are applied ungated today (Subtask 13); a per-field gate would let the learner drop low-value field changes | **open** — for Subtask 16 |
+| (i) | should the learned write gate filter UPDATES per field? Updates are applied ungated today (Subtask 13); a per-field gate would let the learner drop low-value field changes | **open** — for Subtask 17 |
 
 ## Known issues
 
@@ -505,7 +542,10 @@ links the subtask's design/report doc.
     -dims` does not prevent them. Run long jobs detached, on power, lid
     open; check `pmset -g log` after any unexplained failure.
 
-21. **Retrieval episode events never carry the similarity threshold.**
+21. **Retrieval episode events never carried the similarity threshold
+    — RESOLVED (Subtask 15, AIOS `20378c7`).** They now log the applied
+    similarity and redundancy thresholds (null only when no gate ran);
+    checker invariant `retrieval_threshold`. Original note:
     `ContextInjector._log_retrieval_episode` always writes
     `threshold: null`, also under static / linucb gating (found in
     Subtask 14). Kept / dropped are derivable from `kept_ids`, which the
@@ -517,8 +557,12 @@ links the subtask's design/report doc.
     passed. The small-model extraction limitation in
     `memory-providers.md`.
 
-23. **The usage labeler marks every injected memory "used" on pm_v1
-    (qwen2.5:7b).** Subtask-14 live run (a): 124 / 124; (b): 31 / 31;
+23. **The usage labeler marked every injected memory "used" on pm_v1 —
+    RESOLVED (Subtask 15).** Labeler v2 (memory-specific features)
+    reaches leave-one-user-out balanced accuracy 0.877 / 0.904 / 0.979
+    (conversation / profile / task_context) against same-user hard
+    negatives; v1 labeled 92-98% of them used. `docs/USAGE_LABELER.md`.
+    Original note: Subtask-14 live run (a): 124 / 124; (b): 31 / 31;
     the Subtask-13 logs: 73 / 73. The lexical rule (>= 0.35) fires on all
     of them (minimum lexical overlap 0.44-0.68 by memory type): a fixed
     user's responses reuse the same project vocabulary. Semantic >= 0.70
@@ -526,9 +570,12 @@ links the subtask's design/report doc.
     on generated users with different-user controls) do not hold here:
     the effective FPR is near 1, so the fast loop's corrected usage rates
     (all 1.0) carry no information on this data. The usage signal needs
-    re-validation on pm_v1 (with negatives) before Subtask 15 relies on
+    re-validation on pm_v1 (with negatives) before the learner relies on
     it.
-24. **Azure is unreachable from this machine (2026-10-17).** Every
+24. **Azure was unreachable from this machine — RESOLVED (2026-10-17
+    evening; gpt-5.4 and gpt-4o answer again).** The Subtask-14 Step-6
+    trials were re-judged offline in Subtask 15 (`docs/MISS_ATTRIBUTION.md`).
+    Original note: Every
     gpt-5.4 and gpt-4o call fails with "Access denied due to Virtual
     Network/Firewall rules", so the missing-fact judge did not run in
     the Subtask-14 live runs (no miss events). Needs the resource's
@@ -537,12 +584,14 @@ links the subtask's design/report doc.
 
 ## Plan note (recorded at the close of Subtask 14)
 
-**Subtask 15 opens by re-deriving the decision (g) grids** from
+**The next subtask opens by re-deriving the decision (g) grids** from
 gates-off dev runs of all three models (qwen2.5:7b, llama3.1:8b, gpt-4o)
 on pm_v1 and **re-running the tuned threshold search**. The current qwen
 tuned thresholds inject nothing (Subtask 13 Step 6: similarity 0.9
 against best candidate similarities of 0.51-0.65), so the existing
 `kernel_shared_tuned` qwen results are not usable as a baseline.
+(This became Subtask 15, inserted before the batch loop; see "Plan
+change (recorded at the start of Subtask 15)".)
 
 ## Corrected duplicate-memory finding (Subtask 10 follow-up)
 
@@ -780,7 +829,7 @@ only, off by default. Full write-up `docs/FAST_LOOP.md`.
   0.48-0.54, so the 0.56 similarity threshold dropped them on all 36
   trials. A single similarity threshold across memory types cannot keep
   them and filter conversations (0.50-0.64), which points to
-  per-memory-type thresholds for Subtask 15.
+  per-memory-type thresholds (open decision (e)).
 - **Found and fixed on the way:** the retrieval event's `kept_ids` are
   taken after both retrieve gates, so redundancy drops were counted as
   similarity drops by the fast loop and attributed `retrieval_gate` by

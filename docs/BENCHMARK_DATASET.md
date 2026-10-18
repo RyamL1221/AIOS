@@ -64,7 +64,7 @@ the dataset path, sha256, split and user keys. The smoke suite replays
 pm_v1's dev split by default (`--no-dataset` restores generated users).
 
 **Standing rule:** all development, pilots and tuning use `dev`; `test`
-is used only for the final evaluation (Subtask 22).
+is used only for the final evaluation (Subtask 23).
 
 ## Generating a new version
 

@@ -457,3 +457,45 @@ label (the fast loop counts a `retrieval_gate` miss on a redundancy
 drop in the redundancy bin). Test:
 `test_miss_attribution.py::AttributionCategoryTest::test_redundancy_drop_is_injection_gate`.
 
+## Subtask 15: judge reliability on pm_v1
+
+The missing-fact judge never ran in the Subtask-14 live runs (Azure
+network rules). In Subtask 15 the saved trials of both Step-6 runs (36
+each) were re-judged offline with gpt-5.4 (Cerebrum
+`rejudge_missing_facts.py --decoys-from-dataset pm_v1.json --split dev`,
+the judge's LLM call sent straight to Azure with the same messages): 6
+replicates per trial, each with 2 decoys from a different OTHER pm_v1
+dev user; the real facts were rebuilt from pm_v1 (the live audit rows
+had none, because the live calls failed).
+
+| fact type | decoys judged relevant | rate | Subtask 11 rate |
+|-----------|------------------------|------|-----------------|
+| profile_language | 2 / 41 | 0.049 | 0.200 |
+| profile_name | 11 / 98 | 0.112 | 0.000 |
+| profile_style | 13 / 13 | 1.000 | 0.909 |
+| profile_tool | 6 / 16 | 0.375 | 0.103 |
+| task_blocker | 69 / 110 | 0.627 | 0.267 |
+| task_experiment | 42 / 103 | 0.408 | 0.333 |
+| task_next_step | 265 / 381 | 0.696 | 0.200 |
+| task_project | 46 / 102 | 0.451 | 0.250 |
+| **all** | **454 / 864** | **0.525** | 0.250 |
+
+On pm_v1 the decoys come from users with similar projects, so another
+user's next step or blocker often looks plausible for "what should I
+focus on". By run: gates off 41.2%, tuned (nothing injected) higher.
+Real facts judged relevant 74.2%; all 6 replicates agree on missing /
+not missing for 87.2% (gates off) and 69.8% (tuned) of real facts. The
+miss weights (`memory.gate_learner.miss_weights`, 1 - rate) were
+updated to these values (default 0.475).
+
+A real fact is counted MISSING when at least half of its replicates
+judged it relevant and not reflected (`scripts/rejudged_misses.py`,
+which writes the misses and their attributed miss events into a copy of
+the log). Gates off: 61 misses (injection_gate 50, injected_unused 8,
+never_written 2, retrieval_miss 1). Tuned: 306 (retrieval_gate 295,
+never_written 11). Fast-loop replay of the tuned copy: dropped
+task_context candidates led to a miss on every drop (34 / 34, weighted
+rate 0.59 [0.39, 0.76]); dropped profiles mostly to style misses
+(weighted 0.11 [0.05, 0.24]); dropped conversations and rejected
+conversation writes to none.
+

@@ -3,7 +3,7 @@
 The gate learner has three loops. The **fast loop** runs after every
 trial: it folds that trial's episode events into statistics in the
 learner sidecar (`LearnerStore`, `.aios_state/gate_learner.sqlite`). The
-batch loop (Subtask 15) reads them to propose gate settings.
+batch loop (Subtask 16) reads them to propose gate settings.
 
 It is **observation only**. With the fast loop on or off, no gate
 decision, stored memory, prompt or injected content changes, and it is
@@ -90,7 +90,13 @@ for.
   matched to a redundancy drop counts in the redundancy bin; a
   `write_gate` miss matched to `shadow:<id>` counts
   `rejected_then_missed` in the reject's novelty bin and
-  `write_gate_misses` on its fact type.
+  `write_gate_misses` on its fact type. **Since Subtask 15** a drop
+  counts once per trial in `dropped_then_missed` and a reject once
+  overall in `rejected_then_missed`, weighted by its most reliable miss
+  (a dropped task context carries ~10 facts, and counting misses made
+  the per-drop rate exceed 1); a reject's credit goes to the reject's
+  own clock so the result does not depend on miss arrival order.
+  Per-memory and per-fact-type miss counts stay per miss.
 - **tier**: promotions / expiries on the fact type; an expiry of a
   never-used memory credits `admitted_never_used` at its admit bin.
 - **finalize_run** (offline only: a run has no end event) credits
@@ -173,6 +179,12 @@ raw and weighted.
 
 ## 5. Miss weights
 
+**Updated in Subtask 15** to the decoy false-relevance measured on pm_v1
+(`docs/MISS_ATTRIBUTION.md`, "Subtask 15"): next_step 0.304, blocker
+0.373, project 0.549, experiment 0.592, tool 0.625, name 0.888,
+language 0.951, style 0.0, default 0.475. The Subtask-14 values below
+(generated users, persona decoys) are kept for the record.
+
 Misses are a soft signal (DEV_STATUS known issue 9). Each miss carries a
 reliability weight by fact category: 1 - the category's decoy
 false-relevance rate (`docs/MISS_ATTRIBUTION.md`, "Decoy
@@ -209,11 +221,17 @@ cap; a usage labeler with per-type FPR / FNR; a missing-fact judge with
 a flip rate, a false-relevance rate and optional style noise (its own
 random stream, so a run with and without it is otherwise identical);
 change points. `shuffle_late` delays chosen event types to model online
-arrival. Deterministic under its seed; built for reuse in Subtasks 15-18.
+arrival. Deterministic under its seed; built for reuse in Subtasks 16-19.
 
 ## 7. Simulation results
 
 `tests/modules/memory/test_fast_loop_sim.py` (`-s` prints the numbers):
+
+Numbers as of Subtask 14. In Subtask 15 the simulator's default labeler
+noise became the pm_v1 rates the estimators assume; the re-run gives
+coverage 109 / 120, step crossing in the 0.56-0.58 bin (within one bin),
+change-point lag 47 (discounted) vs 244 (raw), and uncorrected bias
++0.032 / +0.033 / +0.313 (conversation / profile / task_context).
 
 | test | result |
 |------|--------|
@@ -309,7 +327,7 @@ from useless memories here (DEV_STATUS known issue 23).
   shows where the scores fall, not where usefulness changes.
 - *Novelty threshold (qwen).* Conversation writes score max_sim
   0.94-1.00. At 0.95 two of 26 were admitted. This bin structure
-  (rejected_then_missed) is what Subtask 15 needs for the write gate,
+  (rejected_then_missed) is what the batch loop (Subtask 16) needs for the write gate,
   and it is empty without the miss judge.
 - *Redundancy threshold.* Drops at 0.74-0.90 pair cosine, 26 in total,
   no miss data to say whether any mattered.

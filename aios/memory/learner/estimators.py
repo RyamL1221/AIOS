@@ -2,7 +2,7 @@
 
 Pure functions over stored counts (``LearnerStore`` rows or plain
 dicts). Nothing here writes. Every estimate carries its evidence ``n``
-and a credible interval, so a consumer (the Subtask-15 batch loop) can
+and a credible interval, so a consumer (the Subtask-16 batch loop) can
 refuse to act on thin evidence.
 
 Usage rates are corrected for the usage labeler's noise. With a labeler
