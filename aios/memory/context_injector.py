@@ -863,6 +863,9 @@ class ContextInjector:
                     # candidate (retrieval_gate / injection_gate / the
                     # retrieval_miss distinction).
                     "text": m.get("content", "") or m.get("text", ""),
+                    # Subtask 16: per-type thresholds apply by this.
+                    "memory_type": (m.get("metadata") or {}).get(
+                        "memory_type") or "",
                 })
             kept_ids = [
                 (m.get("memory_id") or m.get("id"))
@@ -878,6 +881,8 @@ class ContextInjector:
                 threshold=(gate_detail or {}).get("similarity_threshold"),
                 redundancy_threshold=(gate_detail or {}).get(
                     "redundancy_threshold"),
+                thresholds_by_type=(gate_detail or {}).get(
+                    "similarity_thresholds_by_type"),
             )
         except Exception:  # pragma: no cover - defensive
             pass

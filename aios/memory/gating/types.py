@@ -9,7 +9,7 @@ policies possible without another refactor.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 # Gate names (the three decision roles). Kept as plain strings (not an
@@ -66,6 +66,10 @@ class GateContext:
         has_type: WRITE (novelty) only — whether a memory of this
             ``memory_type`` already exists for the user (probe signal).
             Drives the per-type bootstrap fail-open. ``None`` on retrieve.
+        candidate_memory_types: SIMILARITY only (Subtask 16) — the
+            distinct memory types among the candidates, so a policy with
+            per-type thresholds can return one per type. ``None``
+            elsewhere.
     """
 
     gate: str
@@ -78,6 +82,7 @@ class GateContext:
     candidates: Optional[List[GateCandidate]] = None
     max_sim: Optional[float] = None
     has_type: Optional[bool] = None
+    candidate_memory_types: Optional[List[str]] = None
 
 
 @dataclass
@@ -116,6 +121,11 @@ class GateDecision:
         counterfactual: Retrieve (similarity): a kept-wipeout — the arm's
             own choice (empty the set) did not actually run because the
             fail-open overrode it. ``None`` where inapplicable.
+        thresholds_by_type: SIMILARITY only (Subtask 16) — a threshold
+            per candidate memory type; a candidate whose type is not a
+            key uses ``threshold``. ``None`` (the default, and whenever
+            no type would differ from ``threshold``) keeps the single
+            threshold path unchanged.
     """
 
     threshold: Optional[float] = None
@@ -126,3 +136,4 @@ class GateDecision:
     forced: Optional[bool] = None
     fail_open: Optional[bool] = None
     counterfactual: Optional[bool] = None
+    thresholds_by_type: Optional[Dict[str, float]] = None

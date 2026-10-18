@@ -340,6 +340,7 @@ class EpisodeLogger:
         kept_ids: List[str],
         threshold: Optional[float],
         redundancy_threshold: Optional[float] = None,
+        thresholds_by_type: Optional[Dict[str, float]] = None,
     ) -> None:
         """Retrieval candidates + gate decision.
 
@@ -352,7 +353,10 @@ class EpisodeLogger:
         redundancy). ``threshold`` is the similarity threshold applied
         and ``redundancy_threshold`` the redundancy threshold; both are
         None when no retrieve gate ran (Subtask 15; before, threshold
-        was always None).
+        was always None). ``thresholds_by_type`` maps a candidate
+        memory type to the similarity threshold applied to it when a
+        per-type threshold differs from ``threshold`` (Subtask 16);
+        None otherwise. Candidates also carry ``memory_type``.
         """
         self._emit("retrieval", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
@@ -360,6 +364,7 @@ class EpisodeLogger:
             "candidates": candidates, "kept_ids": kept_ids,
             "threshold": threshold,
             "redundancy_threshold": redundancy_threshold,
+            "thresholds_by_type": thresholds_by_type,
         })
 
     def log_injection(

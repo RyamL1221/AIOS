@@ -23,6 +23,15 @@ Two config forms are accepted (see ``config.yaml`` /
   Normalizes to ``{"default": 0.7, "overrides": {("qwen2.5:7b",
   "profile"): 0.8}}``.
 
+An override entry may also carry ``memory_type`` (Subtask 16), e.g.
+``{llm_core: "gpt-4o", memory_type: "conversation", value: 1.01}``. It
+matches a decision about a memory of that type: the write's type on the
+novelty gate, each candidate's type on the similarity gate (the caller
+passes ``memory_type``). Entries with a ``memory_type`` are kept apart
+in ``type_overrides`` so a config without them normalizes and resolves
+exactly as before. Resolution precedence, most specific first, is in
+``resolve_threshold``.
+
 The lookup is **pure and stateless** — it reads no ``MemoryManager`` or
 ``_latest_llm_core`` state — so one function serves all three gates and
 is independently testable.
@@ -44,7 +53,10 @@ class StaticThresholdConfigError(ValueError):
 
 
 # Internal normalized shape:
-#   {"default": float, "overrides": Dict[(llm_core, task_type), float]}
+#   {"default": float,
+#    "overrides": Dict[(llm_core, task_type), float],
+#    "type_overrides": Dict[(llm_core, task_type, memory_type), float]}
+# task_type is None for a wildcard entry (no task_type given).
 NormalizedThresholds = Dict[str, Any]
 
 
@@ -83,7 +95,9 @@ def normalize_gate_config(gate_config: Any) -> NormalizedThresholds:
 
     Returns:
         ``{"default": float, "overrides": {(llm_core, task_type):
-        float}}``.
+        float}, "type_overrides": {(llm_core, task_type, memory_type):
+        float}}`` (``type_overrides`` holds the entries that name a
+        ``memory_type``; empty for configs without one).
 
     Raises:
         StaticThresholdConfigError: If the table form is missing
@@ -95,6 +109,7 @@ def normalize_gate_config(gate_config: Any) -> NormalizedThresholds:
         return {
             "default": _coerce_float(gate_config, "static threshold"),
             "overrides": {},
+            "type_overrides": {},
         }
 
     # --- Table form: a dict with default (+ optional overrides) ---
@@ -116,6 +131,7 @@ def normalize_gate_config(gate_config: Any) -> NormalizedThresholds:
     # Keys are (llm_core, task_type); task_type is None for a
     # wildcard-on-llm_core override entry.
     overrides: Dict[Tuple[str, Optional[str]], float] = {}
+    type_overrides: Dict[Tuple[str, Optional[str], str], float] = {}
     # Only an absent key or an explicit None means "no overrides". A
     # present-but-wrong-type value (e.g. a dict) must error rather than
     # be silently coerced to an empty list — otherwise an empty dict
@@ -156,24 +172,55 @@ def normalize_gate_config(gate_config: Any) -> NormalizedThresholds:
         # task_type: None denotes a wildcard-on-llm_core entry.
         raw_task_type = entry.get("task_type")
         task_type = None if raw_task_type is None else str(raw_task_type)
-        key = (llm_core, task_type)
-        overrides[key] = _coerce_float(
-            entry["value"], f"overrides[{i}].value"
-        )
+        value = _coerce_float(entry["value"], f"overrides[{i}].value")
+        raw_memory_type = entry.get("memory_type")
+        if raw_memory_type is None:
+            overrides[(llm_core, task_type)] = value
+        else:
+            if not isinstance(raw_memory_type, str) or not raw_memory_type:
+                raise StaticThresholdConfigError(
+                    f"overrides[{i}].memory_type must be a non-empty "
+                    "string"
+                )
+            type_overrides[(llm_core, task_type, raw_memory_type)] = value
 
-    return {"default": default, "overrides": overrides}
+    return {"default": default, "overrides": overrides,
+            "type_overrides": type_overrides}
+
+
+def has_memory_type_overrides(gate_config: Any, llm_core: str) -> bool:
+    """Whether *gate_config* names a ``memory_type`` for *llm_core*.
+
+    The similarity gate uses this to skip per-candidate resolution (and
+    keep the single-threshold path byte-identical) when no entry could
+    give a candidate a different threshold.
+    """
+    normalized = normalize_gate_config(gate_config)
+    return any(k[0] == str(llm_core) for k in normalized["type_overrides"])
 
 
 def resolve_threshold(
     gate_config: Any,
     llm_core: str,
     task_type: str,
+    memory_type: Optional[str] = None,
 ) -> float:
     """Resolve the fixed threshold for a gate under a context.
 
     Pure and stateless: normalizes *gate_config*, then resolves the
-    threshold using the following precedence, highest to lowest:
+    threshold using the following precedence, highest to lowest (the
+    most specific matching entry wins):
 
+    0. **Task type and memory type** — an entry naming ``llm_core``,
+       ``task_type`` AND ``memory_type`` (only when *memory_type* is
+       given).
+    0b. **Memory type** — an entry naming ``llm_core`` and
+       ``memory_type`` but no ``task_type`` (only when *memory_type* is
+       given). Ranked above the task-type match because it is what
+       the gate decides about: on the novelty gate ``task_type`` IS the
+       write's memory type, so the two never disagree there; on the
+       retrieve gates ``task_type`` is ``""`` and a ``memory_type``
+       entry is the only per-type key.
     1. **Exact match** — an override keyed on ``(llm_core, task_type)``.
     2. **Wildcard** — an override keyed on ``(llm_core, None)``, which
        matches any ``task_type`` for that ``llm_core`` (see
@@ -194,6 +241,9 @@ def resolve_threshold(
             ``"unknown"`` when not synced.
         task_type: The task/memory type (e.g. ``"profile"``); ``""``
             when absent.
+        memory_type: The type of the memory being decided about (the
+            write's type, or one retrieval candidate's), or ``None``.
+            Only ``memory_type`` override entries read it.
 
     Returns:
         The resolved threshold as a ``float``.
@@ -205,6 +255,16 @@ def resolve_threshold(
     normalized = normalize_gate_config(gate_config)
     overrides = normalized["overrides"]
     llm_core = str(llm_core)
+    if memory_type:
+        type_overrides = normalized["type_overrides"]
+        # 0. llm_core + task_type + memory_type.
+        both = type_overrides.get((llm_core, str(task_type), memory_type))
+        if both is not None:
+            return both
+        # 0b. llm_core + memory_type (any task_type).
+        typed = type_overrides.get((llm_core, None, memory_type))
+        if typed is not None:
+            return typed
     # 1. Exact match (unchanged from the pre-wildcard behavior).
     exact = overrides.get((llm_core, str(task_type)))
     if exact is not None:

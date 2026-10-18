@@ -1298,20 +1298,27 @@ class MemoryManager:
         sim_ctx_obj = GateContext(
             gate=GATE_SIMILARITY, llm_core=llm_core, task_type=task_type,
             trial_id=trial_id, decision_key_kind=decision_key_kind,
+            candidate_memory_types=self._candidate_memory_types(
+                search_results),
         )
         sim_decision = self.gate_policy.decide(sim_ctx_obj)
         sim_threshold = sim_decision.threshold
+        sim_by_type = getattr(sim_decision, "thresholds_by_type", None)
         if detail_out is not None:
             # The applied threshold, for the episode retrieval event
-            # (Subtask 15; it was always logged as null).
+            # (Subtask 15; it was always logged as null), and the
+            # per-memory-type thresholds when any type differs from it
+            # (Subtask 16; null otherwise).
             detail_out["similarity_threshold"] = sim_threshold
+            detail_out["similarity_thresholds_by_type"] = (
+                dict(sim_by_type) if sim_by_type else None)
         # fail_open: whether the selected arm is still inside its
         # bootstrap window at SELECT time (Subtask 14). Only meaningful
         # for a reward-recording (bandit) policy; static/none report
         # ready=True so this is False.
         _sim_fail_open = not self.gate_policy.bootstrap_ready(sim_decision)
         kept = self._filter_by_similarity(
-            search_results, sim_threshold
+            search_results, sim_threshold, sim_by_type
         )
         # Bootstrap-only fail-open (adaptive path ONLY). If the
         # similarity gate would drop EVERY row of a non-empty set AND
@@ -1578,8 +1585,22 @@ class MemoryManager:
         return deduped
 
     @staticmethod
+    def _candidate_memory_types(search_results: list) -> list:
+        """Distinct ``metadata.memory_type`` values among *search_results*
+        in first-seen order (``""`` for a candidate without one)."""
+        seen: list = []
+        for r in search_results or []:
+            if not isinstance(r, dict):
+                continue
+            mt = (r.get("metadata") or {}).get("memory_type") or ""
+            if mt not in seen:
+                seen.append(mt)
+        return seen
+
+    @staticmethod
     def _filter_by_similarity(
-        search_results: list, threshold: float
+        search_results: list, threshold: float,
+        thresholds_by_type: Optional[dict] = None,
     ) -> list:
         """Drop results whose query ``similarity`` is below *threshold*.
 
@@ -1600,11 +1621,19 @@ class MemoryManager:
         arm can still reject everything. Keeping the total-wipeout
         policy out of this shared helper is deliberate: it is the reason
         the static path is untouched.
+
+        With *thresholds_by_type* (Subtask 16) each candidate is compared
+        with the threshold for its ``metadata.memory_type``; a type that
+        is not a key uses *threshold*.
         """
         kept = []
         for r in search_results:
             sim = r.get("similarity") if isinstance(r, dict) else None
-            if sim is None or float(sim) >= threshold:
+            thr = threshold
+            if thresholds_by_type and isinstance(r, dict):
+                mt = (r.get("metadata") or {}).get("memory_type") or ""
+                thr = thresholds_by_type.get(mt, threshold)
+            if sim is None or float(sim) >= thr:
                 kept.append(r)
         return kept
 

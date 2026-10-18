@@ -58,8 +58,11 @@ class StaticPolicy(GatePolicy):
         from aios.memory.static_thresholds import resolve_threshold
 
         key = _GATE_TO_KEY[ctx.gate]
+        # The novelty gate decides about one write of ``memory_type``;
+        # redundancy stays per model (Subtask 16).
         threshold = resolve_threshold(
-            self._config[key], ctx.llm_core, ctx.task_type
+            self._config[key], ctx.llm_core, ctx.task_type,
+            ctx.memory_type if ctx.gate == GATE_NOVELTY else None,
         )
         # Novelty decisions log a static-worded decision line here (the
         # retrieve gates are logged by the manager's shared helper using
@@ -73,7 +76,31 @@ class StaticPolicy(GatePolicy):
                 "max_sim=%.3f -> admit=%s",
                 ctx.llm_core, ctx.task_type, threshold, max_sim, admit,
             )
-        return GateDecision(threshold=threshold)
+        by_type = None
+        if ctx.gate == GATE_SIMILARITY:
+            by_type = self._similarity_by_type(ctx, threshold)
+        return GateDecision(threshold=threshold, thresholds_by_type=by_type)
+
+    def _similarity_by_type(self, ctx: GateContext, threshold: float):
+        """Per-candidate-type similarity thresholds, or ``None`` when
+        no candidate type resolves differently from ``threshold`` (so
+        a config without ``memory_type`` entries is unchanged)."""
+        from aios.memory.static_thresholds import (
+            has_memory_type_overrides, resolve_threshold,
+        )
+
+        block = self._config["similarity_threshold"]
+        if not ctx.candidate_memory_types or not has_memory_type_overrides(
+            block, ctx.llm_core
+        ):
+            return None
+        by_type = {
+            mt: resolve_threshold(block, ctx.llm_core, ctx.task_type, mt)
+            for mt in ctx.candidate_memory_types
+        }
+        if all(v == threshold for v in by_type.values()):
+            return None
+        return by_type
 
     def status(self) -> Dict[str, Any]:
         # Expose the raw config block so a trial can record the exact
