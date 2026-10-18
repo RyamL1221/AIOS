@@ -401,3 +401,318 @@ def shuffle_late(events: List[Dict[str, Any]], seed: int = 0,
                             reverse=True):
         out.insert(pos, e)
     return out
+
+
+# ===========================================================================
+# Closed-loop simulator (Subtask 16)
+# ===========================================================================
+# Drives the REAL learner policy, fast loop and batch loop: each trial's
+# gate decisions come from the learner's current settings, its events go
+# through a synchronous fast-loop subscriber (whose trial hook runs the
+# batch loop), and the batch loop's changes shape the next trials. The
+# truth is planted per memory type:
+#
+# * a memory of type ``mt`` is truly useful in a trial with probability
+#   ``p_high[mt]`` when its query similarity is >= ``step_at[mt]``, else
+#   ``p_low[mt]`` (so the best similarity threshold for ``mt`` is
+#   ``step_at[mt]`` when ``p_low`` is ~0, and 0.0 when it is not);
+# * a conversation write whose ``max_sim`` is >= ``dup_at`` is a
+#   duplicate (never useful), so the best novelty threshold for
+#   conversation is ``dup_at``;
+# * the judge's reward is ``base + gain * min(cap, useful injected)``
+#   plus Gaussian noise (``reward_sd``), clipped to [1, 5]: quality
+#   depends on which useful memories were injected;
+# * an injected memory costs ``tokens[mt]`` tokens;
+# * the usage labeler and the missing-fact judge are noisy as in
+#   :func:`simulate`.
+#
+# ``harm`` (gate, memory_type, value, from_trial) forces a value on the
+# proposer's output from a trial on (a deliberately harmful proposer is
+# passed as ``proposer`` instead). ``change_points`` are
+# ``(trial, memory_type, new_step_at)``.
+
+@dataclass
+class ClosedLoopConfig:
+    seed: int = 0
+    run_id: str = "cl"
+    llm_core: str = "sim-model"
+    n_users: int = 6
+    n_rounds: int = 80             # trials per user (users round-robin)
+    step_at: Dict[str, float] = field(default_factory=lambda: {
+        "profile": 0.0, "task_context": 0.0, "conversation": 0.5})
+    p_high: Dict[str, float] = field(default_factory=lambda: {
+        "profile": 0.9, "task_context": 0.8, "conversation": 0.5})
+    p_low: Dict[str, float] = field(default_factory=lambda: {
+        "profile": 0.9, "task_context": 0.8, "conversation": 0.0})
+    base_sim_range: Dict[str, Tuple[float, float]] = field(
+        default_factory=lambda: {"profile": (0.3, 0.6),
+                                 "task_context": (0.3, 0.6),
+                                 "conversation": (0.15, 0.85)})
+    sim_noise: float = 0.04
+    conv_max_sim_range: Tuple[float, float] = (0.55, 1.0)
+    dup_at: float = 0.9
+    # One conversation write per trial (False: profile + task only, a
+    # fast stationary loop for guardrail tests).
+    conversation_writes: bool = True
+    # Stored conversation memories per user (the oldest leaves the
+    # candidate set beyond this; keeps a long run fast).
+    max_conversation: int = 25
+    max_inject: int = 8
+    tokens: Dict[str, int] = field(default_factory=lambda: {
+        "profile": 60, "task_context": 80, "conversation": 120})
+    base: float = 3.0
+    gain: float = 0.5
+    cap: int = 4
+    reward_sd: float = 0.45
+    labeler_noise: Dict[str, Tuple[float, float]] = field(
+        default_factory=lambda: _default_noise())
+    miss_flip: float = 0.25
+    false_relevance: float = 0.03
+    change_points: Sequence[Tuple[int, str, float]] = ()
+
+
+@dataclass
+class ClosedLoopResult:
+    events: List[Dict[str, Any]]
+    store: Any
+    # (core_clock, settings) after every batch; ``accepted_trajectory``
+    # only after batches that leave no change pending.
+    settings_trajectory: List[Tuple[int, Dict[str, float]]]
+    accepted_trajectory: List[Tuple[int, Dict[str, float]]]
+    rewards: List[float]
+    tokens: List[int]
+    explore_trials: int
+    trials: int
+    config: ClosedLoopConfig
+
+
+def run_closed_loop(cfg: ClosedLoopConfig, batch_config, static_config,
+                    fast_config=None, proposer=None,
+                    store=None) -> ClosedLoopResult:
+    """Run the closed loop; returns the event stream, the store and the
+    settings after every batch."""
+    from aios.memory.gating.learner_policy import LearnerPolicy
+    from aios.memory.gating.types import (
+        GATE_NOVELTY, GATE_REDUNDANCY, GATE_SIMILARITY, GateContext,
+    )
+    from aios.memory.learner.batch_loop import BatchLoop
+    from aios.memory.learner.fast_loop import (
+        FastLoopConfig, FastLoopSubscriber,
+    )
+    from aios.memory.learner.store import LearnerStore
+
+    fcfg = fast_config or FastLoopConfig(enabled=True)
+    store = store or LearnerStore(":memory:")
+    rng = random.Random(cfg.seed)
+    events: List[Dict[str, Any]] = []
+    ts = [2_000_000.0]
+    sub = FastLoopSubscriber(store, fcfg, asynchronous=False)
+    policy = LearnerPolicy(static_config, batch_config, fcfg.bin_width)
+    trajectory: List[Tuple[int, Dict[str, float]]] = []
+    accepted: List[Tuple[int, Dict[str, float]]] = []
+
+    def push(rec: Dict[str, Any]) -> None:
+        ts[0] += 0.01
+        rec["ts"] = round(ts[0], 2)
+        events.append(rec)
+        sub.process(rec)
+
+    def emit_explore(**fields):
+        push(dict(fields, event="explore"))
+
+    def emit_batch(**fields):
+        trajectory.append((fields["core_clock"], dict(fields["settings"])))
+        if fields.get("pending") is None:
+            accepted.append((fields["core_clock"],
+                             dict(fields["settings"])))
+        push(dict(fields, event="batch"))
+
+    policy._emit_explore = emit_explore
+    loop = BatchLoop(store, batch_config, fcfg, policy.settings,
+                     proposer=proposer, emit=emit_batch)
+    sub.trial_hooks.append(loop.on_trial_applied)
+
+    core = cfg.llm_core
+    step_at = dict(cfg.step_at)
+    users = [f"{cfg.run_id}_u{u}" for u in range(cfg.n_users)]
+    stored: Dict[str, List[Dict[str, Any]]] = {u: [] for u in users}
+    shadows: Dict[str, List[Dict[str, Any]]] = {u: [] for u in users}
+    n_mem = [0]
+    rewards: List[float] = []
+    tokens_out: List[int] = []
+    explore_n = 0
+    trial_no = 0
+
+    def base_event(event, u, tid):
+        return {"event": event, "run_id": cfg.run_id, "trial_id": tid,
+                "user_id": u, "llm_core": core}
+
+    def new_memory(u, mt, max_sim=None):
+        n_mem[0] += 1
+        lo, hi = cfg.base_sim_range[mt]
+        return {"id": f"{u}-{mt}-{n_mem[0]}", "type": mt,
+                "base": rng.uniform(lo, hi), "max_sim": max_sim,
+                "dup": max_sim is not None and max_sim >= cfg.dup_at}
+
+    def write(u, tid, m, decision, threshold, shadow_id=None):
+        push(dict(base_event("write", u, tid), memory_type=m["type"],
+                  gate="novelty", threshold=threshold,
+                  max_sim=m["max_sim"] if m["max_sim"] is not None
+                  else 0.0, decision=decision,
+                  memory_id=m["id"] if decision == "admit" else None,
+                  content_tokens=20, extraction_tokens=None,
+                  memory_text=f"text of {m['id']}",
+                  fact_type=(m["type"] if m["type"] == "conversation"
+                             else f"{m['type']}:new"),
+                  fields_changed=[], nearest_memory_id=None,
+                  shadow_id=shadow_id,
+                  tier="active" if decision == "admit" else None))
+
+    for r in range(cfg.n_rounds):
+        for u in users:
+            tid = str(trial_no)
+            trial_no += 1
+            for at, mt, new_step in cfg.change_points:
+                if trial_no - 1 == at:
+                    step_at[mt] = new_step
+            if r == 0:
+                for mt in ("profile", "task_context"):
+                    m = new_memory(u, mt)
+                    d = policy.decide(GateContext(
+                        gate=GATE_NOVELTY, llm_core=core, task_type=mt,
+                        memory_type=mt, user_id=u, trial_id=tid,
+                        run_id=cfg.run_id, max_sim=0.0, has_type=False))
+                    stored[u].append(m)
+                    write(u, tid, m, "admit", d.threshold)
+            # ---- retrieval through the similarity gate ----
+            cands = list(stored[u])
+            shadow_now = list(shadows[u])
+            sims = {m["id"]: _clip01(rng.gauss(m["base"], cfg.sim_noise))
+                    for m in cands}
+            types = sorted({m["type"] for m in cands})
+            sd = policy.decide(GateContext(
+                gate=GATE_SIMILARITY, llm_core=core, task_type="",
+                user_id=u, trial_id=tid, run_id=cfg.run_id,
+                candidate_memory_types=types))
+            by_type = sd.thresholds_by_type or {}
+            kept = [m for m in cands
+                    if sims[m["id"]] >= by_type.get(m["type"],
+                                                    sd.threshold)]
+            push(dict(base_event("retrieval", u, tid), query_tokens=12,
+                      candidates=[{"id": m["id"], "score": sims[m["id"]],
+                                   "raw_cosine": None,
+                                   "text": f"text of {m['id']}",
+                                   "memory_type": m["type"]}
+                                  for m in cands],
+                      kept_ids=[m["id"] for m in kept],
+                      threshold=sd.threshold,
+                      redundancy_threshold=None,
+                      thresholds_by_type=sd.thresholds_by_type,
+                      settings_version=sd.settings_version))
+            policy.decide(GateContext(
+                gate=GATE_REDUNDANCY, llm_core=core, user_id=u,
+                trial_id=tid, run_id=cfg.run_id))
+            ranked = sorted(kept, key=lambda m: -sims[m["id"]])
+            injected = ranked[: cfg.max_inject]
+            block = sum(cfg.tokens[m["type"]] for m in injected)
+            push(dict(base_event("injection", u, tid),
+                      injected=[{"id": m["id"], "text": f"text of {m['id']}"}
+                                for m in injected],
+                      redundancy_drops=[], redundancy_pairwise=[],
+                      memory_block_text="block", memory_block_tokens=block))
+            # ---- truth ----
+            useful = {}
+            for m in cands + shadow_now:
+                s = sims.get(m["id"])
+                if s is None:
+                    s = _clip01(rng.gauss(m["base"], cfg.sim_noise))
+                mt = m["type"]
+                p = (cfg.p_high[mt] if s >= step_at[mt] else cfg.p_low[mt])
+                if m["dup"]:
+                    p = 0.0
+                useful[m["id"]] = rng.random() < p
+            push(dict(base_event("response", u, tid), response_text="a",
+                      model=core, provider_prompt_tokens=100,
+                      provider_completion_tokens=50))
+            # ---- conversation write through the novelty gate ----
+            if cfg.conversation_writes:
+                conv = new_memory(
+                    u, "conversation",
+                    max_sim=rng.uniform(*cfg.conv_max_sim_range))
+                nd = policy.decide(GateContext(
+                    gate=GATE_NOVELTY, llm_core=core,
+                    task_type="conversation", memory_type="conversation",
+                    user_id=u, trial_id=tid, run_id=cfg.run_id,
+                    max_sim=conv["max_sim"], has_type=True))
+                if conv["max_sim"] < nd.threshold:
+                    stored[u].append(conv)
+                    convs = [m for m in stored[u]
+                             if m["type"] == "conversation"]
+                    if len(convs) > cfg.max_conversation:
+                        stored[u].remove(convs[0])
+                    write(u, tid, conv, "admit", nd.threshold)
+                else:
+                    conv["shadow"] = f"sh-{conv['id']}"
+                    shadows[u].append(conv)
+                    write(u, tid, conv, "reject", nd.threshold,
+                          shadow_id=conv["shadow"])
+            # ---- usage labels ----
+            labels = []
+            for m in injected:
+                fpr, fnr = cfg.labeler_noise.get(m["type"], (0.0, 0.0))
+                said = (rng.random() >= fnr) if useful[m["id"]] else (
+                    rng.random() < fpr)
+                labels.append({"memory_id": m["id"], "used": bool(said)})
+            if labels:
+                push(dict(base_event("usage", u, tid), labels=labels,
+                          labeler_version="sim"))
+            # ---- reward and misses ----
+            n_useful = sum(1 for m in injected if useful[m["id"]])
+            reward = cfg.base + cfg.gain * min(cfg.cap, n_useful) + (
+                rng.gauss(0.0, cfg.reward_sd))
+            reward = round(min(5.0, max(1.0, reward)), 4)
+            rewards.append(reward)
+            tokens_out.append(block)
+            inj_ids = {m["id"] for m in injected}
+            kept_ids = {m["id"] for m in kept}
+            misses = []
+            for m in cands + shadow_now:
+                if m["id"] in inj_ids:
+                    continue
+                # A duplicate's facts are its original's: never missing.
+                p_rep = ((1.0 - cfg.miss_flip) if useful[m["id"]]
+                         else 0.0 if m["dup"] else cfg.false_relevance)
+                if rng.random() >= p_rep:
+                    continue
+                if m.get("shadow"):
+                    attr, matched = "write_gate", "shadow:" + m["shadow"]
+                elif m["id"] not in kept_ids:
+                    attr, matched = "retrieval_gate", m["id"]
+                else:
+                    attr, matched = "injection_gate", m["id"]
+                cats = _TYPE_CATEGORIES[m["type"]]
+                misses.append((f"f-{tid}-{len(misses)}",
+                               cats[rng.randrange(len(cats))], attr,
+                               matched))
+            push(dict(base_event("reward", u, tid), reward_value=reward,
+                      judge_scores={}, missing_facts=[
+                          {"fact_id": f, "text": f"fact {f}",
+                           "category": c, "value": "v"}
+                          for f, c, _, _ in misses]))
+            for f, c, attr, matched in misses:
+                push(dict(base_event("miss", u, tid), fact_id=f,
+                          fact_text=f"fact {f}", fact_category=c,
+                          attribution=attr, matched_memory_id=matched,
+                          match_score=0.9, match_rule="value",
+                          fact_value="v"))
+            push(dict(base_event("store_count", u, tid),
+                      stored_count=len(stored[u])))
+            if sd.explore is not None:
+                explore_n += 1
+    sub.drain()
+    return ClosedLoopResult(events=events, store=store,
+                            settings_trajectory=trajectory,
+                            accepted_trajectory=accepted,
+                            rewards=rewards, tokens=tokens_out,
+                            explore_trials=explore_n, trials=trial_no,
+                            config=cfg)
