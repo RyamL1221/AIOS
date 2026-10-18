@@ -94,6 +94,7 @@ _METHOD_FOR_MODE = {
     "native": "kernel_shared",
     "static": "kernel_shared_tuned",
     "linucb": "kernel_shared_adaptive",
+    "learner": "kernel_shared_learner",
 }
 
 # Expected gating_status fields per mode (mirrors the harness).
@@ -105,9 +106,22 @@ _GATING_EXPECT = {
     "linucb": {"adaptive_policy_enabled": True},
     "native": {"adaptive_policy_enabled": False,
                "static_thresholds_enabled": False},
+    "learner": {"adaptive_policy_enabled": False,
+                "static_thresholds_enabled": False,
+                "policy_mode": "learner"},
 }
 
-MODES = ("none", "static", "linucb", "native")
+MODES = ("none", "static", "linucb", "native", "learner")
+
+# The learner mode (Subtask 16): batch loop on with a batch every
+# LEARNER_BATCH_SIZE trials, short guardrail windows and a low evidence
+# bar so a 4-interaction run exercises batches, proposals and a guardrail
+# verdict; exploration capped at LEARNER_EXPLORE_RATE.
+LEARNER_BATCH = {"enabled": "true", "batch_size": "2", "guard_window": "2",
+                 "reference_window": "2", "min_evidence": "2",
+                 "explore_rate": "0.25"}
+LEARNER_EXPLORE_RATE = 0.25
+LEARNER_INTERACTIONS = 6
 
 
 # --------------------------------------------------------------------------
@@ -167,6 +181,11 @@ def build_mode_config(baseline_text: str, mode: str,
     # gate_policy.mode: native forces the gates off (none).
     gp_mode = "none" if mode == "native" else mode
     text = _set_first_key_after(text, "gate_policy", "mode", f'"{gp_mode}"')
+    if mode == "learner":
+        # Learner mode needs the fast loop and the batch loop on.
+        fast_loop = True
+        for key, value in LEARNER_BATCH.items():
+            text = _set_first_key_after(text, "batch_loop", key, value)
     # adaptive_policy.enabled (master switch for linucb).
     text = _set_first_key_after(
         text, "adaptive_policy", "enabled",
@@ -438,7 +457,8 @@ def gating_matches(mode: str) -> Tuple[bool, str]:
     expect = _GATING_EXPECT[mode]
     mismatch = [
         f"{k}: want {v!r} got {d.get(k)!r}"
-        for k, v in expect.items() if d.get(k) is not v
+        for k, v in expect.items()
+        if (d.get(k) is not v if isinstance(v, bool) else d.get(k) != v)
     ]
     if mismatch:
         return False, "; ".join(mismatch)
@@ -886,11 +906,33 @@ def scan_kernel_log(log_path: str) -> Tuple[bool, str]:
 # --------------------------------------------------------------------------
 # Per-mode run
 # --------------------------------------------------------------------------
+def _check_learner(episode_log: str, report) -> Tuple[bool, str]:
+    """At least one batch ran, and the checker's learner checks
+    (batch_events, explore_share, batch_loop) passed."""
+    import json
+    batches = explores = 0
+    with open(episode_log, encoding="utf-8") as fh:
+        for line in fh:
+            ev = json.loads(line).get("event")
+            batches += ev == "batch"
+            explores += ev == "explore"
+    by_name = {r.name: r for r in report.results}
+    problems = [f"{n}: {by_name[n].detail}" for n in
+                ("batch_events", "explore_share", "batch_loop")
+                if n not in by_name or not by_name[n].passed]
+    if batches == 0:
+        problems.insert(0, "no batch events")
+    if problems:
+        return False, "; ".join(problems)
+    return True, (f"{batches} batch(es), {explores} exploring trial(s); "
+                  + by_name["batch_loop"].detail)
+
+
 CHECK_NAMES = (
     "config_consistent", "gating_status", "harness", "episode_invariants",
     "store_count_crosscheck", "kernel_log_clean", "miss_events_present",
     "upsert_single_memory", "shadow_store", "probation_accounting",
-    "fast_loop_replay_equal", "no_kernel_leftover",
+    "fast_loop_replay_equal", "learner_batch_loop", "no_kernel_leftover",
 )
 
 # The probation pass (--probation-pass): static mode with this band and a
@@ -989,9 +1031,13 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
                 # The fast loop applies on a background worker; let it
                 # catch up with the last trial before reading.
                 _wait_for_fast_loop(episode_log, sidecar)
+            import yaml
+            memory_cfg = (yaml.safe_load(mode_cfg) or {}).get("memory") or {}
             report = check_log(
                 episode_log, mode, expect_shadow=shadow_on,
-                fast_loop_sidecar=sidecar if fast_loop else None)
+                fast_loop_sidecar=sidecar if fast_loop else None,
+                explore_rate=LEARNER_EXPLORE_RATE,
+                memory_config=memory_cfg)
             # Save the per-check report alongside artifacts.
             with open(os.path.join(artifacts_dir, f"invariants_{label}.txt"),
                       "w", encoding="utf-8") as fh:
@@ -1042,6 +1088,13 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
                 results["fast_loop_replay_equal"] = (
                     _check_fast_loop_replay(episode_log, sidecar,
                                             artifacts_dir, label))
+
+            # 5e. Learner (Subtask 16): batches ran; batch events valid,
+            # settings history consistent with them (and with a replay),
+            # exploration within the cap.
+            if mode == "learner":
+                results["learner_batch_loop"] = _check_learner(
+                    episode_log, report)
 
         # 6. Kernel-log error scan.
         results["kernel_log_clean"] = scan_kernel_log(kernel_log)
@@ -1165,6 +1218,14 @@ def dry_run(modes: List[str], probation_pass: bool = False) -> int:
             from aios.memory.learner.fast_loop import FastLoopConfig
             if not FastLoopConfig.from_config(memory).enabled:
                 raise AssertionError("fast_loop.enabled was not set")
+            if mode == "learner":
+                from aios.memory.gating import build_gate_policy
+                from aios.memory.learner.batch_loop import BatchLoopConfig
+                bl = BatchLoopConfig.from_config(memory)
+                if not bl.enabled or bl.batch_size != 2:
+                    raise AssertionError(f"batch_loop not set: {bl}")
+                if build_gate_policy(memory)[1] != "learner":
+                    raise AssertionError("gate policy is not learner")
             print(f"[PASS] {label}: config builds and is consistent")
         except Exception as e:
             ok = False
@@ -1209,7 +1270,7 @@ def print_table(all_results: Dict[str, Dict[str, Tuple[bool, str]]]) -> bool:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="End-to-end gate-mode smoke suite.")
-    ap.add_argument("--modes", default="none,static,linucb,native",
+    ap.add_argument("--modes", default="none,static,linucb,native,learner",
                     help="comma-separated subset of none,static,linucb,native")
     ap.add_argument("--model", default="qwen2.5:7b:ollama",
                     help="assistant model (name:backend)")
@@ -1266,7 +1327,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"Artifacts: {artifacts_root}")
 
     all_results: Dict[str, Dict[str, Tuple[bool, str]]] = {}
-    runs = [(mode, mode, None, 2) for mode in modes]
+    runs = [(mode, mode, None,
+             LEARNER_INTERACTIONS if mode == "learner" else 2)
+            for mode in modes]
     if args.probation_pass:
         runs.append((PROBATION_LABEL, "static", PROBATION_BAND,
                      PROBATION_INTERACTIONS))

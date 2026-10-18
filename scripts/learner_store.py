@@ -137,9 +137,55 @@ def cmd_summarize(args: argparse.Namespace) -> int:
         for line in fast_loop_report(store, ns, _fast_loop_config(),
                                      min_n=args.min_n, top=args.top):
             print(line)
+        for line in batch_loop_report(store, ns):
+            print(line)
     finally:
         store.close()
     return 0
+
+
+def batch_loop_report(store, namespace) -> list:
+    """The learner's settings trajectory per llm_core (Subtask 16):
+    every change with its guardrail outcome, the current settings and
+    the exploration share."""
+    out = []
+    cores = store.bl_cores(namespace=namespace)
+    if not cores:
+        out.append("  batch loop        : (no batches)")
+        return out
+    for core in cores:
+        st = store.bl_state(core, namespace=namespace) or {}
+        trials = store.bl_trials(core, namespace=namespace)
+        n_exp = sum(1 for t in trials if t["explore"])
+        out.append(f"  batch loop {core}: version {st.get('version')}, "
+                   f"{st.get('batch_index')} batch(es), pending "
+                   f"{(st.get('pending') or {}).get('id')}, exploration "
+                   f"{n_exp}/{len(trials)} trials")
+        outcome = {}
+        for h in store.bl_history(core, namespace=namespace):
+            if h["kind"] in ("accept", "rollback"):
+                outcome[h["proposal_id"]] = h
+        for h in store.bl_history(core, namespace=namespace):
+            if h["kind"] != "change":
+                continue
+            o = outcome.get(h["proposal_id"])
+            verdict = ("pending" if o is None else
+                       "accepted (empty range)" if o["kind"] == "accept"
+                       and o.get("guardrail") is None else
+                       f"{o['kind']}ed" if o["kind"] == "accept" else
+                       "rolled back")
+            g = (o or {}).get("guardrail") or {}
+            extra = (f" diff={g['diff']:+.3f} lb={g['lower_bound']:+.3f}"
+                     if g else "")
+            gate, _c, mt = h["parameter"]
+            out.append(f"    clock {h['core_clock']:>5}: {gate}|{mt} "
+                       f"{h['from_value']} -> {h['value']} "
+                       f"({h['direction']}) {verdict}{extra}")
+        vs = store.bl_version_settings(core, int(st.get("version", 0)),
+                                       namespace=namespace) or {}
+        out.append("    current: " + ", ".join(
+            f"{k}={v}" for k, v in sorted(vs.items())))
+    return out
 
 
 def _fast_loop_config():

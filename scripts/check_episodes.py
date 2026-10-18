@@ -7,7 +7,8 @@ under, assert every structural invariant the pipeline is supposed to hold.
 Used standalone (``python scripts/check_episodes.py <log> --mode static``)
 and imported by ``scripts/e2e_smoke.py``.
 
-The gate mode is one of ``none`` | ``static`` | ``linucb`` | ``native``.
+The gate mode is one of ``none`` | ``static`` | ``linucb`` | ``native``
+| ``learner``.
 Mode drives the mode-conditional checks (gate-signal nullness, redundancy
 detail, extraction tokens).
 
@@ -36,6 +37,20 @@ to extend — add a function to ``_CHECKS``):
   judge score lie within the judge's ``[1, 5]`` range.
 * ``store_count_monotonic`` — within a single user's session the
   ``store_count`` never decreases (ordered by trial_id).
+* ``batch_events`` (Subtask 16) — under ``learner`` every ``batch`` event
+  is well formed: status, the seven settings, proposals with a
+  parameter / old / new value / direction / evidence and the framework's
+  verdict, at most one selected and ``applied`` naming it, a guardrail
+  whose accept flag matches ``lower_bound >= -epsilon``; other modes
+  have no ``batch`` / ``explore`` events.
+* ``explore_share`` (Subtask 16) — under ``learner``, per llm_core, at
+  most one ``explore`` event per trial and exploring trials at most
+  ``explore_rate`` (``--explore-rate``, default 0.05) of the trials.
+* ``batch_loop`` (only with ``--fast-loop-sidecar`` under ``learner``) —
+  the sidecar's settings history agrees with the batch events (every
+  applied change, accept and rollback; final settings per llm_core) and
+  equals a replay of the log through the fast loop with a batch loop
+  attached (``--batch-config`` names the config.yaml it ran with).
 * ``fast_loop`` (only with ``--fast-loop-sidecar``, Subtask 14) — every
   trial with a ``reward`` event has a ``trial_stats`` row in the sidecar,
   and the sidecar's fast-loop statistics equal a fresh replay of the log
@@ -55,10 +70,19 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 # Gate modes.
-MODES = ("none", "static", "linucb", "native")
+MODES = ("none", "static", "linucb", "native", "learner")
 
 # Modes in which the gates actually run (so gate signals are populated).
-_GATED_MODES = ("static", "linucb")
+_GATED_MODES = ("static", "linucb", "learner")
+_BATCH_STATUSES = tuple(
+    base + suffix
+    for base in ("idle", "waiting", "warming_up", "no_proposal",
+                 "proposed", "applied_empty", "accepted", "rolled_back")
+    for suffix in ("", "+proposed", "+applied_empty"))
+_SETTINGS_KEYS = tuple(
+    f"{g}|{mt}" for g in ("similarity", "novelty")
+    for mt in ("profile", "task_context", "conversation")
+) + ("redundancy|",)
 # Write-event decisions. ``update`` / ``noop`` (Subtask 13) are an
 # in-place update of an existing memory and an update that changed
 # nothing; neither goes through the novelty gate.
@@ -573,6 +597,166 @@ def _check_write_tiers(events, mode, expect_shadow=None):
 
 
 # Ordered registry of (name, fn). Extend by appending.
+def _check_batch_events(events, mode):
+    batches = [e for e in events if e.get("event") == "batch"]
+    explores = [e for e in events if e.get("event") == "explore"]
+    if mode != "learner":
+        if batches or explores:
+            return False, (f"{len(batches)} batch / {len(explores)} "
+                           f"explore event(s) outside learner mode")
+        return True, "no batch / explore events (not learner mode)"
+    if not batches:
+        return False, "learner mode but no batch events"
+    bad: List[str] = []
+    for e in batches:
+        tag = f"batch {e.get('llm_core')}#{e.get('batch_index')}"
+        if e.get("status") not in _BATCH_STATUSES:
+            bad.append(f"{tag}: status {e.get('status')!r}")
+        settings = e.get("settings") or {}
+        if sorted(settings) != sorted(_SETTINGS_KEYS):
+            bad.append(f"{tag}: settings keys {sorted(settings)}")
+        selected = []
+        for p in e.get("proposals") or []:
+            par = p.get("parameter") or {}
+            if not {"gate", "llm_core", "memory_type"} <= set(par) or (
+                    p.get("direction") not in ("tighten", "loosen")) or (
+                    not isinstance(p.get("old_value"), (int, float))) or (
+                    not isinstance(p.get("new_value"), (int, float))) or (
+                    not isinstance(p.get("evidence"), dict)) or (
+                    "accepted_by_framework" not in p):
+                bad.append(f"{tag}: malformed proposal {p.get('id')!r}")
+            if p.get("selected"):
+                selected.append(p)
+                if not p.get("accepted_by_framework"):
+                    bad.append(f"{tag}: selected a refused proposal")
+        if len(selected) > 1:
+            bad.append(f"{tag}: {len(selected)} proposals selected")
+        applied = e.get("applied")
+        if (applied is None) != (not selected) or (
+                selected and selected[0].get("id") != applied):
+            bad.append(f"{tag}: applied={applied!r} does not match the "
+                       "selected proposal")
+        if applied and settings.get(
+                f"{selected[0]['parameter']['gate']}|"
+                f"{selected[0]['parameter']['memory_type']}") != (
+                selected[0]["new_value"]):
+            bad.append(f"{tag}: settings do not carry the applied value")
+        g = e.get("guardrail")
+        if g is not None:
+            lb, eps = g.get("lower_bound"), g.get("epsilon")
+            if not all(isinstance(x, (int, float)) for x in (lb, eps)) or (
+                    bool(g.get("accept")) != (lb >= -eps - 1e-9)):
+                bad.append(f"{tag}: guardrail accept={g.get('accept')} "
+                           f"lower_bound={lb} epsilon={eps}")
+    if bad:
+        return False, "; ".join(bad[:5]) + (
+            f" (+{len(bad) - 5} more)" if len(bad) > 5 else "")
+    return True, (f"{len(batches)} batch event(s) well formed, "
+                  f"{sum(1 for e in batches if e.get('applied'))} change(s) "
+                  "applied")
+
+
+def check_explore_share(events, mode, explore_rate=0.05):
+    explores = [e for e in events if e.get("event") == "explore"]
+    if mode != "learner":
+        return True, "not learner mode"
+    trials: Dict[str, set] = defaultdict(set)
+    for e in events:
+        if e.get("event") == "reward" and e.get("trial_id") is not None:
+            trials[e.get("llm_core") or ""].add(
+                (e.get("run_id"), _norm_trial(e.get("trial_id"))))
+    per: Dict[str, List] = defaultdict(list)
+    for e in explores:
+        per[e.get("llm_core") or ""].append(
+            (e.get("run_id"), _norm_trial(e.get("trial_id"))))
+    bad, parts = [], []
+    for core in sorted(set(trials) | set(per)):
+        keys = per.get(core, [])
+        if len(keys) != len(set(keys)):
+            bad.append(f"{core}: a trial has more than one explore event")
+        n = len(trials.get(core, ()))
+        share = len(set(keys)) / n if n else 0.0
+        parts.append(f"{core}: {len(set(keys))}/{n} = {share:.3f}")
+        if share > explore_rate + 1e-9:
+            bad.append(f"{core}: exploration share {share:.3f} > "
+                       f"{explore_rate}")
+    if bad:
+        return False, "; ".join(bad)
+    return True, ("; ".join(parts) or "no trials") + (
+        f" (cap {explore_rate})")
+
+
+def check_batch_loop(events: List[Dict[str, Any]], sidecar_path: str,
+                     memory_config: Optional[Dict[str, Any]] = None,
+                     namespace: Optional[str] = None) -> "tuple[bool, str]":
+    """The ``batch_loop`` invariant (Subtask 16)."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from aios.memory.learner.batch_loop import (
+        BatchLoop, BatchLoopConfig, LearnerSettings,
+    )
+    from aios.memory.learner.fast_loop import FastLoopConfig, replay_events
+    from aios.memory.learner.store import LearnerStore
+
+    if not os.path.exists(sidecar_path):
+        return False, f"no sidecar at {sidecar_path}"
+    mc = memory_config or {}
+    bcfg = BatchLoopConfig.from_config(mc)
+    fcfg = FastLoopConfig.from_config(mc)
+    batches = [e for e in events if e.get("event") == "batch"]
+    online = LearnerStore(sidecar_path, namespace=namespace or "default")
+    problems = []
+    try:
+        hist = online.bl_history()
+        snap_online = online.batch_loop_snapshot()
+        changes = {h["proposal_id"] for h in hist if h["kind"] == "change"}
+        applied = {e["applied"] for e in batches if e.get("applied")}
+        if changes != applied:
+            problems.append(f"history changes {sorted(changes)} != batch "
+                            f"applied {sorted(applied)}")
+        for kind, want in (("accept", True), ("rollback", False)):
+            h_ids = {h["proposal_id"] for h in hist if h["kind"] == kind}
+            b_ids = {e["guardrail"]["proposal_id"] for e in batches
+                     if e.get("guardrail") and bool(
+                         e["guardrail"].get("accept")) == want}
+            if want:
+                b_ids |= {e["accepted_without_guardrail"] for e in batches
+                          if e.get("accepted_without_guardrail")}
+            if h_ids != b_ids:
+                problems.append(f"history {kind} {sorted(h_ids)} != batch "
+                                f"guardrail {sorted(b_ids)}")
+        last: Dict[str, Dict] = {}
+        for e in batches:
+            last[e.get("llm_core")] = e
+        for core, e in last.items():
+            st = online.bl_state(core) or {}
+            vs = online.bl_version_settings(core, int(st.get("version", -1)))
+            if vs != e.get("settings"):
+                problems.append(f"{core}: sidecar settings {vs} != last "
+                                f"batch event {e.get('settings')}")
+        # Replay through the fast loop with a batch loop attached.
+        offline = LearnerStore(":memory:", namespace=namespace or "default")
+        loop = BatchLoop(offline, bcfg, fcfg,
+                         LearnerSettings(mc.get("static_thresholds") or {}))
+        replay_events(events, offline, config=fcfg,
+                      trial_hooks=[loop.on_trial_applied])
+        snap_offline = offline.batch_loop_snapshot()
+        diff = [k for k in sorted(set(snap_online) | set(snap_offline))
+                if json.dumps(snap_online.get(k), sort_keys=True)
+                != json.dumps(snap_offline.get(k), sort_keys=True)]
+        if diff:
+            problems.append("online != replay in: " + ", ".join(diff))
+    finally:
+        online.close()
+    if problems:
+        return False, "; ".join(problems)
+    n_roll = sum(1 for h in hist if h["kind"] == "rollback")
+    return True, (f"{len(batches)} batch(es), {len(applied)} change(s), "
+                  f"{n_roll} rollback(s): history matches the batch "
+                  "events; online == replay")
+
+
 _CHECKS: List[tuple] = [
     ("required_events", _check_required_events),
     ("write_gate_signal", _check_write_gate_signal),
@@ -584,6 +768,7 @@ _CHECKS: List[tuple] = [
     ("store_count_monotonic", _check_store_count_monotonic),
     ("miss_events", _check_miss_events),
     ("write_tiers", _check_write_tiers),
+    ("batch_events", _check_batch_events),
 ]
 
 
@@ -653,6 +838,8 @@ def check_events(
     events: List[Dict[str, Any]], mode: str, log_path: str = "<events>",
     expect_shadow: Optional[bool] = None,
     fast_loop_sidecar: Optional[str] = None,
+    explore_rate: float = 0.05,
+    memory_config: Optional[Dict[str, Any]] = None,
 ) -> CheckReport:
     """Run every invariant check over ``events`` for ``mode``.
 
@@ -675,6 +862,13 @@ def check_events(
         except Exception as exc:  # a check crash is a failure, not an abort
             passed, detail = False, f"check raised: {type(exc).__name__}: {exc}"
         report.add(name, passed, detail)
+    if mode == "learner":
+        try:
+            passed, detail = check_explore_share(events, mode, explore_rate)
+        except Exception as exc:
+            passed, detail = False, (
+                f"check raised: {type(exc).__name__}: {exc}")
+        report.add("explore_share", passed, detail)
     if fast_loop_sidecar is not None:
         try:
             passed, detail = check_fast_loop(events, fast_loop_sidecar)
@@ -682,17 +876,30 @@ def check_events(
             passed, detail = False, (
                 f"check raised: {type(exc).__name__}: {exc}")
         report.add("fast_loop", passed, detail)
+        if mode == "learner":
+            try:
+                passed, detail = check_batch_loop(
+                    events, fast_loop_sidecar, memory_config)
+            except Exception as exc:
+                passed, detail = False, (
+                    f"check raised: {type(exc).__name__}: {exc}")
+            report.add("batch_loop", passed, detail)
     return report
 
 
 def check_log(log_path: str, mode: str,
               expect_shadow: Optional[bool] = None,
-              fast_loop_sidecar: Optional[str] = None) -> CheckReport:
+              fast_loop_sidecar: Optional[str] = None,
+              explore_rate: float = 0.05,
+              memory_config: Optional[Dict[str, Any]] = None
+              ) -> CheckReport:
     """Load ``log_path`` and run :func:`check_events`."""
     events = load_events(log_path)
     return check_events(events, mode, log_path=log_path,
                         expect_shadow=expect_shadow,
-                        fast_loop_sidecar=fast_loop_sidecar)
+                        fast_loop_sidecar=fast_loop_sidecar,
+                        explore_rate=explore_rate,
+                        memory_config=memory_config)
 
 
 def format_report(report: CheckReport) -> str:
@@ -715,12 +922,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--fast-loop-sidecar", default=None,
                     help="the run's learner sidecar (fast loop on): adds "
                          "the fast_loop check")
+    ap.add_argument("--explore-rate", type=float, default=None,
+                    help="learner: exploration cap (default: the batch "
+                         "config's, else 0.05)")
+    ap.add_argument("--batch-config", default=None,
+                    help="learner: the config.yaml the run used (batch "
+                         "loop / fast loop / static thresholds)")
     args = ap.parse_args(argv)
+    memory_config = None
+    if args.batch_config:
+        import yaml
+        with open(args.batch_config, encoding="utf-8") as fh:
+            memory_config = (yaml.safe_load(fh) or {}).get("memory") or {}
+    rate = args.explore_rate
+    if rate is None:
+        rate = ((((memory_config or {}).get("gate_learner") or {})
+                 .get("batch_loop") or {}).get("explore_rate", 0.05))
 
     report = check_log(
         args.log, args.mode,
         expect_shadow=None if args.shadow is None else args.shadow == "on",
-        fast_loop_sidecar=args.fast_loop_sidecar)
+        fast_loop_sidecar=args.fast_loop_sidecar, explore_rate=rate,
+        memory_config=memory_config)
     print(format_report(report))
     return 0 if report.ok else 1
 

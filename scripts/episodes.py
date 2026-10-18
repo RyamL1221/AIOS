@@ -41,7 +41,7 @@ import argparse
 import json
 import os
 import sys
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from typing import Any, Dict, List, Optional
 
 
@@ -390,6 +390,42 @@ def _print_tiers(trials: "OrderedDict[str, dict]") -> None:
           + ", ".join(f"{k}={v}" for k, v in totals.items()))
 
 
+def batch_lines(events: List[Dict[str, Any]]) -> List[str]:
+    """The learner's batch loop in a run (Subtask 16): one line per
+    batch (status, applied change, guardrail verdict) and the
+    exploration share per llm_core."""
+    out: List[str] = []
+    batches = [e for e in events if e.get("event") == "batch"]
+    explores = [e for e in events if e.get("event") == "explore"]
+    if not batches and not explores:
+        return out
+    out.append("\n  Batch loop:")
+    for e in batches:
+        line = (f"    {e.get('llm_core')} batch {e.get('batch_index')} "
+                f"@clock {e.get('core_clock')}: {e.get('status')}")
+        g = e.get("guardrail")
+        if g:
+            verdict = "ACCEPT" if g.get("accept") else "ROLLBACK"
+            line += (f"; guardrail {verdict} {g.get('proposal_id')} "
+                     f"diff={g.get('diff'):+.3f} "
+                     f"lb={g.get('lower_bound'):+.3f}")
+        for prop in e.get("proposals") or []:
+            if prop.get("selected"):
+                par = prop["parameter"]
+                line += (f"; applied {par['gate']}|{par['memory_type']} "
+                         f"{prop['old_value']} -> {prop['new_value']}")
+        out.append(line)
+    trials: Dict[str, set] = defaultdict(set)
+    for e in events:
+        if e.get("event") == "reward":
+            trials[e.get("llm_core") or ""].add(str(e.get("trial_id")))
+    for core, ids in sorted(trials.items()):
+        n_exp = len({str(e.get("trial_id")) for e in explores
+                     if (e.get("llm_core") or "") == core})
+        out.append(f"    exploration {core}: {n_exp}/{len(ids)} trials")
+    return out
+
+
 def _fmt(v: Any) -> str:
     if v is None:
         return "-"
@@ -449,6 +485,8 @@ def main() -> int:
         _print_summary(run_id, trials)
         _print_tiers(trials)
         _print_write_decisions(trials)
+        for line in batch_lines(events):
+            print(line)
     return 0
 
 

@@ -94,7 +94,9 @@ class SmokeFastLoopTest(unittest.TestCase):
             self.assertTrue(FastLoopConfig.from_config(on).enabled)
             same = e2e_smoke.build_mode_config(self.baseline, mode)
             off = yaml.safe_load(same)["memory"]
-            self.assertFalse(FastLoopConfig.from_config(off).enabled)
+            # Learner mode needs the fast loop: always on (Subtask 16).
+            self.assertEqual(FastLoopConfig.from_config(off).enabled,
+                             mode == "learner")
 
     def test_replay_equal_check(self):
         tmp = tempfile.mkdtemp(prefix="fl_smoke_")
