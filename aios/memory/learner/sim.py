@@ -4,7 +4,7 @@ Generates the episode events a kernel run would log (write, retrieval,
 injection, response, usage, reward, miss, store_count), in the same
 shapes and order as ``logs/episodes/*.jsonl``, from a model whose truth
 is known, so the fast loop and the estimators (and, later, the batch
-loop and learner of Subtasks 15-18) can be tested against it.
+loop and learner of Subtasks 16-19) can be tested against it.
 
 The model, per user:
 
@@ -47,6 +47,13 @@ _TYPE_CATEGORIES = {
 }
 
 
+def _default_noise() -> Dict[str, Tuple[float, float]]:
+    from aios.memory.learner.fast_loop import DEFAULT_LABELER_NOISE
+
+    return {mt: (r["fpr"], r["fnr"])
+            for mt, r in DEFAULT_LABELER_NOISE.items() if mt != "default"}
+
+
 @dataclass
 class SimConfig:
     seed: int = 0
@@ -73,11 +80,10 @@ class SimConfig:
     redundancy_threshold: Optional[float] = None
     max_inject: int = 5
     novelty_max_sim_range: Tuple[float, float] = (0.5, 1.0)
-    # Labeler noise per memory type: (fpr, fnr).
+    # Labeler noise per memory type: (fpr, fnr). Defaults to the rates
+    # the estimators assume (fast_loop.DEFAULT_LABELER_NOISE).
     labeler_noise: Dict[str, Tuple[float, float]] = field(
-        default_factory=lambda: {
-            "profile": (0.19, 0.06), "task_context": (0.46, 0.02),
-            "conversation": (0.24, 0.04)})
+        default_factory=lambda: _default_noise())
     # Miss judge.
     missing_facts: bool = True
     miss_flip: float = 0.25

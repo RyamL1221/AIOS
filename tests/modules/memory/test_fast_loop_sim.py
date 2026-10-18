@@ -79,12 +79,15 @@ class UsageRecoveryTest(unittest.TestCase):
             lines.append(f"{mt}: uncorrected bias {raw:+.3f} (expected "
                          f"{expected:+.3f}), corrected {corr:+.3f}")
             self.assertLess(abs(raw - expected), 0.03)
-            self.assertLess(abs(corr), abs(raw) / 3)
+            self.assertLess(abs(corr), 0.03)
+            if abs(expected) > 0.05:
+                self.assertLess(abs(corr), abs(raw) / 3)
         print("\n[sim] " + "; ".join(lines)
               + f"; uncorrected interval coverage {covered}/"
               f"{len(self.rows)}")
         task = statistics.mean(d for d, _ in by_type["task_context"])
-        self.assertGreater(task, 0.18)   # FPR 0.46 -> worst bias
+        fpr, fnr = CFG.noise("task_context")
+        self.assertGreater(task, (fpr - fnr) / 2 - 0.03)  # worst bias
         self.assertLess(covered / len(self.rows), 0.5)
 
 
@@ -197,11 +200,11 @@ class ChangePointTest(unittest.TestCase):
                 disc_cross = t - change_at
             if raw_cross is None and memory_usage(row, CFG).p < 0.5:
                 raw_cross = t - change_at
-        # Profile labeler (FPR 0.19, FNR 0.06): observed 0.94 before,
-        # 0.265 after; corrected 0.5 <=> observed 0.565. Discounted:
-        # 0.265 + 0.63 g^k = 0.565 (1 - 0.048 g^k) -> g^k = 0.457 -> k ~ 39
-        # at g = 0.98. Raw: (150 x 0.94 + 0.265 k) / (150 + k) = 0.565 ->
-        # k ~ 188.
+        # Profile labeler (FPR 0.176, FNR 0.138): observed 0.862 before,
+        # 0.245 after; corrected 0.5 <=> observed 0.519. Discounted:
+        # 0.245 + 0.576 g^k = 0.519 (1 - 0.048 g^k) -> g^k = 0.457 ->
+        # k ~ 39 at g = 0.98. Raw: (150 x 0.862 + 0.245 k) / (150 + k) =
+        # 0.519 -> k ~ 188.
         print(f"\n[sim] change 1.0 -> 0.1 at trial {change_at}: discounted "
               f"corrected rate < 0.5 after {disc_cross} trials (expected "
               f"~39), raw after {raw_cross} (expected ~188)")
