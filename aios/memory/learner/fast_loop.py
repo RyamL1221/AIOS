@@ -5,7 +5,7 @@ After each trial the fast loop folds that trial's episode events
 the ``LearnerStore`` statistics: per memory, per fact type, per gate
 score bin, and one row per trial. It is OBSERVATION ONLY: nothing here
 changes a gate decision, a stored memory, a prompt or injected content.
-The batch loop (Subtask 15) reads these statistics.
+The batch loop (Subtask 16) reads these statistics.
 
 * :func:`apply_trial` is the update rule: a function of the trial's
   events (plus the user's earlier events, for memory metadata) and the
@@ -69,21 +69,22 @@ logger = logging.getLogger("episode_log.fast_loop")
 # Defaults (sources recorded in docs/FAST_LOOP.md)
 # ---------------------------------------------------------------------------
 # Miss reliability weight per fact category = 1 - the category's decoy
-# false-relevance rate (docs/MISS_ATTRIBUTION.md, "Decoy false-relevance
-# by the decoy's own fact type", 120 decoys, gpt-5.4 judge).
-# profile_style is 0.0 by decision: style decoys are judged relevant
-# 10 / 11 times, so a style miss carries no information.
+# false-relevance rate ON pm_v1 (Subtask 15: the saved Subtask-14 Step-6
+# trials re-judged by gpt-5.4, 6 replicates, 864 decoys drawn from other
+# pm_v1 dev users; docs/MISS_ATTRIBUTION.md). profile_style is 0.0 by
+# decision (13 / 13 style decoys judged relevant). The Subtask-11 values
+# (generated users, persona decoys) are in docs/FAST_LOOP.md.
 DEFAULT_MISS_WEIGHTS: Dict[str, float] = {
-    "profile_name": 1.0,         # 0 / 15
-    "profile_tool": 0.897,       # 3 / 29
-    "profile_language": 0.8,     # 2 / 10
-    "profile_style": 0.0,        # 10 / 11, excluded
-    "task_project": 0.75,        # 3 / 12
-    "task_experiment": 0.667,    # 6 / 18
-    "task_blocker": 0.733,       # 4 / 15
-    "task_next_step": 0.8,       # 2 / 10
-    # Any other category: 1 - the overall rate (30 / 120 = 25%).
-    "default": 0.75,
+    "profile_name": 0.888,       # 11 / 98
+    "profile_tool": 0.625,       # 6 / 16
+    "profile_language": 0.951,   # 2 / 41
+    "profile_style": 0.0,        # 13 / 13, excluded
+    "task_project": 0.549,       # 46 / 102
+    "task_experiment": 0.592,    # 42 / 103
+    "task_blocker": 0.373,       # 69 / 110
+    "task_next_step": 0.304,     # 265 / 381
+    # Any other category: 1 - the overall rate (454 / 864 = 52.5%).
+    "default": 0.475,
 }
 
 # Usage-labeler noise per memory type, from the Subtask-10 held-out
@@ -434,7 +435,7 @@ def apply_trial(store, namespace: Optional[str],
         }
         batch.clock_updates = {("user", user_id): uclock,
                                ("core", core): cclock}
-        index = {"cand": {}, "injected": [], "red": {}}
+        index = {"cand": {}, "injected": [], "red": {}, "dtm": {}}
     else:
         user_id, core = existing["user_id"], existing["llm_core"]
         uclock, cclock = existing["user_clock"], existing["core_clock"]
@@ -442,6 +443,7 @@ def apply_trial(store, namespace: Optional[str],
         index.setdefault("cand", {})
         index.setdefault("injected", [])
         index.setdefault("red", {})
+        index.setdefault("dtm", {})
     index_before = json.dumps(index, sort_keys=True)
 
     ctx = _TrialCtx(store, namespace, batch, cfg, uclock, cclock,
@@ -498,7 +500,7 @@ def _on_write(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
         if sid:
             ctx.batch.refs[SHADOW_PREFIX + sid] = {
                 "bin": b, "llm_core": core, "memory_type": mt,
-                "fact_type": ft,
+                "fact_type": ft, "clock": ctx.cclock,
             }
     elif decision == "update":
         ctx.fact(core, mt, ft, "updates")
@@ -668,10 +670,22 @@ def _on_miss(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
         if not ref:
             return
         if ref.get("bin") is not None:
-            ctx.bin(GATE_NOVELTY, ref["llm_core"], ref["memory_type"],
-                    ref["bin"], "rejected_then_missed")
-            ctx.bin(GATE_NOVELTY, ref["llm_core"], ref["memory_type"],
-                    ref["bin"], "rejected_then_missed_w", micro)
+            # A reject counts once in rejected_then_missed, however many
+            # of its facts are later missed (across trials), weighted by
+            # its most reliable miss: the bin's rate stays in [0, 1]. The
+            # credit goes to the reject's own clock, so the result does
+            # not depend on the order the misses arrive in.
+            prev = ref.get("missed_micro")
+            if prev is None or micro > prev:
+                args = (GATE_NOVELTY, ref["llm_core"], ref["memory_type"],
+                        ref["bin"])
+                clock = ref.get("clock")
+                if prev is None:
+                    ctx.bin(*args, "rejected_then_missed", clock=clock)
+                ctx.bin(*args, "rejected_then_missed_w",
+                        micro - (prev or 0), clock=clock)
+                ref = dict(ref, missed_micro=micro)
+                ctx.batch.refs[matched] = ref
         ctx.fact(ref["llm_core"], ref["memory_type"], ref["fact_type"],
                  "write_gate_misses")
         ctx.fact(ref["llm_core"], ref["memory_type"], ref["fact_type"],
@@ -680,21 +694,29 @@ def _on_miss(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
     ctx.mem(matched, "miss:" + attribution)
     ctx.mem(matched, "missw:" + attribution, micro)
     red = ctx.index["red"].get(matched)
+    target = None
     if attribution == ATTR_RETRIEVAL_GATE and red is None:
         cand = ctx.index["cand"].get(matched)
         if cand is not None and not cand[2]:
             b, mt, _, core = cand
-            ctx.bin(GATE_RETRIEVAL, core, mt, b, "dropped_then_missed")
-            ctx.bin(GATE_RETRIEVAL, core, mt, b, "dropped_then_missed_w",
-                    micro)
+            target = (GATE_RETRIEVAL, core, mt, b)
     elif attribution in (ATTR_INJECTION_GATE, ATTR_RETRIEVAL_GATE):
         # A redundancy drop (logs from before the attribution fix call
         # it retrieval_gate).
         if red is not None:
             b, mt, core = red
-            ctx.bin(GATE_REDUNDANCY, core, mt, b, "dropped_then_missed")
-            ctx.bin(GATE_REDUNDANCY, core, mt, b, "dropped_then_missed_w",
-                    micro)
+            target = (GATE_REDUNDANCY, core, mt, b)
+    if target is not None:
+        # A drop counts once per trial in dropped_then_missed, however
+        # many of its facts were missed, weighted by its most reliable
+        # miss: the bin's rate stays in [0, 1].
+        key = f"{target[0]}|{matched}"
+        prev = ctx.index["dtm"].get(key)
+        if prev is None or micro > prev:
+            if prev is None:
+                ctx.bin(*target, "dropped_then_missed")
+            ctx.bin(*target, "dropped_then_missed_w", micro - (prev or 0))
+            ctx.index["dtm"][key] = micro
 
 
 _HANDLERS = {

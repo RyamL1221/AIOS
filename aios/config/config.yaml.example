@@ -111,20 +111,21 @@ memory:
       discount_gamma: 0.98
       bin_width: 0.02
     # Miss reliability weight per fact category = 1 - its decoy
-    # false-relevance rate (docs/MISS_ATTRIBUTION.md); profile_style is
-    # excluded (0.0). "default" applies to any other category.
+    # false-relevance rate on pm_v1 (Subtask 15, docs/MISS_ATTRIBUTION.md);
+    # profile_style is excluded (0.0). "default" applies to any other
+    # category.
     miss_weights:
-      profile_name: 1.0
-      profile_tool: 0.897
-      profile_language: 0.8
+      profile_name: 0.888
+      profile_tool: 0.625
+      profile_language: 0.951
       profile_style: 0.0
-      task_project: 0.75
-      task_experiment: 0.667
-      task_blocker: 0.733
-      task_next_step: 0.8
-      default: 0.75
-    # Usage-labeler noise per memory type (Subtask-10 held-out
-    # validation, docs/USAGE_LABELER.md), used to correct usage rates at
+      task_project: 0.549
+      task_experiment: 0.592
+      task_blocker: 0.373
+      task_next_step: 0.304
+      default: 0.475
+    # Usage-labeler noise per memory type (Subtask-15 pm_v1 re-validation,
+    # docs/USAGE_LABELER.md), used to correct usage rates at
     # read time (aios/memory/learner/estimators.py).
     labeler_noise:
       conversation: {fpr: 0.24, fnr: 0.04}

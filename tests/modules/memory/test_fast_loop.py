@@ -202,7 +202,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg.miss_weights, DEFAULT_MISS_WEIGHTS)
         self.assertEqual(cfg.labeler_noise, DEFAULT_LABELER_NOISE)
         self.assertEqual(cfg.miss_weight("profile_style"), 0.0)
-        self.assertEqual(cfg.miss_weight("something_new"), 0.75)
+        self.assertEqual(cfg.miss_weight("something_new"), 0.475)
         self.assertEqual(cfg.noise("task_context"), (0.46, 0.02))
         self.assertEqual(cfg.noise("unknown"), (0.32, 0.029))
 
@@ -356,29 +356,48 @@ class UpdateRuleTest(unittest.TestCase):
         ])
         b = _bin(self.store, "retrieval", "profile", 20)
         self.assertEqual(b["dropped"], 1)
-        self.assertEqual(b["dropped_then_missed"], 2)
-        # profile_tool 0.897 + profile_style 0.0
+        # Two misses on one drop count once, at the larger weight
+        # (profile_tool 0.625; profile_style 0.0).
+        self.assertEqual(b["dropped_then_missed"], 1)
         self.assertEqual(b["dropped_then_missed_w"],
-                         round(0.897 * FL_MICRO))
+                         round(0.625 * FL_MICRO))
         red = _bin(self.store, "redundancy", "task_context", 45)
         self.assertEqual((red["dropped"], red["dropped_then_missed"]),
                          (1, 1))
         nov = _bin(self.store, "novelty", "conversation", 47)
         self.assertEqual((nov["rejected"], nov["rejected_then_missed"],
                           nov["rejected_then_missed_w"]),
-                         (1, 1, round(0.733 * FL_MICRO)))
+                         (1, 1, round(0.373 * FL_MICRO)))
         facts = {r["fact_type"]: r for r in
                  self.store.list_fact_type_stats()}
         self.assertEqual(facts["conversation"]["write_gate_misses"], 1)
         d1 = self.store.get_fl_memory("d1")
         self.assertEqual(d1["fl_misses"], {"retrieval_gate": 2})
         self.assertEqual(d1["fl_misses_w"],
-                         {"retrieval_gate": round(0.897 * FL_MICRO)})
+                         {"retrieval_gate": round(0.625 * FL_MICRO)})
         trial = self.store.get_trial_stats(RUN, "0")
         self.assertEqual(trial["missing_expected"], 5)
         self.assertEqual(trial["misses"]["attr:retrieval_gate"], 2)
         self.assertEqual(trial["misses"]["fact:profile_style"], 1)
         self.assertEqual(trial["misses_w"]["fact:profile_style"], 0)
+
+    def test_a_reject_missed_in_several_trials_counts_once(self):
+        self.apply([_write(0, None, "conversation", decision="reject",
+                           max_sim=0.95, ft="conversation",
+                           shadow_id="s1"), _reward(0)])
+        for t, cat in ((1, "task_next_step"), (2, "profile_name")):
+            missing = [(f"f{t}", cat, "write_gate", "shadow:s1")]
+            self.apply([_reward(t, missing), *_misses(t, missing)])
+        nov = _bin(self.store, "novelty", "conversation", 47)
+        self.assertEqual((nov["rejected"], nov["rejected_then_missed"]),
+                         (1, 1))
+        self.assertEqual(nov["rejected_then_missed_w"],
+                         round(0.888 * FL_MICRO))
+        # Credited at the reject's own clock (trial 0 -> core clock 1).
+        self.assertEqual(nov["d_clock"], 1)
+        facts = {r["fact_type"]: r for r in
+                 self.store.list_fact_type_stats()}
+        self.assertEqual(facts["conversation"]["write_gate_misses"], 2)
 
     def test_redundancy_drop_is_not_a_similarity_drop(self):
         # As logged: kept_ids exclude the redundancy drop r1.
