@@ -34,6 +34,29 @@ _PROFILE_KEY_ORDER: list[str] = [
     "style",
 ]
 
+# -- Schema keys -> template keys ----------------------------------
+# The agents store profile / task-context JSON under the SDK's schema
+# keys (``user_name``, ``current_project``, ...); the templates above and
+# below are keyed by short names (``name``, ``project``, ...). The SDK's
+# KEY_ALIASES (short / variant spelling -> schema key) is the single
+# record of those spellings, so a schema key is resolved to its template
+# through it rather than through a second copy here (Subtask 15).
+try:
+    from cerebrum.memory.schema import KEY_ALIASES as _KEY_ALIASES
+except Exception:  # pragma: no cover - older SDK without the schema
+    _KEY_ALIASES = {}
+
+
+def _template_key(memory_type: str, key: str, templates: dict) -> str:
+    """The template key for a stored key: the key itself, or a short
+    alias of it (via the SDK's KEY_ALIASES) that has a template."""
+    if key in templates:
+        return key
+    for alias, target in _KEY_ALIASES.get(memory_type, {}).items():
+        if target == key and alias in templates:
+            return alias
+    return key
+
 # -- Task-context formatting templates -----------------------------
 
 _TASK_TEMPLATES: dict[str, str] = {
@@ -84,9 +107,19 @@ def _value_to_str(value: object) -> str:
     return str(value)
 
 
+def _canonical(data: dict, memory_type: str, templates: dict) -> dict:
+    """``data`` re-keyed to template keys where one applies (first
+    spelling wins), keeping every other key."""
+    out: dict = {}
+    for key, value in data.items():
+        out.setdefault(_template_key(memory_type, key, templates), value)
+    return out
+
+
 def _format_profile(data: dict) -> str:
     """Format a profile JSON dict into a natural language
     sentence prefixed with ``"User profile:"``."""
+    data = _canonical(data, "profile", _PROFILE_TEMPLATES)
     parts: list[str] = ["User profile:"]
 
     for key in _PROFILE_KEY_ORDER:
@@ -110,6 +143,7 @@ def _format_profile(data: dict) -> str:
 def _format_task_context(data: dict) -> str:
     """Format a task-context JSON dict into a natural language
     sentence prefixed with ``"Current task context:"``."""
+    data = _canonical(data, "task_context", _TASK_TEMPLATES)
     parts: list[str] = ["Current task context:"]
 
     for key in _TASK_KEY_ORDER:
