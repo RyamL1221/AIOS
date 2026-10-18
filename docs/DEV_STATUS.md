@@ -72,10 +72,13 @@ task_context memory per user, and every later write of that type is an
 `probation_accounting` check. Every mode also runs a `shadow_store`
 check against a scratch learner sidecar under the artifacts directory.
 
-Latest baseline report: `logs/smoke/20261017_165252/report.txt` —
-**OVERALL: PASS** (Subtask 14, on pm_v1 dev, fast loop on; all four
-modes plus the probation pass; every check green, incl.
-`fast_loop_replay_equal` and the checker's `fast_loop`). Previous
+Latest baseline report: `logs/smoke/20261018_105022/report.txt` —
+**OVERALL: PASS** (Subtask 15, pm_v1 dev, fast loop on, re-searched
+static thresholds; all four modes plus the probation pass, which pins
+its own novelty threshold of 0.6). Subtask 14:
+`logs/smoke/20261017_165252/report.txt` — **OVERALL: PASS** (every
+check green, incl. `fast_loop_replay_equal` and the checker's
+`fast_loop`). Previous
 (Subtask 13): `logs/smoke/20261015_155640/report.txt`, every check green, incl. `upsert_single_memory`,
 `write_tiers`, `shadow_store`, `probation_accounting`, the
 `store_count` cross-check `logged==direct` and `no_kernel_leftover`). (`logs/` is gitignored, so the report lives
@@ -103,19 +106,14 @@ no kernel process from the run remains.
     MemoryFormatter's profile template expects `name` / `tools` / ..., so
     it falls back to `user_name: ... preferred_tools: ...`. Pre-existing,
     harmless to the labeler (template tokens are excluded); not changed.
-27. **Search runner is single-interaction.** `threshold_search.py`
-    runs `--trials N` on generated users; the Subtask-15 re-search needs
-    session mode on pm_v1 (a runner change, Step 5).
-
-## Subtask 15 status (in progress, stopped after Step 4 for approval)
-
-Steps 1-4 done: retrieval thresholds logged (Known issue 21); usage
-labeler v2 validated and shipped (Known issue 23); missing-fact judge
-re-measured on pm_v1 offline and miss weights updated (Known issue 24;
-`docs/MISS_ATTRIBUTION.md`); decision (g) grids re-derived (table in
-Open decisions and `docs/USAGE_LABELER.md`). Step 5 (tuned threshold
-re-search) awaits approval. Config baseline hash (labeler v2, pm_v1
-noise rates and miss weights): `6241cad463a412039105fff79ed09683a03d3ceeaadbc80c648a8ac0483d8d18`.
+27. **Search runner was single-interaction — RESOLVED (Subtask 15,
+    Cerebrum `9926ab7`).** `threshold_search.py` now has session mode on
+    the fixed dataset, per-model grids, permissive held baselines,
+    per-trial persistence and paired comparisons.
+28. **Static-threshold defaults are stale.** Each gate's `default`
+    (0.7) is the fallback for a model without an override; for
+    similarity it drops every pm_v1 candidate. Only qwen2.5:7b,
+    llama3.1:8b and gpt-4o have searched overrides.
 
 ## Plan change (recorded at the start of Subtask 15)
 
@@ -143,7 +141,7 @@ re-creation).
 
 ## Subtask progression
 
-Fourteen of the plan's 23 subtasks are done. Tags `subtask-01 … subtask-14` mark the
+Fifteen of the plan's 23 subtasks are done. Tags `subtask-01 … subtask-15` mark the
 final commit of each (mapping in the Tags section). "Live-check evidence"
 links the subtask's design/report doc.
 
@@ -163,6 +161,7 @@ links the subtask's design/report doc.
 | 12 | **Write-path tiers.** Fact typing on write events (observation only); shadow store for rejected writes (LearnerStore schema v2); probation tier (off by default, static/learner modes only) with promotion on use and expiry into shadow; `memory.write_tiers` config; `--probation-pass` smoke run. Mechanism only — no boundary is learned yet, and the defaults change no decision. | done | `docs/WRITE_TIERS.md` |
 | 13 | **Fixed benchmark dataset and agent upsert fix.** Versioned dataset pm_v1 (40 users × 12, gpt-4o, dev/test 20/20, resumable generation) replayed by the harness and the smoke suite; ProfileAgent/TaskAgent update their memory in place (the kernel now dispatches `retrieve_memory_raw`); Mem0 `get_all` uncapped; kernel-mode retrieval ranked by similarity before `k`; `update` / `noop` write events. | done | `docs/BENCHMARK_DATASET.md` |
 | 14 | **Fast loop (per-trial statistics) + Cerebrum test triage.** LearnerStore schema v3 (memory / fact-type / gate-bin / trial statistics, exact and arrival-order-free, discounted copies); `fast_loop.py` update rule + background subscriber + replay; noise-corrected estimators; simulator + simulation tests; checker / smoke `fast_loop` checks. Observation only, off by default. Cerebrum `tests/agents` green with a live-kernel guard. | done | `docs/FAST_LOOP.md` |
+| 15 | **Re-validate the learning signals and the tuned baseline on pm_v1.** Retrieval thresholds logged; usage labeler v2 (memory-specific features; held-out BA vs same-user hard negatives 0.887 / 0.901 / 0.979); missing-fact judge re-measured on pm_v1 (decoy false-relevance 52.5%) and miss weights updated; readable profile labels; decision (g) grids re-derived; session-mode coordinate re-search: similarity 0.0 for all models. | done | `docs/USAGE_LABELER.md`, `docs/MISS_ATTRIBUTION.md`, `docs/TUNED_BASELINE.md` |
 
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
 
@@ -312,7 +311,7 @@ links the subtask's design/report doc.
 | (d) | δ (delta) initialization for the gate learner | **open** |
 | (e) | static "all-mechanisms" variant | **reopened** — exact-duplicate profile writes make a dedup-aware baseline necessary (see Known issue 1) |
 | (f) | baseline option (which baseline to compare against) | **chosen: option 3** |
-| (g) | gate re-search grids | **re-derived (Subtask 15)** on pm_v1 dev, 4 users x 12 per model, permissive static runs, by the rule similarity {0.0, p25, p50, p75, p90}, novelty and redundancy {p50, p75, p90, 0.99, 1.01}: qwen sim {0, 0.526, 0.581, 0.614, 0.643} / nov {0.967, 0.99, 0.994, 0.998, 1.01} / red {0.766, 0.889, 0.979, 0.99, 1.01}; llama sim {0, 0.509, 0.571, 0.584, 0.612} / nov {0.967, 0.988, 0.99, 0.994, 1.01} / red {0.756, 0.894, 0.947, 0.99, 1.01}; gpt-4o sim {0, 0.52, 0.562, 0.591, 0.605} / nov {0.953, 0.967, 0.974, 0.99, 1.01} / red {0.771, 0.863, 0.907, 0.99, 1.01}. Tables in `docs/USAGE_LABELER.md`. The re-search (Step 5) awaits approval |
+| (g) | gate re-search grids | **re-derived (Subtask 15)** on pm_v1 dev, 4 users x 12 per model, permissive static runs, by the rule similarity {0.0, p25, p50, p75, p90}, novelty and redundancy {p50, p75, p90, 0.99, 1.01}: qwen sim {0, 0.526, 0.581, 0.614, 0.643} / nov {0.967, 0.99, 0.994, 0.998, 1.01} / red {0.766, 0.889, 0.979, 0.99, 1.01}; llama sim {0, 0.509, 0.571, 0.584, 0.612} / nov {0.967, 0.988, 0.99, 0.994, 1.01} / red {0.756, 0.894, 0.947, 0.99, 1.01}; gpt-4o sim {0, 0.52, 0.562, 0.591, 0.605} / nov {0.953, 0.967, 0.974, 0.99, 1.01} / red {0.771, 0.863, 0.907, 0.99, 1.01}. Tables in `docs/USAGE_LABELER.md`. Re-search done (Step 5): winners in `docs/TUNED_BASELINE.md` |
 | (h) | extraction model (which model runs native Mem0 fact extraction) | **model-under-test recommended, awaiting confirmation** |
 | (i) | should the learned write gate filter UPDATES per field? Updates are applied ungated today (Subtask 13); a per-field gate would let the learner drop low-value field changes | **open** — for Subtask 17 |
 
@@ -338,9 +337,12 @@ links the subtask's design/report doc.
    `config.yaml.example` is clean. The smoke suite normalizes gating per
    mode and restores byte-identical, so this does not affect smoke runs,
    but a fresh dev kernel inherits the leftover flags. Baseline sha256
-   of the working `config.yaml` as of Subtask 14 (live runs restore to
-   it): `3c9593efd9480b8dfbea2c6cde6d18625343d2187c54e1f14797860d3b3f000f`
-   (Subtask 13: `38fa0c62…6a34c8`; Subtask 14 added the
+   of the working `config.yaml` as of Subtask 15 (live runs restore to
+   it): `b499756713907e54d8dc02953aa1311b51220bf0aaef36d221241186f6e3f5e4`
+   (Subtask 14: `3c9593ef…3f000f`)
+   (Subtask 15 changes: re-searched static overrides, labeler v2, the
+   pm_v1 weights; Subtask 13:
+   `38fa0c62…6a34c8`; Subtask 14 added the
    `memory.gate_learner.fast_loop` / `miss_weights` / `labeler_noise`
    keys with their defaults, nothing else).
 4. **No Cerebrum unit tests for the harness paths changed in Subtasks 4
@@ -849,6 +851,47 @@ only, off by default. Full write-up `docs/FAST_LOOP.md`.
   on pm_v1 dev (below). Config restored to the baseline hash after every
   run; no kernel or scratch collection left.
 
+## Subtask 15 outcome
+
+- **Step 1.** Retrieval events log the applied similarity and
+  redundancy thresholds (Known issue 21).
+- **Step 2, usage labeler.** On pm_v1 the v1 labeler labeled 92-98% of
+  same-user memories that were never injected as "used". Labeler v2
+  scores memory-specific use (sentence margin over the user's other
+  memories and the query; tokens only this memory has). Pooled
+  leave-one-user-out balanced accuracy vs hard negatives (4 users, 3
+  models, GPT-5.4 judge for positives): conversation 0.887, profile
+  0.901, task_context 0.979 (v1 refit 0.742 / 0.638 / 0.937). Judge
+  check by counterfactual: 34 / 50 agree; judged "used" confirmed 21 /
+  24. Estimator noise rates = v2 FPR on hard negatives, FNR on
+  judged-used (conversation and profile have fewer than 50 positives).
+  `docs/USAGE_LABELER.md`.
+- **Step 3, miss signal.** The Subtask-14 trials re-judged offline with
+  pm_v1 decoys: decoy false-relevance 52.5% (next step 0.70, blocker
+  0.63); miss weights updated. Dropped task contexts are missed (34 /
+  34 drops, weighted rate 0.59), dropped conversations not. The miss
+  bins now count each drop / reject once. `docs/MISS_ATTRIBUTION.md`.
+- **Known issue 26.** Profiles and task contexts are injected with
+  readable labels (KEY_ALIASES moved into the SDK, read by the kernel
+  formatter).
+- **Step 4.** Decision (g) grids re-derived per model and memory type
+  (permissive static runs, 4 users x 12).
+- **Step 5, re-search.** Session mode, 4 users x 6 per candidate, GPT-5.4
+  judge, ~10 h. Winners: similarity 0.0 for all three models (every
+  non-zero value loses 1.7-3.2 points); novelty qwen 0.99 / gpt-4o 1.01
+  / llama 0.967 and redundancy qwen 0.889 / gpt-4o 0.771 / llama 1.01,
+  mostly not distinguishable from neighbors. Confirmation runs (2 x 6):
+  memories injected in 12 / 12 trials for every model.
+  `docs/TUNED_BASELINE.md`.
+- **Verification.** AIOS unit suite (now incl. `tests/modules/syscall`)
+  754 passed, 24 skipped; Cerebrum `tests/agents` 380 passed, 2
+  skipped, 6 xfailed; both goldens unchanged. Smoke + probation pass on
+  pm_v1 dev: **OVERALL: PASS** (`logs/smoke/20261018_105022`). The first
+  run (`20261018_103455`) failed only `probation_accounting`: the pass
+  inherited the tuned qwen novelty 0.99, so nothing reached the band; it
+  now pins novelty 0.6 (AIOS `b8187e2`). Config baseline hash (winners, labeler v2, pm_v1
+  weights): `b499756713907e54d8dc02953aa1311b51220bf0aaef36d221241186f6e3f5e4`.
+
 ## Tags (subtask → final commit)
 
 Annotated tags, not pushed. Each AIOS tag is anchored on its subtask's
@@ -872,6 +915,7 @@ that repo.
 | subtask-12 | this subtask's final `docs(memory):` commit (the `subtask-12` tag; follows `28eefe8`, `c9a3e46`, `c0b9cbc`) | `WRITE_TIERS.md` | — (Cerebrum unchanged) |
 | subtask-13 | the final `docs:` commit (follows `1dd7a01`) | `BENCHMARK_DATASET.md` | `ccabd00` |
 | subtask-14 | the final `docs(learner):` commit (follows `274b2a3`, `1adf78e`, `62fae94`, `dd2eef0`, `ad5a002`) | `FAST_LOOP.md` | `d46e95e` |
+| subtask-15 | the final `docs:` commit of Subtask 15 | `TUNED_BASELINE.md`, `USAGE_LABELER.md` | the Cerebrum `subtask-15` tag (after `9926ab7`) |
 
 The AIOS `subtask-01…10` tags were re-pointed to the commits above per
 the Subtask-11 follow-up tag table. Subtask 1 starts at `e23ec97`;
@@ -941,6 +985,9 @@ the start of all work on the branch.
   per-mode checks: config-consistent, gating-status match, harness
   success, episode invariants, store-count cross-check (`logged==direct`
   for every user), kernel-log clean, no kernel leftover.
+- **Unit suite (Subtask 15):** 754 passed, 24 skipped (incl.
+  `tests/modules/syscall`). **Cerebrum `tests/agents` (Subtask 15):** 380
+  passed, 2 skipped, 6 xfailed.
 - **Unit suite (Subtask 14):** 722 passed, 24 skipped. **Cerebrum
   `tests/agents` (Subtask 14):** 371 passed, 2 skipped (opt-in online),
   6 xfailed (strict); `tests/test_live_kernel_guard.py` 5 passed.

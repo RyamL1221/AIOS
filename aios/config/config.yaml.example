@@ -280,16 +280,18 @@ memory:
   # (llm_core, task_type) with a mandatory `default`. An empty/absent
   # `overrides` list is scalar-equivalent behavior.
   static_thresholds:
+    # Per-model overrides from the Subtask-15 re-search on pm_v1 (dev, 4 users
+    # x 6, GPT-5.4 judge, session mode; docs/TUNED_BASELINE.md).
     enabled: false       # master switch for this variant; independent of adaptive_policy.enabled
     novelty_threshold:
       default: 0.7       # PLACEHOLDER — replace with offline-search output
-      overrides: []      # list of {llm_core, task_type, value}; empty/absent = scalar-equivalent
+      overrides: [{llm_core: "gpt-4o", value: 1.01}, {llm_core: "llama3.1:8b", value: 0.967}, {llm_core: "qwen2.5:7b", value: 0.99}]      # list of {llm_core, task_type, value}; empty/absent = scalar-equivalent
     similarity_threshold:
       default: 0.7       # PLACEHOLDER — replace with offline-search output
-      overrides: []
+      overrides: [{llm_core: "gpt-4o", value: 0.0}, {llm_core: "llama3.1:8b", value: 0.0}, {llm_core: "qwen2.5:7b", value: 0.0}]
     redundancy_threshold:
       default: 0.7       # PLACEHOLDER — replace with offline-search output
-      overrides: []
+      overrides: [{llm_core: "gpt-4o", value: 0.771}, {llm_core: "llama3.1:8b", value: 1.01}, {llm_core: "qwen2.5:7b", value: 0.889}]
 
   # Mem0 provider configuration (used when provider: "mem0")
   mem0:
