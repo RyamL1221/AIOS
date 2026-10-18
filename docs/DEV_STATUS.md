@@ -13,7 +13,7 @@ stands, the open decisions, the known issues, and the standing rules.
    gate-mode suite (`python scripts/e2e_smoke.py`), NOT the unit tests.
    See "Smoke suite" below. **Both unit suites must also be green** at
    the end of every subtask (Subtask 14):
-   `.venv/bin/python -m pytest tests/modules/memory/ tests/modules/llm/test_ollama_context_window.py tests/environment/ -q`
+   `.venv/bin/python -m pytest tests/modules/memory/ tests/modules/syscall/ tests/modules/llm/test_ollama_context_window.py tests/environment/ -q`
    (AIOS) and `../Cerebrum/.venv/bin/python -m pytest tests/agents -q`
    (Cerebrum; never while a kernel listens on port 8000 — the
    live-kernel guard in `../Cerebrum/tests/conftest.py` blocks kernel
@@ -27,6 +27,10 @@ stands, the open decisions, the known issues, and the standing rules.
    split (`run_evaluation.py --dataset ... --split dev`); the `test`
    split is used only for the final evaluation (Subtask 23). See
    `docs/BENCHMARK_DATASET.md`.
+6. **Never edit `aios/config/config.yaml` while a run is in progress**
+   (a smoke run, a live run, a search). Run drivers restore the copy
+   they saved at their start, overwriting any edit made meanwhile (lost
+   once in Subtask 15).
 
 ## Smoke suite
 
@@ -90,7 +94,11 @@ no kernel process from the run remains.
     `a94a649`).** Its stub injector predated the `run_id` argument
     (Subtask 8). The directory is outside the standing unit-suite
     command, so it went unnoticed.
-26. **Profiles are injected as generic `key: value` text.** The
+26. **Profiles were injected as generic `key: value` text — RESOLVED
+    (Subtask 15, AIOS `d2c46b9`, Cerebrum `a84eefe`).** The formatter
+    resolves the schema keys through the SDK's KEY_ALIASES (moved to
+    `cerebrum.memory.schema`); task contexts' project / experiment too.
+    Original note: The
     ProfileAgent writes `user_name` / `preferred_tools` / ...; the
     MemoryFormatter's profile template expects `name` / `tools` / ..., so
     it falls back to `user_name: ... preferred_tools: ...`. Pre-existing,
