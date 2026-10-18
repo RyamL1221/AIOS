@@ -897,7 +897,23 @@ only, off by default. Full write-up `docs/FAST_LOOP.md`.
 Steps 1-5 (per-memory-type static thresholds, headroom runs, batch-loop
 framework and learner mode, closed-loop simulation tests, harness method
 and smoke learner mode) are in `docs/BATCH_LOOP.md` and
-`docs/HEADROOM.md`; the outcome is recorded at the close.
+`docs/HEADROOM.md`; the outcome is recorded at the close. Status after
+Step 5 (2026-10-18): Steps 1-5 done; the pilot (Step 6) awaits approval.
+
+- **Headroom (Step 2).** Injecting only profile + task context raises
+  the mean judge score by +0.76 (qwen) / +0.72 (gpt-4o) over gates-off,
+  with 84-86% fewer injected tokens; not writing conversation memories
+  costs nothing more. Cause: under gates-off the injector's 2000-token
+  budget fills with the assistant's own conversation memories and drops
+  profile / task context (Known issue to add at the close).
+- **Verification after Step 5.** AIOS unit suite 789 passed, 24 skipped
+  (both goldens unchanged); Cerebrum `tests/agents` 387 passed, 2
+  skipped, 6 xfailed. Smoke + probation + learner on pm_v1 dev:
+  **OVERALL: PASS** (`logs/smoke/20261018_181300`); the learner run made
+  3 batches, 3 empty-range changes, 1 exploring trial of 6, history
+  consistent with the batch events and equal to a replay.
+- **Config baseline hash** (adds `gate_learner.batch_loop`, off):
+  `a43fb26516f7f535c2de549f42a6b13b28efcbd41c96d27cc766f8df9e9145d1`.
 
 **Guardrail defaults changed (review decision).** The batch-loop
 guardrail defaults are now `guard_window` 40, `reference_window` 80,

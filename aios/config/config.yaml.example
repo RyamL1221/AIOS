@@ -144,7 +144,7 @@ memory:
     # (per gate x memory type; redundancy per model) from the fast-loop
     # statistics and keeps it only if the mean judge reward of the next
     # guard_window non-exploration trials is not worse than the last
-    # reference_window (default guard_window) trials under the accepted
+    # reference_window (null = guard_window) trials under the accepted
     # settings by more than epsilon (bootstrap lower bound at
     # guard_level); else it restores the previous settings and holds the
     # parameter for cooldown batches. A move is at most max_step and
