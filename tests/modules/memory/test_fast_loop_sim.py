@@ -21,10 +21,19 @@ from aios.memory.learner.store import FL_MICRO, LearnerStore
 
 CFG = FastLoopConfig()
 
+# A deliberately noisy labeler (the Subtask-10 rates) for the tests that
+# show the correction undoing labeler noise; the shipped v2 labeler's
+# FPRs (0.02-0.06) leave little bias to demonstrate.
+NOISY = {"profile": (0.19, 0.06), "task_context": (0.46, 0.02),
+         "conversation": (0.24, 0.04)}
+CFG_NOISY = FastLoopConfig(labeler_noise={
+    **{mt: {"fpr": f, "fnr": n} for mt, (f, n) in NOISY.items()},
+    "default": {"fpr": 0.32, "fnr": 0.029}})
 
-def _store_from(events):
+
+def _store_from(events, cfg=CFG):
     store = LearnerStore(":memory:")
-    replay_events(events, store, config=CFG)
+    replay_events(events, store, config=cfg)
     return store
 
 
@@ -41,15 +50,16 @@ class UsageRecoveryTest(unittest.TestCase):
             seed=0, n_users=20, n_trials=150,
             initial={"profile": 2, "task_context": 2, "conversation": 2},
             conversation_writes=False, missing_facts=False, max_inject=10,
+            labeler_noise=NOISY,
         ))
-        cls.store = _store_from(cls.result.events)
+        cls.store = _store_from(cls.result.events, CFG_NOISY)
         cls.rows = cls.store.list_fl_memories()
 
     def test_corrected_rate_covers_true_p(self):
         covered, errors = 0, []
         for row in self.rows:
             truth = self.result.memories[row["memory_id"]].p
-            est = memory_usage(row, CFG)
+            est = memory_usage(row, CFG_NOISY)
             self.assertGreaterEqual(est.n, 140)
             covered += est.lo <= truth <= est.hi
             errors.append(abs(est.p - truth))
@@ -64,7 +74,7 @@ class UsageRecoveryTest(unittest.TestCase):
         by_type, covered = {}, 0
         for row in self.rows:
             truth = self.result.memories[row["memory_id"]].p
-            est = memory_usage(row, CFG)
+            est = memory_usage(row, CFG_NOISY)
             by_type.setdefault(row["memory_type"], []).append(
                 (est.p_obs - truth, est.p - truth))
             covered += est.obs_lo <= truth <= est.obs_hi
@@ -72,7 +82,7 @@ class UsageRecoveryTest(unittest.TestCase):
         for mt, pairs in sorted(by_type.items()):
             raw = statistics.mean(d for d, _ in pairs)
             corr = statistics.mean(d for _, d in pairs)
-            fpr, fnr = CFG.noise(mt)
+            fpr, fnr = CFG_NOISY.noise(mt)
             # p_obs - p = FPR (1 - p) - FNR p; for p ~ U(0, 1) the mean
             # bias is (FPR - FNR) / 2.
             expected = (fpr - fnr) / 2
@@ -86,7 +96,7 @@ class UsageRecoveryTest(unittest.TestCase):
               + f"; uncorrected interval coverage {covered}/"
               f"{len(self.rows)}")
         task = statistics.mean(d for d, _ in by_type["task_context"])
-        fpr, fnr = CFG.noise("task_context")
+        fpr, fnr = CFG_NOISY.noise("task_context")
         self.assertGreater(task, (fpr - fnr) / 2 - 0.03)  # worst bias
         self.assertLess(covered / len(self.rows), 0.5)
 
@@ -101,12 +111,13 @@ class StepRecoveryTest(unittest.TestCase):
             step_at=0.55, step_low=0.1, step_high=0.9,
             usefulness_a=1e6, usefulness_b=1e-6,   # p_i = 1
             base_sim_range=(0.3, 0.8), sim_noise=0.1, max_inject=10,
+            labeler_noise=NOISY,
         )
-        store = _store_from(simulate(cfg).events)
+        store = _store_from(simulate(cfg).events, CFG_NOISY)
         rows = sorted((b for b in store.list_gate_bins("retrieval")
                        if b["memory_type"] == "profile"),
                       key=lambda b: b["bin"])
-        rates = [(b["bin"], bin_usage(b, CFG)) for b in rows]
+        rates = [(b["bin"], bin_usage(b, CFG_NOISY)) for b in rows]
         rates = [(b, e) for b, e in rates if e.n >= 30]
         crossing = next(b for b, e in rates if e.p > 0.5)
         step_bin = CFG.bin(0.55)
@@ -200,11 +211,11 @@ class ChangePointTest(unittest.TestCase):
                 disc_cross = t - change_at
             if raw_cross is None and memory_usage(row, CFG).p < 0.5:
                 raw_cross = t - change_at
-        # Profile labeler (FPR 0.176, FNR 0.138): observed 0.862 before,
-        # 0.245 after; corrected 0.5 <=> observed 0.519. Discounted:
-        # 0.245 + 0.576 g^k = 0.519 (1 - 0.048 g^k) -> g^k = 0.457 ->
-        # k ~ 39 at g = 0.98. Raw: (150 x 0.862 + 0.245 k) / (150 + k) =
-        # 0.519 -> k ~ 188.
+        # Profile labeler (v2 defaults, FPR 0.06, FNR 0.138): observed
+        # 0.862 before, 0.140 after; corrected 0.5 <=> observed 0.461.
+        # Discounted: 0.140 + 0.680 g^k = 0.461 (1 - 0.048 g^k) ->
+        # g^k = 0.457 -> k ~ 39 at g = 0.98. Raw: (150 x 0.862 + 0.140 k)
+        # / (150 + k) = 0.461 -> k ~ 188.
         print(f"\n[sim] change 1.0 -> 0.1 at trial {change_at}: discounted "
               f"corrected rate < 0.5 after {disc_cross} trials (expected "
               f"~39), raw after {raw_cross} (expected ~188)")

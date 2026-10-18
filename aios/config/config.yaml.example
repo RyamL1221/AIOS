@@ -124,14 +124,19 @@ memory:
       task_blocker: 0.373
       task_next_step: 0.304
       default: 0.475
-    # Usage-labeler noise per memory type (Subtask-15 pm_v1 re-validation,
-    # docs/USAGE_LABELER.md), used to correct usage rates at
-    # read time (aios/memory/learner/estimators.py).
+    # Usage-labeler (v2) noise per memory type, used to correct usage
+    # rates at read time (aios/memory/learner/estimators.py). Subtask-15
+    # pm_v1 re-validation (docs/USAGE_LABELER.md), pooled
+    # leave-one-user-out: fpr on same-user HARD negatives (stored, not
+    # injected), fnr on injected memories a GPT-5.4 judge called used.
+    # Negatives: conversation 564, profile 168, task_context 167 (all
+    # >= 50). Positives behind the fnr: conversation 41 and profile 29
+    # (FEWER THAN 50), task_context 55.
     labeler_noise:
-      conversation: {fpr: 0.269, fnr: 0.171}
-      profile: {fpr: 0.176, fnr: 0.138}
-      task_context: {fpr: 0.654, fnr: 0.018}
-      default: {fpr: 0.278, fnr: 0.096}
+      conversation: {fpr: 0.055, fnr: 0.171}
+      profile: {fpr: 0.06, fnr: 0.138}
+      task_context: {fpr: 0.024, fnr: 0.018}
+      default: {fpr: 0.05, fnr: 0.096}
 
   # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
   # gate decision, stored memory, prompt or injected content changes.
@@ -191,10 +196,10 @@ memory:
     semantic_threshold: 0.70
     lexical_threshold: 0.35
     v2:
-      conversation: {margin: 0.175, specific_lexical: 0.15}
-      profile: {margin: 0.4, specific_lexical: 0.15}
-      task_context: {margin: 0.325, specific_lexical: 0.3}
-      default: {margin: 0.175, specific_lexical: 0.15}
+      conversation: {margin: 0.175, specific_lexical: 0.2}
+      profile: {margin: 0.375, specific_lexical: 0.15}
+      task_context: {margin: 0.3, specific_lexical: 0.3}
+      default: {margin: 0.175, specific_lexical: 0.2}
 
   # Personalization settings (all opt-in, disabled by default)
   # auto_extract: saves conversation turns as memories after each chat LLM call

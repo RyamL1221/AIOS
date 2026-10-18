@@ -441,54 +441,75 @@ overestimate.
 70 / 30 split by user is 3 / 1, and the held-out user (u035) has no
 judged-used conversation pair, so the held-out estimate is
 **leave-one-user-out** (thresholds fit on three users, scored on the
-fourth, pooled); thresholds shipped are fit on all four.
+fourth, pooled); thresholds shipped are fit on all four. Profile and
+task-context memories are rendered with the current formatter (readable
+labels since Known issue 26 was fixed; the numbers below are after that
+fix, the earlier generic-label rendering gave 0.877 / 0.904 / 0.979).
 
 | memory type | rule | thresholds (margin, specific_lexical) | LOO bal. acc. vs hard | FPR hard | FNR | bal. acc. vs easy | FPR judged-unused |
 |-------------|------|-----------------|------|------|------|------|------|
-| conversation | v2 | 0.175, 0.15 | **0.877** | 0.076 (n 564) | 0.171 (41 pos) | 0.856 | 0.269 (n 535) |
-| profile | v2 | 0.4, 0.15 | **0.904** | 0.054 (n 168) | 0.138 (29) | 0.913 | 0.176 (n 51) |
-| task_context | v2 | 0.325, 0.3 | **0.979** | 0.024 (n 167) | 0.018 (55) | 0.991 | 0.654 (n 26) |
-| conversation | v1 refit (0.8, 0.7) | | 0.742 | 0.369 | 0.146 | 0.923 | 0.400 |
-| profile | v1 refit (0.55, 0.55) | | 0.619 | 0.417 | 0.345 | 0.740 | 0.588 |
+| conversation | v2 | 0.175, 0.2 | **0.887** | 0.055 (n 564) | 0.171 (41 pos) | 0.859 | 0.241 (n 535) |
+| profile | v2 | 0.375, 0.15 | **0.901** | 0.060 (n 168) | 0.138 (29 pos) | 0.918 | 0.157 (n 51) |
+| task_context | v2 | 0.3, 0.3 | **0.979** | 0.024 (n 167) | 0.018 (55 pos) | 0.991 | 0.654 (n 26) |
+| conversation | v1 refit (0.8, 0.7) | | 0.742 | 0.369 | 0.146 | 0.922 | 0.400 |
+| profile | v1 refit (0.55, 0.55) | | 0.638 | 0.345 | 0.379 | 0.737 | 0.412 |
 | task_context | v1 refit (0.8, 0.65) | | 0.937 | 0.036 | 0.091 | 0.955 | 0.731 |
+
+**Two FPRs, two negative sets (reconciliation).** Both come from labeler
+v2, pooled leave-one-user-out:
+
+* **FPR on hard negatives** (the BA column): stored memories of the same
+  user that were NOT injected, so unused by construction. task_context
+  0.024 on 167. This is what the 0.979 balanced accuracy uses.
+* **FPR on judged-unused injected memories** (last column): memories
+  that WERE injected but the GPT-5.4 judge called unused. task_context
+  0.654 on only 26. These negatives are judge labels, and the judge is
+  conservative (2d: half of its "unused" calls still changed the answer
+  when the memory was removed), so this FPR overstates the labeler's
+  error; with 26 negatives it is also imprecise.
+
+The estimator config (`memory.gate_learner.labeler_noise`) uses the
+**hard-negative FPR** and the FNR on judged-used positives, per memory
+type: conversation 0.055 / 0.171, profile 0.060 / 0.138, task_context
+0.024 / 0.018, default (pooled) 0.050 / 0.096. Every type has at least
+50 negatives (564 / 168 / 167); the FNRs rest on **fewer than 50
+positives** for conversation (41) and profile (29). Caveat: hard
+negatives were not in the prompt, so this FPR measures false credit to
+absent memories; the rate for injected-but-unused memories lies between
+it and the judged-unused figure.
 
 Pooled AUC vs hard negatives (v2 features): conversation margin 0.852 /
 specific_lexical 0.886; profile 0.747 / 0.922; task_context 0.916 /
-1.000. The target (held-out balanced accuracy >= 0.75 on hard negatives)
-is met for every type; no local labeler is needed. Caveats: 4 users;
-41 conversation positives; per-fold conversation accuracy 0.75 / 0.91 /
-0.93 (the fourth user has no positive).
+1.000 (before the formatter fix; within 0.01 after). The target
+(held-out balanced accuracy >= 0.75 on hard negatives) is met for every
+type; no local labeler is needed. Caveats: 4 users; 41 conversation
+positives; per-fold conversation accuracy varies by user.
 
 **2f. Shipped.** `usage_labeler.version: v2` with the thresholds above
-(config.yaml / config.yaml.example; v1 stays selectable). Estimator
-noise defaults (`memory.gate_learner.labeler_noise`) from the pooled
-leave-one-user-out predictions on injected memories: FPR among judged
-unused, FNR among judged used: conversation 0.269 / 0.171, profile
-0.176 / 0.138, task_context 0.654 / 0.018 (26 negatives), default
-0.278 / 0.096. Regression fixture `tests/fixtures/usage_labels_pm_v1.jsonl`
+(config.yaml / config.yaml.example; v1 stays selectable), and the noise
+rates above. Regression fixture `tests/fixtures/usage_labels_pm_v1.jsonl`
 (features + labels of all 2,356 pairs; 15 with texts for a feature
 drift check): the shipped v2 must reach its recorded in-sample accuracy
-(0.887 / 0.919 / 0.991) and leave-one-user-out >= 0.75; the old
-labeler (0.508 / 0.609 / 0.668) and an always-used labeler (0.5) fail.
+(0.887 / 0.919 / 0.991) and leave-one-user-out >= 0.75; the old labeler
+(0.508 / 0.617 / 0.659) and an always-used labeler (0.5) fail.
 
 **Replay of the Subtask-14 Step-6 logs with v2** (with the Subtask-15
 re-judged misses; `usage_validation.py relabel` then
 `scripts/fast_loop.py replay`):
 
-* (a) gates off: 37 / 124 injected memories labeled used (v1: 124).
-  Conversation 22 / 100 (corrected rate 0.00 [0.00, 0.05]: the observed
-  rate is below the labeler's FPR); profile 4 / 12 (0.23 [0.00, 0.58]);
-  task_context 11 / 12 (0.80 [0.09, 0.97]). Retrieval bins: conversation
-  corrected usage 0.00-0.23 in every similarity bin 0.50-0.64,
-  task_context 0.62-1.00.
-* (b) tuned 0.56: 26 / 31 labeled used (all conversations above 0.60;
+* (a) gates off: 36 / 124 injected memories labeled used (v1: 124).
+  Corrected usage: conversation 21 / 100 -> 0.20 [0.13, 0.30]; profile
+  4 / 12 -> 0.34 [0.13, 0.64]; task_context 11 / 12 -> 0.93 [0.69,
+  0.99]. Retrieval bins: conversation 0.00-0.32 in every similarity bin
+  0.50-0.64, task_context 0.87-1.00.
+* (b) tuned 0.56: 25 / 31 labeled used (all conversations above 0.60;
   with no task context injected they carry its content). Dropped
   task_context: weighted miss rate 0.59 [0.39, 0.76]; dropped
   conversations: 0.00.
 
 The labels now carry signal: with the task context injected,
-conversation memories add little specific content; the task context is
-used and its loss is missed.
+conversation memories add little specific content (about one in five is
+used); the task context is used and its loss is missed.
 
 ### Decision (g) grids re-derived on pm_v1 (Subtask 15)
 

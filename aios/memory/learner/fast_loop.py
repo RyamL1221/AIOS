@@ -88,15 +88,17 @@ DEFAULT_MISS_WEIGHTS: Dict[str, float] = {
 }
 
 # Usage-labeler noise per memory type for labeler v2, from the Subtask-15
-# pm_v1 re-validation (docs/USAGE_LABELER.md): pooled leave-one-user-out
-# predictions on injected memories, FPR among those a GPT-5.4 judge
-# called unused, FNR among those it called used.
+# pm_v1 re-validation (docs/USAGE_LABELER.md), pooled leave-one-user-out
+# predictions: FPR on same-user HARD negatives (stored memories that were
+# not injected: unused by construction), FNR on injected memories a
+# GPT-5.4 judge called used. Every type has >= 50 negatives; the FNRs
+# rest on fewer than 50 positives for conversation (41) and profile (29).
 DEFAULT_LABELER_NOISE: Dict[str, Dict[str, float]] = {
-    "conversation": {"fpr": 0.269, "fnr": 0.171},   # 535 neg / 41 pos
-    "profile": {"fpr": 0.176, "fnr": 0.138},        # 51 / 29
-    "task_context": {"fpr": 0.654, "fnr": 0.018},   # 26 / 55
-    # Pooled over all types.
-    "default": {"fpr": 0.278, "fnr": 0.096},
+    "conversation": {"fpr": 0.055, "fnr": 0.171},   # 564 neg / 41 pos
+    "profile": {"fpr": 0.06, "fnr": 0.138},         # 168 / 29
+    "task_context": {"fpr": 0.024, "fnr": 0.018},   # 167 / 55
+    # Pooled over all types (899 / 125).
+    "default": {"fpr": 0.05, "fnr": 0.096},
 }
 
 # Event types the fast loop consumes.

@@ -45,10 +45,10 @@ LABELER_VERSIONS = (LABELER_VERSION, LABELER_VERSION_V2)
 # >= x. Set from the pm_v1 re-validation (docs/USAGE_LABELER.md);
 # "default" applies to any other memory type.
 DEFAULT_V2_THRESHOLDS: Dict[str, Dict[str, float]] = {
-    "conversation": {"margin": 0.175, "specific_lexical": 0.15},
-    "profile": {"margin": 0.4, "specific_lexical": 0.15},
-    "task_context": {"margin": 0.325, "specific_lexical": 0.3},
-    "default": {"margin": 0.175, "specific_lexical": 0.15},
+    "conversation": {"margin": 0.175, "specific_lexical": 0.2},
+    "profile": {"margin": 0.375, "specific_lexical": 0.15},
+    "task_context": {"margin": 0.3, "specific_lexical": 0.3},
+    "default": {"margin": 0.175, "specific_lexical": 0.2},
 }
 
 # Provisional thresholds (overridden by validated config defaults in
@@ -101,9 +101,21 @@ def _formatter_template_tokens() -> set:
             format_memory(profile, {"memory_type": "profile"}),
             format_memory(task, {"memory_type": "task_context"}),
         ))
-        return _distinctive_tokens(text) - {"zzq"}
+        tokens = _distinctive_tokens(text) - {"zzq"}
     except Exception:  # pragma: no cover - defensive
-        return set()
+        tokens = set()
+    # The schema keys and their aliases (raw JSON keys, or the generic
+    # "key: value" rendering of older injected text) are structure too.
+    try:
+        from cerebrum.memory.schema import KEY_ALIASES, SCHEMA_KEYS
+
+        for keys in SCHEMA_KEYS.values():
+            tokens |= _distinctive_tokens(" ".join(keys))
+        for aliases in KEY_ALIASES.values():
+            tokens |= _distinctive_tokens(" ".join(aliases))
+    except Exception:  # pragma: no cover - older SDK
+        pass
+    return tokens
 
 
 _TEMPLATE_TOKENS: Optional[set] = None

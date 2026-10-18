@@ -203,8 +203,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg.labeler_noise, DEFAULT_LABELER_NOISE)
         self.assertEqual(cfg.miss_weight("profile_style"), 0.0)
         self.assertEqual(cfg.miss_weight("something_new"), 0.475)
-        self.assertEqual(cfg.noise("task_context"), (0.654, 0.018))
-        self.assertEqual(cfg.noise("unknown"), (0.278, 0.096))
+        self.assertEqual(cfg.noise("task_context"), (0.024, 0.018))
+        self.assertEqual(cfg.noise("unknown"), (0.05, 0.096))
 
     def test_bins(self):
         cfg = FastLoopConfig()

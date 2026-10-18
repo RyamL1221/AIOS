@@ -173,6 +173,12 @@ def build_pairs(log_paths: List[str], dataset_path: str = DEFAULT_DATASET,
                 rows.append(row)
 
             for mid, text in ctx["injected"].items():
+                # Profile / task-context memories are re-rendered from
+                # their raw JSON with the CURRENT formatter, so features
+                # match what the kernel injects today.
+                raw = ctx["stored"].get(mid)
+                if raw and mtype.get(mid) in ("profile", "task_context"):
+                    text = fmt(mid, raw)
                 add(mid, text, "injected")
             for mid, txt in ctx["stored"].items():
                 if mid not in ctx["injected"]:
