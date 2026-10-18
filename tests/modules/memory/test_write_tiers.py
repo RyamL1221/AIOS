@@ -449,8 +449,8 @@ class MigrationTest(unittest.TestCase):
         self.assertNotIn("shadow_memories", tables)
 
     def test_v1_is_upgraded_in_place_keeping_its_rows(self):
-        # v1 -> v2 -> v3 (current): the whole migration chain runs.
-        self.assertEqual(SCHEMA_VERSION, 3)
+        # v1 -> v2 -> v3 -> v4 (current): the whole chain runs.
+        self.assertEqual(SCHEMA_VERSION, 4)
         store = LearnerStore(self.path)
         try:
             a = store.get_memory_stats("mem-a")

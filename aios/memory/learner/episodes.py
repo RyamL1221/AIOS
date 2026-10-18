@@ -341,6 +341,7 @@ class EpisodeLogger:
         threshold: Optional[float],
         redundancy_threshold: Optional[float] = None,
         thresholds_by_type: Optional[Dict[str, float]] = None,
+        settings_version: Optional[int] = None,
     ) -> None:
         """Retrieval candidates + gate decision.
 
@@ -357,6 +358,8 @@ class EpisodeLogger:
         memory type to the similarity threshold applied to it when a
         per-type threshold differs from ``threshold`` (Subtask 16);
         None otherwise. Candidates also carry ``memory_type``.
+        ``settings_version`` is the learner settings version the gates
+        used (learner mode only; None otherwise).
         """
         self._emit("retrieval", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
@@ -365,6 +368,7 @@ class EpisodeLogger:
             "threshold": threshold,
             "redundancy_threshold": redundancy_threshold,
             "thresholds_by_type": thresholds_by_type,
+            "settings_version": settings_version,
         })
 
     def log_injection(
@@ -533,6 +537,65 @@ class EpisodeLogger:
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
             "llm_core": llm_core, "memory_id": memory_id,
             "shadow_id": shadow_id, "action": action, "reason": reason,
+        })
+
+    def log_explore(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        gate: str,
+        memory_type: str,
+        base_value: float,
+        explore_value: float,
+        settings_version: Optional[int] = None,
+    ) -> None:
+        """This trial runs with one learner parameter one step looser
+        (Subtask 16, learner mode). Emitted once per exploring trial,
+        at its first gate call; the batch loop excludes the trial from
+        guardrail windows."""
+        self._emit("explore", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "gate": gate, "memory_type": memory_type,
+            "base_value": base_value, "explore_value": explore_value,
+            "settings_version": settings_version,
+        })
+
+    def log_batch(
+        self,
+        *,
+        run_id: Optional[str],
+        trial_id: Optional[str],
+        user_id: Optional[str],
+        llm_core: Optional[str],
+        batch_index: int,
+        core_clock: int,
+        status: str,
+        settings_version: int,
+        settings: Dict[str, float],
+        guardrail: Optional[Dict[str, Any]],
+        proposals: List[Dict[str, Any]],
+        applied: Optional[str],
+        pending: Optional[str],
+        accepted_without_guardrail: Optional[str] = None,
+    ) -> None:
+        """One batch of the learner's batch loop (Subtask 16): the
+        guardrail result for a pending change (or None), the proposals
+        with the framework's verdicts, the change applied (proposal id
+        or None), and the settings after the batch. ``trial_id`` is the
+        trial whose application triggered the batch.
+        ``accepted_without_guardrail`` names an applied change accepted
+        at once because it drops nothing the gate has ever scored."""
+        self._emit("batch", {
+            "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
+            "llm_core": llm_core, "batch_index": batch_index,
+            "core_clock": core_clock, "status": status,
+            "settings_version": settings_version, "settings": settings,
+            "guardrail": guardrail, "proposals": proposals,
+            "applied": applied, "pending": pending,
+            "accepted_without_guardrail": accepted_without_guardrail,
         })
 
     def log_usage(

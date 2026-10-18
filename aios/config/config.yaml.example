@@ -85,7 +85,9 @@ memory:
   #   none    = no gating (frozen baseline)
   #   static  = fixed thresholds from static_thresholds.*
   #   linucb  = adaptive LinUCB bandits from adaptive_policy.*
-  #   learner = reserved (fails at startup: not implemented yet)
+  #   learner = thresholds from the learner's batch loop (Subtask 16),
+  #             starting at static_thresholds; needs gate_learner.
+  #             fast_loop.enabled and gate_learner.batch_loop.enabled
   gate_policy:
     mode: "none"
 
@@ -137,6 +139,35 @@ memory:
       profile: {fpr: 0.06, fnr: 0.138}
       task_context: {fpr: 0.024, fnr: 0.018}
       default: {fpr: 0.05, fnr: 0.096}
+    # Batch loop (Subtask 16; used by gate_policy.mode learner). Every
+    # batch_size trials of an llm_core it proposes ONE threshold move
+    # (per gate x memory type; redundancy per model) from the fast-loop
+    # statistics and keeps it only if the mean judge reward of the next
+    # guard_window non-exploration trials is not worse than the last
+    # reference_window (default guard_window) trials under the accepted
+    # settings by more than epsilon (bootstrap lower bound at
+    # guard_level); else it restores the previous settings and holds the
+    # parameter for cooldown batches. A move is at most max_step and
+    # needs evidence n >= min_evidence whose interval supports it
+    # (usage upper bound <= max_drop_usage to tighten, weighted miss
+    # lower bound > max_drop_miss to loosen). explore_rate caps the
+    # share of trials that run one parameter one step looser. With the
+    # defaults below (20 vs 20 trials, epsilon 0.15) and pm_v1-like
+    # reward noise the guardrail rolls back about 2 / 3 of changes that
+    # have no effect (docs/BATCH_LOOP.md). See docs/BATCH_LOOP.md.
+    batch_loop:
+      enabled: false
+      batch_size: 20
+      min_evidence: 20
+      max_step: 0.1
+      max_drop_usage: 0.1
+      max_drop_miss: 0.05
+      guard_window: 20
+      reference_window: null
+      epsilon: 0.15
+      guard_level: 0.9
+      cooldown: 3
+      explore_rate: 0.05
 
   # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
   # gate decision, stored memory, prompt or injected content changes.

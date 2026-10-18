@@ -70,6 +70,8 @@ class GateContext:
             distinct memory types among the candidates, so a policy with
             per-type thresholds can return one per type. ``None``
             elsewhere.
+        run_id: The benchmark run id (Subtask 16; the learner policy
+            keys its per-trial exploration on ``(run_id, trial_id)``).
     """
 
     gate: str
@@ -83,6 +85,7 @@ class GateContext:
     max_sim: Optional[float] = None
     has_type: Optional[bool] = None
     candidate_memory_types: Optional[List[str]] = None
+    run_id: Optional[str] = None
 
 
 @dataclass
@@ -126,6 +129,10 @@ class GateDecision:
             key uses ``threshold``. ``None`` (the default, and whenever
             no type would differ from ``threshold``) keeps the single
             threshold path unchanged.
+        settings_version: LEARNER only — the learner settings version
+            the decision used (logged on the retrieval event).
+        explore: LEARNER only — this trial's exploration (parameter and
+            looser value), or ``None``.
     """
 
     threshold: Optional[float] = None
@@ -137,3 +144,5 @@ class GateDecision:
     fail_open: Optional[bool] = None
     counterfactual: Optional[bool] = None
     thresholds_by_type: Optional[Dict[str, float]] = None
+    settings_version: Optional[int] = None
+    explore: Optional[Dict[str, Any]] = None

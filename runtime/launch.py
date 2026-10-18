@@ -498,6 +498,19 @@ def initialize_components() -> dict:
                 except Exception as _fle:
                     print(f"⚠️ fast-loop subscriber setup "
                           f"failed (non-fatal): {_fle}")
+                # Batch loop (Subtask 16): in gate_policy.mode learner,
+                # a fast-loop trial hook that proposes, guards and rolls
+                # back the learner's settings (off the request path).
+                try:
+                    from aios.memory.learner.batch_loop import (
+                        register_batch_loop,
+                    )
+                    if register_batch_loop(
+                        components["memory"], _ep_logger, memory_config
+                    ):
+                        print("✅ Batch loop enabled (learner mode)")
+                except Exception as _ble:
+                    print(f"⚠️ batch-loop setup failed: {_ble}")
                 # Hand the executor a direct reference to the
                 # MemoryManager so ``_execute_syscall`` can stamp
                 # ``barrier_seq`` / ``barrier_snapshot`` on memory

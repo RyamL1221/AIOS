@@ -106,6 +106,8 @@ HANDLED_EVENTS = (
     "write", "retrieval", "injection", "response", "usage", "reward",
     "store_count", "miss", "tier",
 )
+# Events the fast loop does not count but hands to its trial hooks.
+HOOK_ONLY_EVENTS = ("explore",)
 # Application order within one batch (retrieval before injection before
 # usage; writes first so a memory's metadata is known).
 _ORDER = {
@@ -796,6 +798,12 @@ class FastLoopSubscriber:
         self._user_writes: "OrderedDict[tuple, deque]" = OrderedDict()
         self.latencies_ms: deque = deque(maxlen=10_000)
         self.dropped_events = 0
+        # Trial hooks (Subtask 16, the batch loop): called as
+        # ``hook((run_id, trial_id), events)`` right after a trial's
+        # FIRST application, with its events plus its ``explore`` events
+        # (which the fast loop itself does not count).
+        self.trial_hooks: List[Any] = []
+        self._extras: "OrderedDict[tuple, List[dict]]" = OrderedDict()
         self._queue: Optional[queue.Queue] = None
         if asynchronous:
             self._queue = queue.Queue(maxsize=max_queue)
@@ -855,6 +863,15 @@ class FastLoopSubscriber:
         if not isinstance(event, dict):
             return
         etype = event.get("event")
+        if etype in HOOK_ONLY_EVENTS:
+            tid = _tid(event.get("trial_id"))
+            if tid is not None:
+                k = (event.get("run_id") or "", tid)
+                self._extras.setdefault(k, []).append(dict(event))
+                self._extras.move_to_end(k)
+                while len(self._extras) > self._max_applied:
+                    self._extras.popitem(last=False)
+            return
         if etype not in HANDLED_EVENTS:
             return
         event = canonical_event(event)
@@ -933,6 +950,13 @@ class FastLoopSubscriber:
             self.latencies_ms.append(ms)
             logger.info("fast loop applied trial %s/%s in %.1f ms",
                         key[0], key[1], ms)
+            extras = self._extras.pop(key, [])
+            for hook in list(self.trial_hooks):
+                try:
+                    hook(key, list(events) + extras)
+                except Exception:
+                    logger.warning("fast-loop trial hook failed "
+                                   "(swallowed)", exc_info=True)
         self._applied[key] = None
         self._applied.move_to_end(key)
         while len(self._applied) > self._max_applied:
@@ -1000,18 +1024,22 @@ def read_episode_log(path: str) -> List[Dict[str, Any]]:
 def replay_events(events: Iterable[Dict[str, Any]], store,
                   namespace: Optional[str] = None,
                   config: Optional[FastLoopConfig] = None,
-                  finalize: bool = False) -> Dict[str, int]:
+                  finalize: bool = False,
+                  trial_hooks: Iterable[Any] = ()) -> Dict[str, int]:
     """Apply saved events through the online subscriber, inline.
 
     The same code path as the kernel's subscriber, so replaying a run's
     log into an empty sidecar reproduces the statistics the kernel
-    wrote online. ``finalize`` also closes every run seen
+    wrote online. ``trial_hooks`` (e.g. a batch loop's
+    ``on_trial_applied``) run after each trial's first application, as
+    online. ``finalize`` also closes every run seen
     (:func:`finalize_run`). Returns ``{"events", "trials",
     "finalized"}``.
     """
     cfg = config or FastLoopConfig()
     sub = FastLoopSubscriber(store, cfg, namespace=namespace,
                              asynchronous=False)
+    sub.trial_hooks.extend(trial_hooks)
     runs: List[str] = []
     n = 0
     for e in events:

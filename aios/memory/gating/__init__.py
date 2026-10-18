@@ -17,8 +17,8 @@ Four implementations ship:
 - ``StaticPolicy`` — fixed thresholds via ``static_thresholds.resolve_threshold``.
 - ``LinUCBPolicy`` — wraps the existing ``PolicyManager`` / LinUCB with
   ALL of its credit rules moved inside it.
-- (``learner`` is reserved; ``build_gate_policy`` raises "not implemented
-  yet" until a later subtask.)
+- ``LearnerPolicy`` — thresholds from the learner's batch loop
+  (Subtask 16), per (gate, llm_core, memory_type), with exploration.
 
 Design for the future (the reason ``GateDecision.keep_ids`` exists):
 later subtasks add list-aware policies (relative cutoff, per-memory
@@ -34,6 +34,7 @@ from .types import GateContext, GateDecision, GateCandidate
 from .base import GatePolicy
 from .none_policy import NonePolicy
 from .static_policy import StaticPolicy
+from .learner_policy import LearnerPolicy
 from .linucb_policy import LinUCBPolicy
 from .factory import build_gate_policy, GatePolicyConfigError
 
@@ -45,6 +46,7 @@ __all__ = [
     "NonePolicy",
     "StaticPolicy",
     "LinUCBPolicy",
+    "LearnerPolicy",
     "build_gate_policy",
     "GatePolicyConfigError",
 ]

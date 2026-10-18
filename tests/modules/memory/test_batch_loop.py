@@ -1,0 +1,489 @@
+"""The learner's batch loop and learner mode (Subtask 16, Step 3).
+
+Config validation, the v3 -> v4 store migration on a real sidecar, the
+learner gate policy (settings, per-type thresholds, exploration), the
+generic proposer and the framework's limits, the guardrail, the batch
+loop's change / accept / rollback / cooldown cycle, and the episode
+checker's batch-loop checks.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+
+from aios.memory.gating import build_gate_policy, GatePolicyConfigError
+from aios.memory.gating.learner_policy import LearnerPolicy
+from aios.memory.gating.types import (
+    GATE_NOVELTY, GATE_REDUNDANCY, GATE_SIMILARITY, GateContext,
+)
+from aios.memory.learner.batch_loop import (
+    BatchLoop, BatchLoopConfig, BatchLoopConfigError, GateEstimates,
+    GenericProposer, LearnerSettings, OPEN, Proposal, Proposer,
+    check_proposal, guardrail, looser_value, parameters,
+)
+from aios.memory.learner.fast_loop import FastLoopConfig
+from aios.memory.learner.store import (
+    FL_BIN, FL_MICRO, FastLoopBatch, LearnerStore, SCHEMA_VERSION,
+)
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..",
+                                     ".."))
+_FIX = os.path.join(_ROOT, "tests", "fixtures")
+
+STATIC = {
+    "enabled": False,
+    "novelty_threshold": {"default": 0.7, "overrides": [
+        {"llm_core": "m", "value": 0.99}]},
+    "similarity_threshold": {"default": 0.7, "overrides": [
+        {"llm_core": "m", "value": 0.0},
+        {"llm_core": "m", "memory_type": "conversation", "value": 0.3}]},
+    "redundancy_threshold": {"default": 0.7, "overrides": [
+        {"llm_core": "m", "value": 0.889}]},
+}
+
+
+def _cfg(**kw):
+    return BatchLoopConfig(enabled=True, **kw)
+
+
+class ConfigTest(unittest.TestCase):
+
+    def test_defaults_and_validation(self):
+        c = BatchLoopConfig.from_config({})
+        self.assertFalse(c.enabled)
+        self.assertEqual((c.batch_size, c.guard_window, c.ref_window,
+                          c.epsilon, c.explore_rate, c.cooldown),
+                         (20, 20, 20, 0.15, 0.05, 3))
+        c = BatchLoopConfig.from_config({"gate_learner": {"batch_loop": {
+            "enabled": True, "batch_size": 10, "reference_window": 40}}})
+        self.assertEqual((c.batch_size, c.ref_window), (10, 40))
+        for bad in ({"batch_size": 0}, {"epsilon": -1},
+                    {"explore_rate": 1.0}, {"guard_level": 1.0},
+                    {"max_step": 0}, {"enabled": "yes"}, {"nope": 1}):
+            with self.assertRaises(BatchLoopConfigError, msg=bad):
+                BatchLoopConfig.from_config(
+                    {"gate_learner": {"batch_loop": bad}})
+
+    def test_shipped_config_validates(self):
+        import yaml
+        with open(os.path.join(_ROOT, "aios", "config",
+                               "config.yaml.example")) as fh:
+            mem = yaml.safe_load(fh)["memory"]
+        c = BatchLoopConfig.from_config(mem)
+        self.assertFalse(c.enabled)
+
+
+class MigrationV3toV4Test(unittest.TestCase):
+
+    def test_real_v3_sidecar_upgraded_keeping_fast_loop_state(self):
+        src = os.path.join(_FIX, "learner_store_v3_fastloop.sqlite")
+        conn = sqlite3.connect(src)
+        self.assertEqual(conn.execute(
+            "SELECT version FROM schema_version").fetchall(), [(3,)])
+        conn.close()
+        d = tempfile.mkdtemp(prefix="v3v4_")
+        try:
+            path = os.path.join(d, "s.sqlite")
+            shutil.copy(src, path)
+            # The fast-loop state as the v3 code reads it (opened via a
+            # copy so the original stays v3).
+            ref_path = os.path.join(d, "ref.sqlite")
+            shutil.copy(src, ref_path)
+            store = LearnerStore(path)
+            try:
+                self.assertEqual(SCHEMA_VERSION, 4)
+                snap = store.fast_loop_snapshot()
+                self.assertGreater(len(snap["trials"]), 0)
+                self.assertGreater(len(snap["gate_bins"]), 0)
+                self.assertEqual(store.bl_history(), [])
+                store.bl_apply("m", {"version": 1}, settings={
+                    ("similarity", "m", "conversation"): 0.4},
+                    versions={1: {"similarity|conversation": 0.4}},
+                    history=[{"kind": "change"}])
+                self.assertEqual(store.bl_settings(),
+                                 {("similarity", "m", "conversation"): 0.4})
+                self.assertEqual(store.bl_history()[0]["seq"], 1)
+            finally:
+                store.close()
+            conn = sqlite3.connect(path)
+            self.assertEqual(conn.execute(
+                "SELECT version FROM schema_version").fetchall(), [(4,)])
+            conn.close()
+            # Fast-loop rows are untouched by the upgrade.
+            ref = LearnerStore(ref_path)
+            again = LearnerStore(path)
+            try:
+                self.assertEqual(
+                    json.dumps(ref.fast_loop_snapshot(), sort_keys=True),
+                    json.dumps(again.fast_loop_snapshot(), sort_keys=True))
+            finally:
+                ref.close()
+                again.close()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class FactoryTest(unittest.TestCase):
+
+    def _mem(self, fast=True, batch=True):
+        return {"gate_policy": {"mode": "learner"},
+                "static_thresholds": STATIC,
+                "gate_learner": {"fast_loop": {"enabled": fast},
+                                 "batch_loop": {"enabled": batch}}}
+
+    def test_learner_mode_needs_both_loops(self):
+        for fast, batch in ((False, True), (True, False), (False, False)):
+            with self.assertRaises(GatePolicyConfigError):
+                build_gate_policy(self._mem(fast, batch))
+        policy, mode = build_gate_policy(self._mem())
+        self.assertEqual(mode, "learner")
+        self.assertIsInstance(policy, LearnerPolicy)
+
+    def test_initial_settings_are_the_static_thresholds(self):
+        policy, _ = build_gate_policy(self._mem())
+        s = policy.settings
+        self.assertEqual(s.value("similarity", "m", "conversation"), 0.3)
+        self.assertEqual(s.value("similarity", "m", "profile"), 0.0)
+        self.assertEqual(s.value("novelty", "m", "profile"), 0.99)
+        self.assertEqual(s.value("redundancy", "m", ""), 0.889)
+        self.assertEqual(s.value("novelty", "other", "profile"), 0.7)
+
+
+class PolicyTest(unittest.TestCase):
+
+    def test_decisions_per_type_and_version(self):
+        pol = LearnerPolicy(STATIC, _cfg(explore_rate=0.0))
+        d = pol.decide(GateContext(
+            gate=GATE_SIMILARITY, llm_core="m",
+            candidate_memory_types=["profile", "conversation"]))
+        self.assertEqual(d.threshold, 0.0)
+        self.assertEqual(d.thresholds_by_type,
+                         {"profile": 0.0, "conversation": 0.3})
+        self.assertEqual(d.settings_version, 0)
+        pol.settings.apply("m", {("novelty", "m", "conversation"): 0.9}, 3)
+        n = pol.decide(GateContext(gate=GATE_NOVELTY, llm_core="m",
+                                   task_type="conversation",
+                                   memory_type="conversation", max_sim=0.5))
+        self.assertEqual((n.threshold, n.settings_version), (0.9, 3))
+        r = pol.decide(GateContext(gate=GATE_REDUNDANCY, llm_core="m"))
+        self.assertEqual(r.threshold, 0.889)
+
+    def test_exploration_is_capped_deterministic_and_per_trial(self):
+        events = []
+        pol = LearnerPolicy(STATIC, _cfg(explore_rate=0.2))
+        pol._emit_explore = lambda **f: events.append(f)
+        for i in range(400):
+            for gate in (GATE_NOVELTY, GATE_SIMILARITY, GATE_REDUNDANCY):
+                pol.decide(GateContext(
+                    gate=gate, llm_core="m", trial_id=str(i), run_id="r",
+                    memory_type="profile", task_type="profile",
+                    candidate_memory_types=["conversation"]))
+        explored = {e["trial_id"] for e in events}
+        self.assertEqual(len(events), len(explored))     # one per trial
+        self.assertLessEqual(len(explored) / 400, 0.2)
+        self.assertGreater(len(explored), 40)
+        self.assertAlmostEqual(pol.explore_share("m"), len(explored) / 400)
+        # Every exploration is one parameter one step looser.
+        for e in events:
+            self.assertEqual(e["explore_value"], looser_value(
+                e["gate"], e["base_value"], 0.1, 0.02))
+        # Same seed -> same trials and parameters.
+        again = []
+        pol2 = LearnerPolicy(STATIC, _cfg(explore_rate=0.2))
+        pol2._emit_explore = lambda **f: again.append(f)
+        for i in range(400):
+            pol2.decide(GateContext(gate=GATE_REDUNDANCY, llm_core="m",
+                                    trial_id=str(i), run_id="r"))
+        self.assertEqual(events, again)
+        # No trial id: never explores.
+        self.assertIsNone(pol.explore_for("r", None, "m"))
+
+    def test_explored_parameter_is_used_by_that_trial_only(self):
+        pol = LearnerPolicy(STATIC, _cfg(explore_rate=0.99))
+        # The cap holds on the first trial (1 > 0.99 x 1); the second
+        # trial may explore.
+        self.assertIsNone(pol.explore_for("r", "0", "m"))
+        info = pol.explore_for("r", "1", "m")
+        self.assertIsNotNone(info)
+        gate, mt = info["gate"], info["memory_type"]
+        ctx = dict(llm_core="m", run_id="r", trial_id="1")
+        if gate == "similarity":
+            d = pol.decide(GateContext(gate=GATE_SIMILARITY,
+                                       candidate_memory_types=[mt], **ctx))
+            self.assertEqual((d.thresholds_by_type or {}).get(
+                mt, d.threshold), info["explore_value"])
+        elif gate == "novelty":
+            d = pol.decide(GateContext(gate=GATE_NOVELTY, memory_type=mt,
+                                       task_type=mt, **ctx))
+            self.assertEqual(d.threshold, info["explore_value"])
+        self.assertEqual(pol.settings.value(gate, "m", mt),
+                         info["base_value"])
+
+
+def _bins(store, core, gate, mt, rows, clock=1):
+    """Write gate-bin counters: rows = {bin: {counter: n}}."""
+    store.bl_state  # noqa: B018 - store is v4
+    batch = FastLoopBatch(run_id="r", trial_id=f"t{clock}", gamma=1.0,
+                          on_time=True)
+    batch.new_trial = {"user_id": "u", "llm_core": core,
+                       "user_clock": clock, "core_clock": clock,
+                       "missing_expected": 0, "reward": 4.0}
+    batch.clock_updates = {("user", "u"): clock, ("core", core): clock}
+    for b, counters in rows.items():
+        for name, n in counters.items():
+            batch.contributions.append(
+                (FL_BIN, (gate, core, mt, b), name, clock, n))
+    store.apply_fast_loop_batch(batch)
+
+
+class ProposerTest(unittest.TestCase):
+
+    def setUp(self):
+        self.store = LearnerStore(":memory:")
+        self.fl = FastLoopConfig(enabled=True)
+
+    def _est(self, cfg):
+        return GateEstimates(self.store, "m", self.fl, cfg)
+
+    def test_tighten_to_the_strictest_unused_range(self):
+        # Conversation candidates: bins 15-19 ([0.30, 0.40)) never used,
+        # bins 20+ often used.
+        rows = {b: {"kept_used": 0, "kept_unused": 30} for b in range(15, 20)}
+        rows.update({b: {"kept_used": 20, "kept_unused": 10}
+                     for b in range(20, 26)})
+        _bins(self.store, "m", "retrieval", "conversation", rows)
+        cfg = _cfg(discounted=False)
+        prop = GenericProposer(cfg, 0.02)
+        cur = {("similarity", "m", "conversation"): 0.3}
+        out = prop.propose(self._est(cfg), cur, [])
+        self.assertEqual(len(out), 1)
+        p = out[0]
+        self.assertEqual((p.direction, p.new_value), ("tighten", 0.4))
+        self.assertLessEqual(p.evidence["hi"], cfg.max_drop_usage)
+        self.assertIsNone(check_proposal(p, cfg))
+        # With little evidence nothing is proposed.
+        cfg2 = _cfg(discounted=False, min_evidence=1000)
+        self.assertEqual(GenericProposer(cfg2, 0.02).propose(
+            self._est(cfg2), cur, []), [])
+
+    def test_loosen_when_dropped_bins_are_missed(self):
+        rows = {b: {"dropped": 10,
+                    "dropped_then_missed_w": 5 * FL_MICRO}
+                for b in range(10, 15)}
+        _bins(self.store, "m", "retrieval", "profile", rows)
+        cfg = _cfg(discounted=False)
+        cur = {("similarity", "m", "profile"): 0.3}
+        p = GenericProposer(cfg, 0.02).propose(self._est(cfg), cur, [])[0]
+        self.assertEqual((p.direction, p.new_value), ("loosen", 0.2))
+        self.assertGreater(p.evidence["lo"], cfg.max_drop_miss)
+        # Novelty: rejects in [0.9, 1.0) later missed -> loosen.
+        _bins(self.store, "m", "novelty", "conversation",
+              {b: {"rejected": 10, "rejected_then_missed_w": 4 * FL_MICRO}
+               for b in range(45, 50)}, clock=2)
+        cur = {("novelty", "m", "conversation"): 0.9}
+        p = GenericProposer(cfg, 0.02).propose(self._est(cfg), cur, [])[0]
+        self.assertEqual((p.direction, p.new_value), ("loosen", 1.0))
+
+    def test_empty_range_is_a_free_tighten(self):
+        rows = {b: {"kept_used": 10, "kept_unused": 10}
+                for b in range(20, 30)}
+        _bins(self.store, "m", "retrieval", "profile", rows)
+        cfg = _cfg(discounted=False)
+        cur = {("similarity", "m", "profile"): 0.0}
+        p = GenericProposer(cfg, 0.02).propose(self._est(cfg), cur, [])[0]
+        self.assertEqual((p.direction, p.new_value), ("tighten", 0.1))
+        self.assertTrue(p.evidence["empty"])
+
+    def test_framework_refusals(self):
+        cfg = _cfg()
+        par = ("similarity", "m", "profile")
+        ok = Proposal(par, 0.2, 0.3, "tighten",
+                      {"kind": "usage", "n": 100, "hi": 0.05, "lo": 0.0})
+        self.assertIsNone(check_proposal(ok, cfg))
+        cases = {
+            "more than one step": Proposal(par, 0.2, 0.5, "tighten",
+                                           ok.evidence),
+            "direction": Proposal(par, 0.2, 0.1, "tighten", ok.evidence),
+            "evidence n": Proposal(par, 0.2, 0.3, "tighten",
+                                   dict(ok.evidence, n=3)),
+            "upper bound": Proposal(par, 0.2, 0.3, "tighten",
+                                    dict(ok.evidence, hi=0.5)),
+            "lower bound": Proposal(par, 0.2, 0.1, "loosen",
+                                    {"kind": "miss", "n": 100, "lo": 0.01}),
+        }
+        for want, p in cases.items():
+            self.assertIn(want, check_proposal(p, cfg) or "", want)
+        # Novelty may step from 0.92 to OPEN (1.01).
+        self.assertIsNone(check_proposal(Proposal(
+            ("novelty", "m", "profile"), 0.92, OPEN, "loosen",
+            {"kind": "miss", "n": 100, "lo": 0.3}), cfg))
+
+
+class GuardrailTest(unittest.TestCase):
+
+    def test_accept_and_reject(self):
+        cfg = _cfg(bootstrap_samples=4000)
+        same = guardrail([4.0, 4.5] * 30, [4.0, 4.5] * 30, cfg, seed=1)
+        self.assertTrue(same["accept"])
+        worse = guardrail([4.5] * 40 + [5.0] * 20, [3.5] * 40 + [4.0] * 20,
+                          cfg, seed=1)
+        self.assertFalse(worse["accept"])
+        self.assertLess(worse["lower_bound"], -cfg.epsilon)
+        self.assertEqual(guardrail([4.0, 4.5] * 30, [4.0, 4.5] * 30, cfg,
+                                   seed=1), same)       # deterministic
+
+
+class _Fixed(Proposer):
+    """Proposes one fixed move whenever asked."""
+
+    name = "fixed"
+
+    def __init__(self, param, new, direction="tighten"):
+        self.param, self.new, self.direction = param, new, direction
+
+    def propose(self, est, cur, hist):
+        if abs(cur[self.param] - self.new) < 1e-9:
+            return []
+        ev = ({"kind": "usage", "n": 1000, "p": 0.0, "lo": 0.0, "hi": 0.0}
+              if self.direction == "tighten" else
+              {"kind": "miss", "n": 1000, "p": 1.0, "lo": 1.0, "hi": 1.0})
+        return [Proposal(self.param, cur[self.param], self.new,
+                         self.direction, ev, self.name)]
+
+
+class BatchCycleTest(unittest.TestCase):
+    """The change / guardrail / rollback / cooldown cycle on scripted
+    rewards (one llm_core; the hook is driven directly)."""
+
+    def setUp(self):
+        self.store = LearnerStore(":memory:")
+        self.fl = FastLoopConfig(enabled=True)
+        self.settings = LearnerSettings(STATIC)
+        self.events = []
+        self.param = ("similarity", "m", "conversation")
+
+    def _loop(self, proposer, **kw):
+        cfg = _cfg(batch_size=10, guard_window=10, cooldown=2, **kw)
+        return BatchLoop(self.store, cfg, self.fl, self.settings,
+                         proposer=proposer,
+                         emit=lambda **f: self.events.append(f))
+
+    def _trials(self, loop, rewards, start, explore=()):
+        for i, r in enumerate(rewards):
+            clock = start + i
+            tid = str(clock)
+            batch = FastLoopBatch(run_id="r", trial_id=tid, gamma=1.0,
+                                  on_time=True)
+            batch.new_trial = {"user_id": "u", "llm_core": "m",
+                               "user_clock": clock, "core_clock": clock,
+                               "missing_expected": 0, "reward": r}
+            batch.clock_updates = {("user", "u"): clock,
+                                   ("core", "m"): clock}
+            self.store.apply_fast_loop_batch(batch)
+            evs = [{"event": "retrieval", "run_id": "r", "trial_id": tid,
+                    "settings_version": self.settings.version("m")}]
+            if clock in explore:
+                evs.append({"event": "explore", "run_id": "r",
+                            "trial_id": tid, "gate": "novelty",
+                            "memory_type": "profile", "base_value": 0.99,
+                            "explore_value": OPEN})
+            loop.on_trial_applied(("r", tid), evs)
+
+    def test_harmful_change_is_rolled_back_exactly_then_held(self):
+        loop = self._loop(_Fixed(self.param, 0.4))
+        before = self.settings.as_keys("m")
+        self._trials(loop, [4.5] * 10, 1)              # batch 1: propose
+        self.assertEqual(self.events[-1]["status"], "proposed")
+        self.assertEqual(self.settings.value(*self.param), 0.4)
+        self._trials(loop, [3.0] * 10, 11)             # batch 2: guard
+        self.assertEqual(self.events[-1]["status"], "rolled_back")
+        self.assertFalse(self.events[-1]["guardrail"]["accept"])
+        self.assertEqual(self.settings.as_keys("m"), before)
+        st = self.store.bl_state("m")
+        self.assertEqual(self.store.bl_version_settings("m", st["version"]),
+                         before)
+        self.assertEqual(self.store.bl_settings(), {})  # back to initial
+        # Held for `cooldown` batches: refused with the reason.
+        self._trials(loop, [4.5] * 10, 21)
+        refused = self.events[-1]["proposals"][0]
+        self.assertEqual(refused["reason"], "parameter on cooldown")
+        self.assertIsNone(self.events[-1]["applied"])
+
+    def test_harmless_change_is_accepted_and_one_at_a_time(self):
+        loop = self._loop(_Fixed(self.param, 0.4))
+        self._trials(loop, [4.0, 4.5] * 5, 1)
+        pending = self.events[-1]["pending"]
+        self.assertIsNotNone(pending)
+        # While pending, no new change: the next batch waits or decides.
+        self._trials(loop, [4.0, 4.5] * 5, 11)
+        ev = self.events[-1]
+        self.assertEqual(ev["guardrail"]["proposal_id"], pending)
+        self.assertTrue(ev["guardrail"]["accept"])
+        kinds = [h["kind"] for h in self.store.bl_history("m")]
+        self.assertEqual(kinds, ["init", "change", "accept"])
+
+    def test_exploration_trials_are_out_of_the_windows(self):
+        loop = self._loop(_Fixed(self.param, 0.4))
+        self._trials(loop, [4.5] * 10, 1)
+        # Post-change window: explored trials score 1.0 and must not
+        # count; 10 more clean trials do.
+        explore = set(range(11, 16))
+        self._trials(loop, [1.0] * 5 + [4.5] * 15, 11, explore=explore)
+        g = next(e["guardrail"] for e in self.events if e["guardrail"])
+        self.assertEqual(g["n_post"], 10)
+        self.assertEqual(g["mean_post"], 4.5)
+        self.assertTrue(g["accept"])
+        rows = self.store.bl_trials("m")
+        self.assertEqual({r["core_clock"] for r in rows if r["explore"]},
+                         explore)
+
+
+class EpisodeChecksTest(unittest.TestCase):
+
+    def test_batch_event_checks(self):
+        from scripts.check_episodes import (
+            _check_batch_events, check_explore_share,
+        )
+        settings = {k: 0.5 for k in (
+            "similarity|profile", "similarity|task_context",
+            "similarity|conversation", "novelty|profile",
+            "novelty|task_context", "novelty|conversation", "redundancy|")}
+        good = {"event": "batch", "llm_core": "m", "batch_index": 1,
+                "status": "proposed", "settings": dict(
+                    settings, **{"similarity|conversation": 0.6}),
+                "proposals": [{"id": "p1", "parameter": {
+                    "gate": "similarity", "llm_core": "m",
+                    "memory_type": "conversation"}, "old_value": 0.5,
+                    "new_value": 0.6, "direction": "tighten",
+                    "evidence": {}, "accepted_by_framework": True,
+                    "selected": True}],
+                "applied": "p1", "guardrail": {"accept": False,
+                                               "lower_bound": -0.3,
+                                               "epsilon": 0.15}}
+        self.assertTrue(_check_batch_events([good], "learner")[0])
+        bad = json.loads(json.dumps(good))
+        bad["guardrail"]["accept"] = True
+        self.assertFalse(_check_batch_events([bad], "learner")[0])
+        bad = json.loads(json.dumps(good))
+        bad["applied"] = None
+        self.assertFalse(_check_batch_events([bad], "learner")[0])
+        self.assertFalse(_check_batch_events([good], "static")[0])
+        trials = [{"event": "reward", "llm_core": "m", "run_id": "r",
+                   "trial_id": str(i)} for i in range(20)]
+        one = [{"event": "explore", "llm_core": "m", "run_id": "r",
+                "trial_id": "3"}]
+        self.assertTrue(check_explore_share(trials + one, "learner",
+                                            0.05)[0])
+        self.assertFalse(check_explore_share(trials + one * 2, "learner",
+                                             0.05)[0])
+        two = one + [dict(one[0], trial_id="4")]
+        self.assertFalse(check_explore_share(trials + two, "learner",
+                                             0.05)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

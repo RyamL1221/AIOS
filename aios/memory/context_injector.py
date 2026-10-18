@@ -883,6 +883,8 @@ class ContextInjector:
                     "redundancy_threshold"),
                 thresholds_by_type=(gate_detail or {}).get(
                     "similarity_thresholds_by_type"),
+                settings_version=(gate_detail or {}).get(
+                    "settings_version"),
             )
         except Exception:  # pragma: no cover - defensive
             pass

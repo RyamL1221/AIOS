@@ -147,9 +147,10 @@ class MigrationV2toV3Test(unittest.TestCase):
         self.assertEqual(len(before), 3)
         store = LearnerStore(path)
         try:
-            self.assertEqual(SCHEMA_VERSION, 3)
+            # v2 -> v3 -> v4 (current, Subtask 16).
+            self.assertEqual(SCHEMA_VERSION, 4)
             self.assertEqual(self._raw(path, "SELECT version FROM "
-                                       "schema_version"), [(3,)])
+                                       "schema_version"), [(4,)])
             after = self._raw(
                 path, "SELECT memory_id, tier, user_id, idle_trials, "
                       "probation_payload, injected FROM memory_stats "

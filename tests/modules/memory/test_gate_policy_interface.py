@@ -202,11 +202,16 @@ class ModeLegacyFlagConflictTest(unittest.TestCase):
         self.assertIn(mode, ("none", "static", "linucb"))
 
 
-class LearnerNotImplementedTest(unittest.TestCase):
-    def test_learner_mode_raises_not_implemented(self):
+class LearnerModeNeedsLoopsTest(unittest.TestCase):
+    # Subtask 16 implemented learner mode (it used to fail as "not
+    # implemented"); without the fast loop and the batch loop it still
+    # fails at startup, naming both switches.
+    def test_learner_mode_without_loops_fails(self):
         with self.assertRaises(GatePolicyConfigError) as ctx:
             build_gate_policy({"gate_policy": {"mode": "learner"}})
-        self.assertIn("not implemented", str(ctx.exception).lower())
+        msg = str(ctx.exception)
+        self.assertIn("fast_loop.enabled", msg)
+        self.assertIn("batch_loop.enabled", msg)
 
 
 class BuildGatePolicyTest(unittest.TestCase):

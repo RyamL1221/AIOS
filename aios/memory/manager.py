@@ -197,6 +197,11 @@ class MemoryManager:
         # is registered by runtime/launch.py (off the request path).
         from aios.memory.learner.fast_loop import FastLoopConfig
         self._fast_loop_config = FastLoopConfig.from_config(memory_config)
+        # Batch loop (Subtask 16): validate memory.gate_learner.batch_loop
+        # at startup (registered by runtime/launch.py in learner mode).
+        from aios.memory.learner.batch_loop import BatchLoopConfig
+        self._batch_loop_config = BatchLoopConfig.from_config(
+            memory_config)
         # Thread the opt-in trace flag into the policy (used by the
         # LinUCB write-side TRACE lines).
         if hasattr(self.gate_policy, "_gate_trace_enabled"):
@@ -984,6 +989,7 @@ class MemoryManager:
             trial_id=trial_id,
             max_sim=max_sim,
             has_type=has_type,
+            run_id=self._extract_run_id(query),
         )
         decision = self.gate_policy.decide(ctx)
         # Stash the task_type on the decision so the policy's inline
@@ -1295,11 +1301,14 @@ class MemoryManager:
         llm_core, task_type = self._retrieval_context(query)
 
         # --- Gate 1: similarity threshold (via policy) ---
+        _run_id = self._extract_run_id(query)
+        _user_id = (getattr(query, "params", {}) or {}).get("user_id")
         sim_ctx_obj = GateContext(
             gate=GATE_SIMILARITY, llm_core=llm_core, task_type=task_type,
             trial_id=trial_id, decision_key_kind=decision_key_kind,
             candidate_memory_types=self._candidate_memory_types(
                 search_results),
+            run_id=_run_id, user_id=_user_id,
         )
         sim_decision = self.gate_policy.decide(sim_ctx_obj)
         sim_threshold = sim_decision.threshold
@@ -1312,6 +1321,9 @@ class MemoryManager:
             detail_out["similarity_threshold"] = sim_threshold
             detail_out["similarity_thresholds_by_type"] = (
                 dict(sim_by_type) if sim_by_type else None)
+            # The learner settings version (learner mode; else None).
+            detail_out["settings_version"] = getattr(
+                sim_decision, "settings_version", None)
         # fail_open: whether the selected arm is still inside its
         # bootstrap window at SELECT time (Subtask 14). Only meaningful
         # for a reward-recording (bandit) policy; static/none report
@@ -1414,6 +1426,7 @@ class MemoryManager:
         red_ctx_obj = GateContext(
             gate=GATE_REDUNDANCY, llm_core=llm_core, task_type=task_type,
             trial_id=trial_id, decision_key_kind=decision_key_kind,
+            run_id=_run_id, user_id=_user_id,
         )
         red_decision = self.gate_policy.decide(red_ctx_obj)
         red_threshold = red_decision.threshold

@@ -49,6 +49,17 @@ at clock ``d_clock``), recomputed from the row's per-clock history in
 clock order, so it too is independent of arrival order. A v2 file is
 upgraded in place.
 
+Schema v4 (Subtask 16, the batch loop) adds the learner's settings
+state: ``bl_settings`` (active per-(gate, llm_core, memory_type)
+thresholds that differ from their static initial value), ``bl_versions``
+(the full settings of each settings version per llm_core),
+``bl_history`` (settings history with provenance: proposal, evidence,
+guardrail result, accepted / rolled back), ``bl_state`` (per-llm_core
+batch-loop state: version, batch index, pending change, cooldowns) and
+``bl_trials`` (one row per applied trial: reward, settings version,
+exploration flag; the exploration ledger). Only new tables, so a v3
+file is upgraded in place by creating them.
+
 CONCURRENCY: a SINGLE sqlite3 connection (``check_same_thread=False``)
 guarded by a re-entrant lock (``threading.RLock``), with the database in
 WAL mode. Every public method takes the lock for its whole body, so all
@@ -78,7 +89,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 # Schema version bumped on any incompatible table change. A file whose
 # stored version is higher than this (written by newer code) is rejected
 # loudly rather than silently misread.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Redundancy pair-similarity bin width (MiniLM cosine). A sim of 0.734
 # lands in bin index int(0.734 / 0.02) = 36. Kept as a module constant
@@ -489,6 +500,9 @@ class LearnerStore:
         v2 -> v3 (Subtask 14): the fast-loop columns on ``memory_stats``
         and ``fact_type_stats``. ``gate_bins``, ``trial_stats`` and the
         ``fl_*`` bookkeeping tables are new.
+
+        v3 -> v4 (Subtask 16): only new tables (``bl_*``), created by
+        ``_create_tables``; nothing to alter.
         """
         if frm < 2:
             self._add_columns(cur, "memory_stats", self._V2_MEMORY_COLUMNS)
@@ -679,6 +693,58 @@ class LearnerStore:
             "  ref_id TEXT NOT NULL,"
             "  payload TEXT NOT NULL DEFAULT '{}',"
             "  PRIMARY KEY (namespace, ref_id)"
+            ")"
+        )
+        # --- Schema v4 (Subtask 16): batch-loop settings state ---
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS bl_settings ("
+            "  namespace TEXT NOT NULL,"
+            "  gate TEXT NOT NULL,"
+            "  llm_core TEXT NOT NULL,"
+            "  memory_type TEXT NOT NULL,"
+            "  value REAL NOT NULL,"
+            "  PRIMARY KEY (namespace, gate, llm_core, memory_type)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS bl_versions ("
+            "  namespace TEXT NOT NULL,"
+            "  llm_core TEXT NOT NULL,"
+            "  version INTEGER NOT NULL,"
+            "  settings TEXT NOT NULL DEFAULT '{}',"
+            "  PRIMARY KEY (namespace, llm_core, version)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS bl_history ("
+            "  namespace TEXT NOT NULL,"
+            "  llm_core TEXT NOT NULL,"
+            "  seq INTEGER NOT NULL,"
+            "  entry TEXT NOT NULL DEFAULT '{}',"
+            "  created_at REAL NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (namespace, llm_core, seq)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS bl_state ("
+            "  namespace TEXT NOT NULL,"
+            "  llm_core TEXT NOT NULL,"
+            "  state TEXT NOT NULL DEFAULT '{}',"
+            "  PRIMARY KEY (namespace, llm_core)"
+            ")"
+        )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS bl_trials ("
+            "  namespace TEXT NOT NULL,"
+            "  run_id TEXT NOT NULL,"
+            "  trial_id TEXT NOT NULL,"
+            "  llm_core TEXT NOT NULL DEFAULT '',"
+            "  core_clock INTEGER NOT NULL DEFAULT 0,"
+            "  reward REAL,"
+            "  settings_version INTEGER,"
+            "  explore INTEGER NOT NULL DEFAULT 0,"
+            "  explore_param TEXT,"
+            "  PRIMARY KEY (namespace, run_id, trial_id)"
             ")"
         )
 
@@ -2040,6 +2106,194 @@ class LearnerStore:
                     [ns, *run_vals]),
             }
         return snap
+
+    # ------------------------------------------------------------------
+    # Batch loop (schema v4, Subtask 16)
+    # ------------------------------------------------------------------
+    def bl_settings(self, llm_core: Optional[str] = None,
+                    namespace: Optional[str] = None
+                    ) -> Dict[tuple, float]:
+        """Active learner settings ``{(gate, llm_core, memory_type):
+        value}`` (only parameters a batch has changed)."""
+        ns = self._ns(namespace)
+        where, vals = "namespace = ?", [ns]
+        if llm_core is not None:
+            where += " AND llm_core = ?"
+            vals.append(llm_core)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT gate, llm_core, memory_type, value FROM "
+                f"bl_settings WHERE {where} ORDER BY gate, llm_core, "
+                "memory_type", vals).fetchall()
+        return {(r["gate"], r["llm_core"], r["memory_type"]): r["value"]
+                for r in rows}
+
+    def bl_state(self, llm_core: str, namespace: Optional[str] = None
+                 ) -> Optional[Dict[str, Any]]:
+        """One llm_core's batch-loop state dict, or None."""
+        ns = self._ns(namespace)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT state FROM bl_state WHERE namespace = ? AND "
+                "llm_core = ?", (ns, llm_core)).fetchone()
+        return json.loads(row["state"]) if row else None
+
+    def bl_cores(self, namespace: Optional[str] = None) -> List[str]:
+        """llm_cores with batch-loop state."""
+        ns = self._ns(namespace)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT llm_core FROM bl_state WHERE namespace = ? "
+                "ORDER BY llm_core", (ns,)).fetchall()
+        return [r["llm_core"] for r in rows]
+
+    def bl_version_settings(self, llm_core: str, version: int,
+                            namespace: Optional[str] = None
+                            ) -> Optional[Dict[str, float]]:
+        """The full settings of one settings version (keys
+        ``"gate|memory_type"``), or None."""
+        ns = self._ns(namespace)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT settings FROM bl_versions WHERE namespace = ? AND "
+                "llm_core = ? AND version = ?",
+                (ns, llm_core, int(version))).fetchone()
+        return json.loads(row["settings"]) if row else None
+
+    def bl_history(self, llm_core: Optional[str] = None,
+                   namespace: Optional[str] = None
+                   ) -> List[Dict[str, Any]]:
+        """Settings history entries (oldest first), each with ``seq``
+        and ``llm_core``."""
+        ns = self._ns(namespace)
+        where, vals = "namespace = ?", [ns]
+        if llm_core is not None:
+            where += " AND llm_core = ?"
+            vals.append(llm_core)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT llm_core, seq, entry FROM bl_history WHERE "
+                f"{where} ORDER BY llm_core, seq", vals).fetchall()
+        return [dict(json.loads(r["entry"]), seq=r["seq"],
+                     llm_core=r["llm_core"]) for r in rows]
+
+    def bl_put_trial(self, row: Dict[str, Any],
+                     namespace: Optional[str] = None) -> None:
+        """Insert or replace one ``bl_trials`` row."""
+        ns = self._ns(namespace)
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO bl_trials (namespace, run_id, "
+                "trial_id, llm_core, core_clock, reward, settings_version, "
+                "explore, explore_param) VALUES (?,?,?,?,?,?,?,?,?)",
+                (ns, row.get("run_id") or "", str(row["trial_id"]),
+                 row.get("llm_core") or "", int(row.get("core_clock") or 0),
+                 row.get("reward"), row.get("settings_version"),
+                 1 if row.get("explore") else 0,
+                 json.dumps(row["explore_param"], sort_keys=True)
+                 if row.get("explore_param") else None))
+            self._conn.commit()
+
+    def bl_trials(self, llm_core: Optional[str] = None,
+                  namespace: Optional[str] = None
+                  ) -> List[Dict[str, Any]]:
+        """``bl_trials`` rows in core-clock order."""
+        ns = self._ns(namespace)
+        where, vals = "namespace = ?", [ns]
+        if llm_core is not None:
+            where += " AND llm_core = ?"
+            vals.append(llm_core)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM bl_trials WHERE {where} ORDER BY llm_core, "
+                "core_clock, run_id, trial_id", vals).fetchall()
+        out = []
+        for r in rows:
+            d = {k: r[k] for k in r.keys() if k != "namespace"}
+            d["explore"] = bool(d["explore"])
+            d["explore_param"] = (json.loads(d["explore_param"])
+                                  if d["explore_param"] else None)
+            out.append(d)
+        return out
+
+    def bl_apply(self, llm_core: str, state: Dict[str, Any],
+                 settings: Optional[Dict[tuple, Optional[float]]] = None,
+                 versions: Optional[Dict[int, Dict[str, float]]] = None,
+                 history: Sequence[Dict[str, Any]] = (),
+                 namespace: Optional[str] = None) -> None:
+        """Apply one batch's outcome in a SINGLE transaction: the
+        llm_core's state, changed settings (value None deletes the row,
+        i.e. back to the initial value), new settings versions
+        (``{version: full settings}``) and history entries (appended
+        with consecutive ``seq``)."""
+        ns = self._ns(namespace)
+        with self._lock:
+            try:
+                cur = self._conn.cursor()
+                cur.execute(
+                    "INSERT OR REPLACE INTO bl_state (namespace, llm_core, "
+                    "state) VALUES (?,?,?)",
+                    (ns, llm_core, json.dumps(state, sort_keys=True)))
+                for (gate, core, mt), value in (settings or {}).items():
+                    if value is None:
+                        cur.execute(
+                            "DELETE FROM bl_settings WHERE namespace = ? "
+                            "AND gate = ? AND llm_core = ? AND "
+                            "memory_type = ?", (ns, gate, core, mt))
+                    else:
+                        cur.execute(
+                            "INSERT OR REPLACE INTO bl_settings (namespace, "
+                            "gate, llm_core, memory_type, value) VALUES "
+                            "(?,?,?,?,?)", (ns, gate, core, mt,
+                                            float(value)))
+                for version, vs in sorted((versions or {}).items()):
+                    cur.execute(
+                        "INSERT OR REPLACE INTO bl_versions (namespace, "
+                        "llm_core, version, settings) VALUES (?,?,?,?)",
+                        (ns, llm_core, int(version),
+                         json.dumps(vs or {}, sort_keys=True)))
+                if history:
+                    row = cur.execute(
+                        "SELECT MAX(seq) AS m FROM bl_history WHERE "
+                        "namespace = ? AND llm_core = ?",
+                        (ns, llm_core)).fetchone()
+                    seq = int(row["m"] or 0)
+                    for entry in history:
+                        seq += 1
+                        cur.execute(
+                            "INSERT INTO bl_history (namespace, llm_core, "
+                            "seq, entry, created_at) VALUES (?,?,?,?,?)",
+                            (ns, llm_core, seq,
+                             json.dumps(entry, sort_keys=True),
+                             self._now()))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def batch_loop_snapshot(self, namespace: Optional[str] = None
+                            ) -> Dict[str, Any]:
+        """Canonical, timestamp-free dump of the batch-loop state (two
+        stores hold the same settings trajectory iff equal)."""
+        ns = self._ns(namespace)
+        with self._lock:
+            versions = [
+                {"llm_core": r["llm_core"], "version": r["version"],
+                 "settings": json.loads(r["settings"])}
+                for r in self._conn.execute(
+                    "SELECT llm_core, version, settings FROM bl_versions "
+                    "WHERE namespace = ? ORDER BY llm_core, version",
+                    (ns,)).fetchall()]
+        return {
+            "settings": sorted(
+                [list(k) + [v] for k, v in self.bl_settings(
+                    namespace=ns).items()]),
+            "state": {c: self.bl_state(c, namespace=ns)
+                      for c in self.bl_cores(namespace=ns)},
+            "versions": versions,
+            "history": self.bl_history(namespace=ns),
+            "trials": self.bl_trials(namespace=ns),
+        }
 
     # ------------------------------------------------------------------
     # Lifecycle

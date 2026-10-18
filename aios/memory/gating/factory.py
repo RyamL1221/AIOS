@@ -14,8 +14,9 @@ Migration rules (mode ABSENT → derive from old flags):
 
 Explicit ``mode``:
   - ``none`` / ``static`` / ``linucb`` → the matching policy.
-  - ``learner``                        → FAIL "not implemented yet"
-    (arrives in a later subtask).
+  - ``learner``                        → ``LearnerPolicy`` (Subtask 16);
+    FAILS unless ``gate_learner.fast_loop.enabled`` and
+    ``gate_learner.batch_loop.enabled`` are both true.
   - A legacy flag that DISAGREES with an explicit mode (e.g.
     ``mode: static`` with ``adaptive_policy.enabled: true``) → FAIL at
     startup naming the conflict (Subtask 7 carry-over). A matching or
@@ -145,9 +146,22 @@ def build_gate_policy(memory_config: Dict[str, Any]):
         adaptive_config = memory_config.get("adaptive_policy", {}) or {}
         return LinUCBPolicy(adaptive_config), mode
     if mode == "learner":
-        raise GatePolicyConfigError(
-            "memory.gate_policy.mode='learner' is not implemented yet "
-            "(arrives in a later subtask)."
-        )
+        from aios.memory.learner.batch_loop import BatchLoopConfig
+        from aios.memory.learner.fast_loop import FastLoopConfig
+        from .learner_policy import LearnerPolicy
+
+        fast = FastLoopConfig.from_config(memory_config)
+        batch = BatchLoopConfig.from_config(memory_config)
+        off = [name for name, on in (
+            ("memory.gate_learner.fast_loop.enabled", fast.enabled),
+            ("memory.gate_learner.batch_loop.enabled", batch.enabled),
+        ) if not on]
+        if off:
+            raise GatePolicyConfigError(
+                "memory.gate_policy.mode='learner' needs the fast loop and "
+                "the batch loop on; set " + " and ".join(off) + " to true."
+            )
+        static_config = memory_config.get("static_thresholds", {}) or {}
+        return LearnerPolicy(static_config, batch, fast.bin_width), mode
     # Unreachable (derive_mode validated), but explicit for safety.
     raise GatePolicyConfigError(f"unhandled gate policy mode: {mode!r}")
