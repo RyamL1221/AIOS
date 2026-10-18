@@ -435,6 +435,7 @@ class ContextInjector:
                 user_text=user_text,
                 candidates=_pre_gate_results,
                 kept=results,
+                gate_detail=_redundancy_detail,
             )
 
             # Single-emission helper for the episode ``injection`` event
@@ -830,7 +831,7 @@ class ContextInjector:
 
     def _log_retrieval_episode(
         self, *, user_id, trial_id, run_id, query, user_text,
-        candidates, kept,
+        candidates, kept, gate_detail=None,
     ) -> None:
         el = self._episode_logger()
         if el is None:
@@ -863,7 +864,11 @@ class ContextInjector:
                 llm_core=self._episode_llm_core(),
                 query_tokens=count_tokens(user_text),
                 candidates=cand, kept_ids=kept_ids,
-                threshold=None,
+                # The thresholds the retrieve gates applied (Subtask 15);
+                # null when no gate ran (none / native / no candidates).
+                threshold=(gate_detail or {}).get("similarity_threshold"),
+                redundancy_threshold=(gate_detail or {}).get(
+                    "redundancy_threshold"),
             )
         except Exception:  # pragma: no cover - defensive
             pass

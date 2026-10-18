@@ -339,6 +339,7 @@ class EpisodeLogger:
         candidates: List[Dict[str, Any]],
         kept_ids: List[str],
         threshold: Optional[float],
+        redundancy_threshold: Optional[float] = None,
     ) -> None:
         """Retrieval candidates + gate decision.
 
@@ -347,13 +348,18 @@ class EpisodeLogger:
         available, and ``text`` (the candidate's content — added in
         Subtask 11 so miss-attribution can match a missing fact to a
         retrieved-but-dropped candidate). ``kept_ids`` are the ids the
-        gate kept; ``threshold`` is the similarity threshold applied.
+        gate kept (after BOTH retrieve gates: similarity, then
+        redundancy). ``threshold`` is the similarity threshold applied
+        and ``redundancy_threshold`` the redundancy threshold; both are
+        None when no retrieve gate ran (Subtask 15; before, threshold
+        was always None).
         """
         self._emit("retrieval", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
             "llm_core": llm_core, "query_tokens": query_tokens,
             "candidates": candidates, "kept_ids": kept_ids,
             "threshold": threshold,
+            "redundancy_threshold": redundancy_threshold,
         })
 
     def log_injection(

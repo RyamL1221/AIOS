@@ -24,6 +24,10 @@ to extend — add a function to ``_CHECKS``):
 * ``redundancy_detail`` — ``redundancy_pairwise`` on every ``injection``
   event is a list under ``static``/``linucb`` and null under
   ``none``/``native``.
+* ``retrieval_threshold`` — a ``retrieval`` event with candidates carries
+  the applied ``threshold`` (similarity) and ``redundancy_threshold``
+  under ``static``/``linucb``, both null under ``none``/``native``
+  (Subtask 15).
 * ``extraction_tokens`` — a positive extraction token count appears only
   in ``native`` mode (and must NOT appear in the other three).
 * ``response_tokens`` — every ``response`` event has a positive provider
@@ -256,6 +260,31 @@ def _check_redundancy_detail(events, mode):
         return False, "; ".join(bad[:5])
     kind = "list" if gated else "null"
     return True, f"{len(injections)} injection events, redundancy detail {kind}"
+
+
+def _check_retrieval_threshold(events, mode):
+    """Retrieval events with candidates carry the applied similarity and
+    redundancy thresholds under static / linucb, null under none /
+    native (Subtask 15). A retrieval with no candidates ran no gate."""
+    gated = mode in _GATED_MODES
+    bad: List[str] = []
+    n = 0
+    for e in events:
+        if e.get("event") != "retrieval" or not e.get("candidates"):
+            continue
+        n += 1
+        for key in ("threshold", "redundancy_threshold"):
+            val = e.get(key)
+            if gated and not isinstance(val, (int, float)):
+                bad.append(f"trial {e.get('trial_id')!r}: {key}={val!r} "
+                           "(expected a number)")
+            elif not gated and val is not None:
+                bad.append(f"trial {e.get('trial_id')!r}: {key}={val!r} "
+                           "(expected null)")
+    if bad:
+        return False, "; ".join(bad[:5])
+    kind = "numbers" if gated else "null"
+    return True, f"{n} gated retrieval events, thresholds {kind}"
 
 
 def _extraction_count(e: Dict[str, Any]) -> float:
@@ -548,6 +577,7 @@ _CHECKS: List[tuple] = [
     ("required_events", _check_required_events),
     ("write_gate_signal", _check_write_gate_signal),
     ("redundancy_detail", _check_redundancy_detail),
+    ("retrieval_threshold", _check_retrieval_threshold),
     ("extraction_tokens", _check_extraction_tokens),
     ("response_tokens", _check_response_tokens),
     ("reward_range", _check_reward_range),

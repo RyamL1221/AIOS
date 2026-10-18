@@ -1301,6 +1301,10 @@ class MemoryManager:
         )
         sim_decision = self.gate_policy.decide(sim_ctx_obj)
         sim_threshold = sim_decision.threshold
+        if detail_out is not None:
+            # The applied threshold, for the episode retrieval event
+            # (Subtask 15; it was always logged as null).
+            detail_out["similarity_threshold"] = sim_threshold
         # fail_open: whether the selected arm is still inside its
         # bootstrap window at SELECT time (Subtask 14). Only meaningful
         # for a reward-recording (bandit) policy; static/none report
