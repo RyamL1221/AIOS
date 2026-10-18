@@ -149,7 +149,8 @@ def _set_first_key_after(text: str, header: str, key: str, value: str) -> str:
 def build_mode_config(baseline_text: str, mode: str,
                       sidecar_path: Optional[str] = None,
                       probation_band: Optional[float] = None,
-                      fast_loop: Optional[bool] = None) -> str:
+                      fast_loop: Optional[bool] = None,
+                      novelty_threshold: Optional[float] = None) -> str:
     """Return the config text for ``mode``, derived from the live baseline.
 
     Edits only the gating knobs; everything else (provider, personalization,
@@ -195,6 +196,14 @@ def build_mode_config(baseline_text: str, mode: str,
     if fast_loop is not None:
         text = _set_first_key_after(
             text, "fast_loop", "enabled", "true" if fast_loop else "false")
+    if novelty_threshold is not None:
+        # A fixed static novelty threshold for every model (default, no
+        # per-model overrides): the probation pass tests the mechanism
+        # and must not depend on the tuned baseline's values.
+        text = _set_first_key_after(
+            text, "novelty_threshold", "default", repr(float(novelty_threshold)))
+        text = _set_first_key_after(
+            text, "novelty_threshold", "overrides", "[]")
     return text
 
 
@@ -884,11 +893,14 @@ CHECK_NAMES = (
     "fast_loop_replay_equal", "no_kernel_leftover",
 )
 
-# The probation pass (--probation-pass): static mode with this band. With
-# the qwen novelty threshold the band reaches exact_duplicate_sim, so
-# every non-duplicate novelty reject goes to probation.
+# The probation pass (--probation-pass): static mode with this band and a
+# fixed novelty threshold of 0.6 (the value the pass was designed under):
+# the band then reaches exact_duplicate_sim, so every non-duplicate
+# novelty reject goes to probation. Pinned since Subtask 15, when the
+# tuned qwen novelty became 0.99 and nothing reached the band.
 PROBATION_LABEL = "probation"
 PROBATION_BAND = 0.4
+PROBATION_NOVELTY = 0.6
 PROBATION_INTERACTIONS = 4
 
 
@@ -925,6 +937,8 @@ def run_mode(mode: str, model: str, judge_model: str, ts: str,
             mode_cfg = build_mode_config(
                 baseline, mode, sidecar_path=sidecar,
                 probation_band=probation_band,
+                novelty_threshold=(PROBATION_NOVELTY
+                                   if probation_band is not None else None),
                 fast_loop=True if fast_loop else None)
             _assert_config_consistent(mode_cfg, mode)
             results["config_consistent"] = (True, f"{mode} config built + consistent")
@@ -1134,7 +1148,9 @@ def dry_run(modes: List[str], probation_pass: bool = False) -> int:
         try:
             cfg = build_mode_config(
                 baseline, mode, sidecar_path="/tmp/smoke dry run.sqlite",
-                probation_band=band, fast_loop=True)
+                probation_band=band, fast_loop=True,
+                novelty_threshold=PROBATION_NOVELTY if band is not None
+                else None)
             _assert_config_consistent(cfg, mode)
             import yaml
             from aios.memory.learner.write_tiers import WriteTiersConfig

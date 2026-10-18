@@ -47,6 +47,19 @@ class ConfigEditTest(unittest.TestCase):
         self.assertEqual(len(changed), 2)
         self.assertEqual(len(plain.splitlines()), len(cfg.splitlines()))
 
+    def test_probation_pass_pins_the_novelty_threshold(self):
+        from aios.memory.static_thresholds import resolve_threshold
+        cfg = e2e_smoke.build_mode_config(
+            self.baseline, "static", probation_band=0.4,
+            novelty_threshold=e2e_smoke.PROBATION_NOVELTY)
+        st = yaml.safe_load(cfg)["memory"]["static_thresholds"]
+        self.assertEqual(st["novelty_threshold"]["overrides"], [])
+        self.assertEqual(
+            resolve_threshold(st["novelty_threshold"], "qwen2.5:7b",
+                              "conversation"), 0.6)
+        # The other gates keep the tuned per-model values.
+        self.assertTrue(st["similarity_threshold"]["overrides"])
+
     def test_defaults_leave_the_band_off(self):
         cfg = e2e_smoke.build_mode_config(self.baseline, "static")
         memory = yaml.safe_load(cfg)["memory"]
