@@ -52,7 +52,8 @@ class _StubInjector:
 
         self.memory_manager = _MM()
 
-    def inject(self, agent_name, query, user_id=None, trial_id=None):
+    def inject(self, agent_name, query, user_id=None, trial_id=None,
+               run_id=None):
         return query, self._diag
 
 
