@@ -541,6 +541,7 @@ class EpisodeLogger:
         semantic_threshold: float,
         lexical_threshold: float,
         labeler_version: str,
+        v2_thresholds: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Per-injected-memory usage labels for a trial (Subtask 9).
 
@@ -556,6 +557,8 @@ class EpisodeLogger:
             "semantic_threshold": semantic_threshold,
             "lexical_threshold": lexical_threshold,
             "labeler_version": labeler_version,
+            **({"v2_thresholds": v2_thresholds}
+               if v2_thresholds is not None else {}),
         })
 
 

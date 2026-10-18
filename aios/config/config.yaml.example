@@ -128,10 +128,10 @@ memory:
     # docs/USAGE_LABELER.md), used to correct usage rates at
     # read time (aios/memory/learner/estimators.py).
     labeler_noise:
-      conversation: {fpr: 0.24, fnr: 0.04}
-      profile: {fpr: 0.19, fnr: 0.06}
-      task_context: {fpr: 0.46, fnr: 0.02}
-      default: {fpr: 0.32, fnr: 0.029}
+      conversation: {fpr: 0.269, fnr: 0.171}
+      profile: {fpr: 0.176, fnr: 0.138}
+      task_context: {fpr: 0.654, fnr: 0.018}
+      default: {fpr: 0.278, fnr: 0.096}
 
   # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
   # gate decision, stored memory, prompt or injected content changes.
@@ -173,15 +173,28 @@ memory:
     enabled: true
     dir: "logs/episodes"
 
-  # Usage labeler (Subtask 9). Post-response OBSERVER that labels, for
-  # every injected memory, whether the response actually drew on it
-  # (semantic MiniLM cosine OR distinctive-token lexical overlap). Runs
-  # off the request path and never changes prompts/responses/gates.
-  # Thresholds are validated against a GPT-5.4 judge (docs/USAGE_LABELER.md).
+  # Usage labeler (Subtask 9; v2 in Subtask 15). Post-response OBSERVER
+  # that labels, for every injected memory, whether the response actually
+  # drew on it. Runs off the request path and never changes
+  # prompts/responses/gates. v2 scores what is SPECIFIC to the memory:
+  # used = margin >= m OR specific_lexical >= x (per memory type), where
+  # margin = how much better the memory explains its best response
+  # sentence than the user's other memories or the query, and
+  # specific_lexical = share of tokens only this memory has that appear in
+  # the response. Thresholds from the pm_v1 re-validation (leave-one-user-
+  # out vs a GPT-5.4 judge and same-user hard negatives,
+  # docs/USAGE_LABELER.md). version: v1 keeps the old rule
+  # (semantic_threshold / lexical_threshold).
   usage_labeler:
     enabled: true
+    version: "v2"
     semantic_threshold: 0.70
     lexical_threshold: 0.35
+    v2:
+      conversation: {margin: 0.175, specific_lexical: 0.15}
+      profile: {margin: 0.4, specific_lexical: 0.15}
+      task_context: {margin: 0.325, specific_lexical: 0.3}
+      default: {margin: 0.175, specific_lexical: 0.15}
 
   # Personalization settings (all opt-in, disabled by default)
   # auto_extract: saves conversation turns as memories after each chat LLM call

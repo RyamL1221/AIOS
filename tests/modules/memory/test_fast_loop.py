@@ -203,8 +203,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg.labeler_noise, DEFAULT_LABELER_NOISE)
         self.assertEqual(cfg.miss_weight("profile_style"), 0.0)
         self.assertEqual(cfg.miss_weight("something_new"), 0.475)
-        self.assertEqual(cfg.noise("task_context"), (0.46, 0.02))
-        self.assertEqual(cfg.noise("unknown"), (0.32, 0.029))
+        self.assertEqual(cfg.noise("task_context"), (0.654, 0.018))
+        self.assertEqual(cfg.noise("unknown"), (0.278, 0.096))
 
     def test_bins(self):
         cfg = FastLoopConfig()
@@ -224,7 +224,7 @@ class ConfigTest(unittest.TestCase):
         }})
         self.assertTrue(cfg.enabled)
         self.assertEqual(cfg.miss_weight("profile_tool"), 0.5)
-        self.assertEqual(cfg.noise("profile"), (0.1, 0.06))
+        self.assertEqual(cfg.noise("profile"), (0.1, 0.138))
 
     def test_invalid_values_fail_naming_the_key(self):
         bad = [

@@ -38,6 +38,18 @@ logger = logging.getLogger("usage_labeler")
 
 # Bump when the scoring method changes so a label's provenance is clear.
 LABELER_VERSION = "v1"
+# v2 (Subtask 15): memory-SPECIFIC features (see ``_label_trial_v2``).
+LABELER_VERSION_V2 = "v2"
+LABELER_VERSIONS = (LABELER_VERSION, LABELER_VERSION_V2)
+# v2 thresholds per memory type: used = margin >= m OR specific_lexical
+# >= x. Set from the pm_v1 re-validation (docs/USAGE_LABELER.md);
+# "default" applies to any other memory type.
+DEFAULT_V2_THRESHOLDS: Dict[str, Dict[str, float]] = {
+    "conversation": {"margin": 0.175, "specific_lexical": 0.15},
+    "profile": {"margin": 0.4, "specific_lexical": 0.15},
+    "task_context": {"margin": 0.325, "specific_lexical": 0.3},
+    "default": {"margin": 0.175, "specific_lexical": 0.15},
+}
 
 # Provisional thresholds (overridden by validated config defaults in
 # Subtask 9 step 4). Used only when a caller constructs the labeler
@@ -69,14 +81,115 @@ _SENTENCE_SPLIT = re.compile(r"[.!?\n]+")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+#-]*")
 
 
+def _formatter_template_tokens() -> set:
+    """Tokens the MemoryFormatter templates add to every formatted
+    profile / task-context memory ("User profile", "Their name is",
+    "Next steps", ...). They are never evidence that a response used one
+    particular memory."""
+    try:
+        import json as _json
+
+        from aios.memory.memory_formatter import format_memory
+
+        profile = _json.dumps({"user_name": "zzq", "preferred_tools": ["zzq"],
+                               "preferred_language": "zzq",
+                               "response_style": "zzq"})
+        task = _json.dumps({"current_project": "zzq",
+                            "active_experiment": "zzq", "goals": ["zzq"],
+                            "blockers": ["zzq"], "next_steps": ["zzq"]})
+        text = " ".join((
+            format_memory(profile, {"memory_type": "profile"}),
+            format_memory(task, {"memory_type": "task_context"}),
+        ))
+        return _distinctive_tokens(text) - {"zzq"}
+    except Exception:  # pragma: no cover - defensive
+        return set()
+
+
+_TEMPLATE_TOKENS: Optional[set] = None
+
+
+def template_tokens() -> set:
+    global _TEMPLATE_TOKENS
+    if _TEMPLATE_TOKENS is None:
+        _TEMPLATE_TOKENS = _formatter_template_tokens()
+    return _TEMPLATE_TOKENS
+
+
+def specific_tokens(mem_text: str, other_texts: List[str],
+                    query_text: Optional[str]) -> set:
+    """The memory's distinctive tokens that no other memory of the user
+    (``other_texts``), the query, or the formatter templates contain:
+    the tokens only THIS memory could have put in a response (v2)."""
+    toks = _distinctive_tokens(mem_text)
+    toks -= template_tokens()
+    toks -= _distinctive_tokens(query_text or "")
+    for other in other_texts or ():
+        if not toks:
+            break
+        toks -= _distinctive_tokens(other)
+    return toks
+
+
+def specific_lexical(mem_text: str, other_texts: List[str],
+                     query_text: Optional[str], resp_tokens: set):
+    """``(score, n_specific, n_hit)``: the share of the memory's specific
+    tokens (:func:`specific_tokens`) that appear in the response; 0.0
+    when the memory has no specific token."""
+    spec = specific_tokens(mem_text, other_texts, query_text)
+    if not spec:
+        return 0.0, 0, 0
+    hit = len(spec & resp_tokens)
+    return hit / len(spec), len(spec), hit
+
+
+def _unit(rows):
+    import numpy as _np
+
+    arr = _np.asarray(rows, dtype=float)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    norms = _np.linalg.norm(arr, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    return arr / norms
+
+
+def semantic_margins(mem_emb, other_embs, sentence_embs):
+    """``(best, margin_global, margin_sentence)`` (v2).
+
+    ``best`` = max cosine of the memory to a response sentence (the v1
+    semantic score). ``margin_global`` = best minus the best sentence
+    match of any other text (the user's other memories and the query).
+    ``margin_sentence`` = max over sentences of (memory cosine minus the
+    best other cosine to that same sentence): how much better this
+    memory explains its most specific sentence than anything else does.
+    """
+    import numpy as _np
+
+    if sentence_embs is None or len(sentence_embs) == 0 or mem_emb is None:
+        return 0.0, 0.0, 0.0
+    sents = _unit(sentence_embs)
+    m = _unit(mem_emb)[0]
+    mem_cos = sents @ m
+    best = float(mem_cos.max())
+    if other_embs is None or len(other_embs) == 0:
+        return best, best, best
+    other_cos = (_unit(other_embs) @ sents.T).max(axis=0)
+    return (best, best - float(other_cos.max()),
+            float((mem_cos - other_cos).max()))
+
+
 @dataclass
 class UsageLabel:
-    """One injected memory's usage label."""
+    """One injected memory's usage label. ``margin`` and
+    ``specific_lexical`` are the v2 features (None under v1)."""
 
     memory_id: Optional[str]
     semantic: float
     lexical: float
     used: bool
+    margin: Optional[float] = None
+    specific_lexical: Optional[float] = None
 
 
 def _split_sentences(text: str) -> List[str]:
@@ -128,10 +241,34 @@ class UsageLabeler:
         model_getter: Optional[Callable[[], Any]] = None,
         semantic_threshold: float = DEFAULT_SEMANTIC_THRESHOLD,
         lexical_threshold: float = DEFAULT_LEXICAL_THRESHOLD,
+        version: str = LABELER_VERSION,
+        v2_thresholds: Optional[Dict[str, Dict[str, float]]] = None,
     ) -> None:
+        if version not in LABELER_VERSIONS:
+            raise ValueError(
+                f"usage_labeler.version={version!r}; expected one of "
+                f"{LABELER_VERSIONS}")
         self._model_getter = model_getter
         self.semantic_threshold = float(semantic_threshold)
         self.lexical_threshold = float(lexical_threshold)
+        self.version = version
+        self.v2_thresholds = {
+            k: dict(v) for k, v in DEFAULT_V2_THRESHOLDS.items()}
+        for mt, thr in (v2_thresholds or {}).items():
+            merged = dict(self.v2_thresholds.get(
+                mt, self.v2_thresholds["default"]))
+            for key, val in (thr or {}).items():
+                if key not in ("margin", "specific_lexical"):
+                    raise ValueError(
+                        f"usage_labeler.v2.{mt}: unknown key {key!r} "
+                        "(margin, specific_lexical)")
+                if isinstance(val, bool) or not isinstance(
+                        val, (int, float)):
+                    raise ValueError(
+                        f"usage_labeler.v2.{mt}.{key}={val!r} must be a "
+                        "number")
+                merged[key] = float(val)
+            self.v2_thresholds[mt] = merged
 
     # ------------------------------------------------------------------
     # Public API
@@ -150,19 +287,28 @@ class UsageLabeler:
             lexical_threshold=cfg.get(
                 "lexical_threshold", DEFAULT_LEXICAL_THRESHOLD
             ),
+            version=cfg.get("version", LABELER_VERSION),
+            v2_thresholds=cfg.get("v2"),
         )
 
     def label_trial(
         self,
         injected: List[Dict[str, Any]],
         response_text: Optional[str],
+        context: Optional[List[Dict[str, Any]]] = None,
+        query_text: Optional[str] = None,
     ) -> List[UsageLabel]:
         """Label each injected memory as used / not used for one trial.
 
         Args:
-            injected: list of ``{"memory_id": str, "text": str}`` (the
-                memories actually injected into the prompt).
+            injected: list of ``{"memory_id": str, "text": str,
+                "memory_type": str}`` (the memories actually injected
+                into the prompt).
             response_text: the assistant's response text.
+            context: (v2) the trial's retrieval candidates, ``{memory_id,
+                text}`` formatted like injected memories: the user's
+                other memories a response could also have drawn on.
+            query_text: (v2) the user query (responses echo it).
 
         Returns:
             One ``UsageLabel`` per injected memory (empty list when there
@@ -170,6 +316,9 @@ class UsageLabeler:
         """
         if not injected or not (response_text or "").strip():
             return []
+        if self.version == LABELER_VERSION_V2:
+            return self._label_trial_v2(injected, response_text,
+                                        context or [], query_text)
 
         sentences = _split_sentences(response_text)
         resp_tokens = _distinctive_tokens(response_text)
@@ -194,6 +343,60 @@ class UsageLabeler:
                 semantic=round(semantic, 6),
                 lexical=round(lexical, 6),
                 used=bool(used),
+            ))
+        return labels
+
+    def _label_trial_v2(self, injected, response_text, context,
+                        query_text) -> List[UsageLabel]:
+        """v2: what is SPECIFIC to each memory (Subtask 15).
+
+        * margin -- the sentence margin of :func:`semantic_margins`: how
+          much better this memory explains its best response sentence
+          than any other memory of the user (the trial's candidates and
+          the other injected memories) or the query does;
+        * specific_lexical -- :func:`specific_lexical`: the share of the
+          memory's tokens that no other memory, the query or the
+          formatter templates contain, found in the response.
+
+        ``used = margin >= m OR specific_lexical >= x``, thresholds per
+        memory type (``usage_labeler.v2``).
+        """
+        sentences = _split_sentences(response_text)
+        resp_tokens = _distinctive_tokens(response_text)
+        sentence_embs = self._encode(sentences) if sentences else None
+        labels: List[UsageLabel] = []
+        for mem in injected:
+            mem_id = mem.get("memory_id") or mem.get("id")
+            mem_text = mem.get("text", "") or ""
+            others: List[str] = []
+            for item in list(context) + list(injected):
+                oid = item.get("memory_id") or item.get("id")
+                text = item.get("text", "") or ""
+                if oid == mem_id or not text.strip() or text in others:
+                    continue
+                others.append(text)
+            mem_emb = self._encode([mem_text]) if mem_text.strip() else None
+            other_embs = self._encode(
+                others + ([query_text] if query_text else []))
+            try:
+                best, _mg, margin = semantic_margins(
+                    mem_emb, other_embs, sentence_embs)
+            except Exception:  # pragma: no cover - defensive
+                best, margin = 0.0, 0.0
+            spec, _n, _hit = specific_lexical(
+                mem_text, others, query_text, resp_tokens)
+            mem_tokens = _distinctive_tokens(mem_text)
+            lex_v1 = (len(mem_tokens & resp_tokens) / len(mem_tokens)
+                      if mem_tokens else 0.0)
+            thr = self.v2_thresholds.get(
+                mem.get("memory_type") or "",
+                self.v2_thresholds["default"])
+            used = (margin >= thr["margin"]
+                    or spec >= thr["specific_lexical"])
+            labels.append(UsageLabel(
+                memory_id=mem_id, semantic=round(best, 6),
+                lexical=round(lex_v1, 6), used=bool(used),
+                margin=round(margin, 6), specific_lexical=round(spec, 6),
             ))
         return labels
 
@@ -274,6 +477,8 @@ class UsageLabelerRunner:
         enabled: bool = True,
         semantic_threshold: float = DEFAULT_SEMANTIC_THRESHOLD,
         lexical_threshold: float = DEFAULT_LEXICAL_THRESHOLD,
+        version: str = LABELER_VERSION,
+        v2_thresholds: Optional[Dict[str, Dict[str, float]]] = None,
     ) -> None:
         self.enabled = bool(enabled)
         self._episode_logger = episode_logger
@@ -281,6 +486,7 @@ class UsageLabelerRunner:
             model_getter=model_getter,
             semantic_threshold=semantic_threshold,
             lexical_threshold=lexical_threshold,
+            version=version, v2_thresholds=v2_thresholds,
         )
 
     @classmethod
@@ -299,6 +505,8 @@ class UsageLabelerRunner:
             lexical_threshold=cfg.get(
                 "lexical_threshold", DEFAULT_LEXICAL_THRESHOLD
             ),
+            version=cfg.get("version", LABELER_VERSION),
+            v2_thresholds=cfg.get("v2"),
         )
 
     def label_async(
@@ -310,6 +518,8 @@ class UsageLabelerRunner:
         trial_id: Optional[str],
         user_id: Optional[str],
         llm_core: Optional[str],
+        context: Optional[List[Dict[str, Any]]] = None,
+        query_text: Optional[str] = None,
     ) -> None:
         """Spawn a daemon thread to label + emit the usage event.
 
@@ -331,7 +541,8 @@ class UsageLabelerRunner:
                 kwargs=dict(
                     injected=injected, response_text=response_text,
                     run_id=run_id, trial_id=trial_id, user_id=user_id,
-                    llm_core=llm_core,
+                    llm_core=llm_core, context=context,
+                    query_text=query_text,
                 ),
                 daemon=True,
             ).start()
@@ -341,10 +552,13 @@ class UsageLabelerRunner:
 
     def _label_and_emit(
         self, *, injected, response_text, run_id, trial_id, user_id,
-        llm_core,
+        llm_core, context=None, query_text=None,
     ) -> None:
         try:
-            labels = self._labeler.label_trial(injected, response_text)
+            labels = self._labeler.label_trial(
+                injected, response_text, context=context,
+                query_text=query_text)
+            v2 = self._labeler.version == LABELER_VERSION_V2
             self._episode_logger.log_usage(
                 run_id=run_id, trial_id=trial_id, user_id=user_id,
                 llm_core=llm_core,
@@ -354,12 +568,17 @@ class UsageLabelerRunner:
                         "semantic": lb.semantic,
                         "lexical": lb.lexical,
                         "used": lb.used,
+                        **({"margin": lb.margin,
+                            "specific_lexical": lb.specific_lexical}
+                           if v2 else {}),
                     }
                     for lb in labels
                 ],
                 semantic_threshold=self._labeler.semantic_threshold,
                 lexical_threshold=self._labeler.lexical_threshold,
-                labeler_version=LABELER_VERSION,
+                labeler_version=self._labeler.version,
+                v2_thresholds=(self._labeler.v2_thresholds if v2
+                               else None),
             )
         except Exception:  # pragma: no cover - defensive
             logger.warning("usage labeling failed (swallowed)",

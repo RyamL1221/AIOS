@@ -905,11 +905,18 @@ class SyscallExecutor:
                     usage_labeler = getattr(self, "usage_labeler", None)
                     if usage_labeler is not None:
                         injected_texts = []
-                        if self.context_injector:
+                        context_texts = None
+                        query_text = None
+                        if self.context_injector and isinstance(
+                            injection_diag, dict
+                        ):
                             injected_texts = (
                                 injection_diag.get("injected_texts")
                                 or []
                             )
+                            context_texts = injection_diag.get(
+                                "context_texts")
+                            query_text = injection_diag.get("query_text")
                         usage_labeler.label_async(
                             injected=injected_texts,
                             response_text=(
@@ -920,6 +927,8 @@ class SyscallExecutor:
                             trial_id=request_trial_id,
                             user_id=resolved_uid,
                             llm_core=_model,
+                            context=context_texts,
+                            query_text=query_text,
                         )
 
                 # Surface kernel injection diagnostics on the response

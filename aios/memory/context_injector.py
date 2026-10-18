@@ -459,10 +459,19 @@ class ContextInjector:
                             m.get("memory_id") or m.get("id")
                         ),
                         "text": m.get("content", ""),
+                        "memory_type": (
+                            m.get("metadata") or {}
+                        ).get("memory_type", ""),
                     }
                     for m in (injected_list or [])
                     if isinstance(m, dict)
                 ]
+                # Usage labeler v2 (Subtask 15): the trial's candidates
+                # (formatted like injected memories) and the query, so
+                # it can score what is specific to each memory.
+                diagnostics["context_texts"] = self._context_texts(
+                    _pre_gate_results)
+                diagnostics["query_text"] = user_text
                 if not _emitted[0]:
                     _emitted[0] = True
                     self._log_injection_episode(
@@ -1251,6 +1260,26 @@ class ContextInjector:
             if msg.get("role") == "user":
                 return msg.get("content")
         return None
+
+    @staticmethod
+    def _context_texts(candidates) -> list:
+        """``[{memory_id, text, memory_type}]`` of the retrieval
+        candidates, formatted as they would be injected. Never raises."""
+        out = []
+        for m in candidates or []:
+            try:
+                if not isinstance(m, dict):
+                    continue
+                meta = m.get("metadata") or {}
+                out.append({
+                    "memory_id": m.get("memory_id") or m.get("id"),
+                    "text": format_memory(m.get("content", "") or "",
+                                          meta),
+                    "memory_type": meta.get("memory_type", ""),
+                })
+            except Exception:  # pragma: no cover - defensive
+                continue
+        return out
 
     @staticmethod
     def _format_memory_block(
