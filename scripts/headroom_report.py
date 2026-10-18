@@ -14,7 +14,11 @@ markers under ``logs/headroom/<tag>/``): each run's harness results
   ``count_tokens`` of each injected text);
 * written tokens per trial (``content_tokens`` of admitted writes and
   updates), split by memory type;
-* mean score by interaction index.
+* mean score by interaction index;
+* wall-clock per trial: the gap between consecutive ``reward`` events
+  of a run (the harness runs trials one after another, so it covers the
+  profile / task agents' writes, the assistant call and the judge); the
+  first trial (kernel warm-up) is left out.
 
     python scripts/headroom_report.py --tag s16 [--json out.json]
 """
@@ -93,6 +97,21 @@ def episode_tokens(events: List[Dict[str, Any]]) -> Dict[int, Dict]:
     return per
 
 
+def trial_seconds(events: List[Dict[str, Any]]) -> List[float]:
+    """Seconds between consecutive reward events (first trial left
+    out)."""
+    ts = sorted(float(e["ts"]) for e in events
+                if e.get("event") == "reward" and e.get("ts") is not None)
+    return [b - a for a, b in zip(ts, ts[1:])]
+
+
+def _p90(values: List[float]) -> Optional[float]:
+    if not values:
+        return None
+    v = sorted(values)
+    return v[min(len(v) - 1, int(round(0.9 * (len(v) - 1))))]
+
+
 def paired_ci(a: Dict[int, float], b: Dict[int, float],
               samples: int = 10000, seed: int = 0) -> Dict[str, Any]:
     """Mean of ``b - a`` over shared trials, 95% bootstrap interval."""
@@ -120,9 +139,11 @@ def load_runs(tag: str) -> Dict[str, Dict[str, Dict]]:
         if not res:
             continue
         from aios.memory.learner.fast_loop import read_episode_log
+        events = read_episode_log(m["episode_log"])
         runs[m["model"]][m["condition"]] = {
             "scores": trial_scores(res[0]),
-            "tokens": episode_tokens(read_episode_log(m["episode_log"])),
+            "tokens": episode_tokens(events),
+            "seconds": trial_seconds(events),
             "run_id": m["run_id"]}
     return runs
 
@@ -163,6 +184,9 @@ def model_report(conds: Dict[str, Dict]) -> Dict[str, Any]:
             "written_tokens": sum(wr.values()),
             "by_interaction": {i: st.mean(v)
                                for i, v in sorted(by_inter.items())},
+            "seconds_mean": (st.mean(conds[c]["seconds"])
+                             if conds[c]["seconds"] else None),
+            "seconds_p90": _p90(conds[c]["seconds"]),
         }
     return out
 
@@ -173,8 +197,8 @@ def format_markdown(report: Dict[str, Dict]) -> str:
         lines.append(f"### {model}\n")
         lines.append("| Condition | n | Mean score | Diff vs A (95% CI) | "
                      "At 5.0 | Block tokens | Injected tokens P / T / C | "
-                     "Written tokens |")
-        lines.append("|---|---|---|---|---|---|---|---|")
+                     "Written tokens | s / trial (mean, p90) |")
+        lines.append("|---|---|---|---|---|---|---|---|---|")
         for c, r in conds.items():
             d = r["diff_vs_A"]
             diff = ("—" if d is None or d["mean"] is None else
@@ -184,7 +208,8 @@ def format_markdown(report: Dict[str, Dict]) -> str:
                 f"| {c}: {r['label']} | {r['n']} | {r['mean']:.3f} | "
                 f"{diff} | {r['share_5']:.0%} | {r['block_tokens']:.0f} | "
                 f"{it['profile']:.0f} / {it['task_context']:.0f} / "
-                f"{it['conversation']:.0f} | {r['written_tokens']:.0f} |")
+                f"{it['conversation']:.0f} | {r['written_tokens']:.0f} | "
+                f"{r['seconds_mean']:.0f}, {r['seconds_p90']:.0f} |")
         inter = sorted({i for r in conds.values()
                         for i in r["by_interaction"]})
         lines.append("\nMean score by interaction index:\n")
