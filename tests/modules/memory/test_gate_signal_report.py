@@ -52,5 +52,44 @@ class GateSignalReportTest(unittest.TestCase):
             list(report["novelty_max_sim_by_type"]), ["conversation"])
 
 
+    def test_by_type_nondup_pairwise_and_grids(self):
+        events = [
+            {"event": "write", "memory_id": "p", "memory_type": "profile",
+             "decision": "admit", "max_sim": 0.0, "llm_core": "m"},
+            {"event": "write", "memory_id": "c1",
+             "memory_type": "conversation", "decision": "admit",
+             "max_sim": 0.95},
+            {"event": "write", "memory_id": "c2",
+             "memory_type": "conversation", "decision": "reject",
+             "max_sim": 1.0},          # exact duplicate: excluded
+            {"event": "retrieval", "candidates": [
+                {"id": "p", "score": 0.46}, {"id": "c1", "score": 0.62}]},
+            {"event": "injection", "redundancy_pairwise": [
+                {"a_id": "p", "b_id": "c1", "similarity": 0.3},
+                {"a_id": "c1", "b_id": "c2", "similarity": 0.9}]},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "run_y.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(json.dumps(e) for e in events) + "\n")
+            r = gsr.report_log(path)
+        self.assertEqual(r["model"], "m")
+        self.assertEqual(r["retrieval_similarity_by_type"]["profile"][
+            "p50"], 0.46)
+        self.assertEqual(r["novelty_max_sim"]["n"], 3)
+        self.assertEqual(r["novelty_max_sim_nondup"]["n"], 2)
+        self.assertEqual(r["novelty_max_sim_nondup_by_type"][
+            "conversation"]["n"], 1)
+        self.assertEqual(r["redundancy_pairwise"]["n"], 2)
+        self.assertIn("conversation/profile",
+                      r["redundancy_pairwise_by_type"])
+        g = gsr.propose_grids(r)
+        self.assertEqual(g["similarity_threshold"][0], 0.0)
+        self.assertEqual(g["novelty_threshold"][-2:], [0.99, 1.01])
+        self.assertEqual(g["redundancy_threshold"][-2:], [0.99, 1.01])
+        self.assertEqual(g["similarity_threshold"],
+                         sorted(g["similarity_threshold"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
