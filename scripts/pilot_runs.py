@@ -17,7 +17,10 @@ Runs, in this order:
 
 One kernel per run (own process group, reaped after). Resumable: a
 finished run has a ``done_<run>.json`` marker and is skipped; a failed
-run is re-run on the next invocation. A learner pass is only started
+or interrupted run is re-run from its start on the next invocation: its
+partial episode log is set aside and, for a learner pass, the learner
+sidecar is rebuilt by replaying the finished passes' logs
+(``prepare_resume``). A learner pass is only started
 when the previous passes are done (they share the sidecar). Refuses to
 start a run on battery. The config is backed up once per tag and
 restored byte-identical on exit. Run detached:
@@ -37,7 +40,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Dict
+from typing import Dict, Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, ".."))
@@ -137,6 +140,55 @@ def _rewarded(episode_log: str) -> int:
     return n
 
 
+def prepare_resume(run: str, run_id: str, sidecar: str, art: str,
+                   slug: str, baseline: str, tag: str) -> Optional[str]:
+    """Before (re)starting a run: set aside a partial episode log of an
+    earlier attempt, and for a learner pass rebuild the shared learner
+    sidecar from the logs of the FINISHED passes (a replay through the
+    fast loop with a batch loop attached reproduces the online state
+    exactly), so a pass interrupted halfway leaves no trace. Returns
+    where the partial log went, or None."""
+    import yaml
+    from aios.memory.learner.batch_loop import (
+        BatchLoop, BatchLoopConfig, LearnerSettings)
+    from aios.memory.learner.fast_loop import (
+        FastLoopConfig, read_episode_log, replay_events)
+    from aios.memory.learner.store import LearnerStore
+
+    ep = os.path.join(smoke.EPISODE_DIR, f"{run_id}.jsonl")
+    moved = None
+    if os.path.exists(ep):
+        moved = f"{ep}.partial-{int(time.time())}"
+        os.rename(ep, moved)
+    if not run.startswith("L"):
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(sidecar + suffix):
+                os.remove(sidecar + suffix)
+        return moved
+    done = [p for p in ("L1", "L2", "L3") if p < run]
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(sidecar + suffix):
+            os.rename(sidecar + suffix, sidecar + suffix
+                      + f".before-{run}-{int(time.time())}")
+    if not done:
+        return moved
+    mem = yaml.safe_load(build_run_config(baseline, run, sidecar))["memory"]
+    fl = FastLoopConfig.from_config(mem)
+    store = LearnerStore(sidecar, namespace=(mem.get("gate_learner") or {})
+                         .get("namespace", "default"))
+    try:
+        loop = BatchLoop(store, BatchLoopConfig.from_config(mem), fl,
+                         LearnerSettings(mem.get("static_thresholds") or {}))
+        for p in done:
+            log = os.path.join(smoke.EPISODE_DIR,
+                               f"pl-{tag}-{slug}-{p}.jsonl")
+            replay_events(read_episode_log(log), store, config=fl,
+                          trial_hooks=[loop.on_trial_applied])
+    finally:
+        store.close()
+    return moved
+
+
 def run_one(run: str, args, art: str, baseline: str) -> Dict:
     slug = hr._slug(args.model)
     run_id = f"pl-{args.tag}-{slug}-{run}"
@@ -145,6 +197,11 @@ def run_one(run: str, args, art: str, baseline: str) -> Dict:
                else os.path.join(art, f"sidecar_{slug}_{run}.sqlite"))
     text = build_run_config(baseline, run, sidecar)
     check_run_config(text, run, baseline)
+    partial = prepare_resume(run, run_id, sidecar, art, slug, baseline,
+                             args.tag)
+    if partial:
+        print(f"resume {run}: earlier partial log moved to {partial}",
+              flush=True)
     with open(smoke.CONFIG_PATH, "w", encoding="utf-8") as fh:
         fh.write(text)
     with open(os.path.join(art, f"config_{slug}_{run}.yaml"), "w") as fh:

@@ -56,3 +56,57 @@ class PilotConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResumeTest(unittest.TestCase):
+    """An interrupted learner pass is re-run on a sidecar rebuilt from
+    the finished passes' logs: equal to the state they left online."""
+
+    def test_rebuilt_sidecar_equals_the_online_one(self):
+        import json
+        import shutil
+        import tempfile
+        from aios.memory.learner.sim import ClosedLoopConfig, run_closed_loop
+        from aios.memory.learner.store import LearnerStore
+        from scripts import e2e_smoke
+
+        with open(os.path.join(_ROOT, "aios", "config",
+                               "config.yaml.example")) as fh:
+            base = fh.read()
+        d = tempfile.mkdtemp(prefix="pilot_resume_")
+        old = e2e_smoke.EPISODE_DIR
+        try:
+            e2e_smoke.EPISODE_DIR = d
+            mem = yaml.safe_load(pilot_runs.build_run_config(
+                base, "L1", "/x"))["memory"]
+            online = os.path.join(d, "online.sqlite")
+            res = run_closed_loop(
+                ClosedLoopConfig(seed=2, n_users=4, n_rounds=40,
+                                 max_inject=40, run_id="pl-t-m-L1"),
+                BatchLoopConfig.from_config(mem),
+                mem["static_thresholds"], store=LearnerStore(online))
+            with open(os.path.join(d, "pl-t-m-L1.jsonl"), "w") as fh:
+                for e in res.events:
+                    fh.write(json.dumps(e) + "\n")
+            snap = json.dumps(res.store.batch_loop_snapshot(),
+                              sort_keys=True)
+            res.store.close()
+            # An interrupted L2 left a partial log and a dirty sidecar.
+            with open(os.path.join(d, "pl-t-m-L2.jsonl"), "w") as fh:
+                fh.write(json.dumps(res.events[0]) + "\n")
+            side = os.path.join(d, "learner.sqlite")
+            shutil.copy(online, side)
+            moved = pilot_runs.prepare_resume("L2", "pl-t-m-L2", side, d,
+                                              "m", base, "t")
+            self.assertTrue(moved and os.path.exists(moved))
+            self.assertFalse(os.path.exists(
+                os.path.join(d, "pl-t-m-L2.jsonl")))
+            store = LearnerStore(side)
+            try:
+                self.assertEqual(json.dumps(store.batch_loop_snapshot(),
+                                            sort_keys=True), snap)
+            finally:
+                store.close()
+        finally:
+            e2e_smoke.EPISODE_DIR = old
+            shutil.rmtree(d, ignore_errors=True)
