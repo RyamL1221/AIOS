@@ -158,6 +158,9 @@ def prepare_resume(run: str, run_id: str, sidecar: str, art: str,
     ep = os.path.join(smoke.EPISODE_DIR, f"{run_id}.jsonl")
     moved = None
     if os.path.exists(ep):
+        # The rerun reuses the run id, hence the user ids: drop the
+        # earlier attempt's memory stores so it starts fresh.
+        smoke.drop_scratch_collections(run_id, smoke._user_ids_in_log(ep))
         moved = f"{ep}.partial-{int(time.time())}"
         os.rename(ep, moved)
     if not run.startswith("L"):
@@ -264,6 +267,11 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="build and check every run's config only")
     args = ap.parse_args(argv)
+    # SIGTERM / SIGHUP -> SystemExit, so the finally blocks still stop
+    # the kernel and restore the config.
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(143))
     art = os.path.join(_ROOT, "logs", "pilot", args.tag)
     os.makedirs(art, exist_ok=True)
     backup = os.path.join(art, "config.yaml.pre")
