@@ -131,6 +131,35 @@ def _wait_learner(sidecar: str, run_id: str, rewarded: int,
     return seen
 
 
+def run_with_watchdog(cmd, out, episode_log: str, stall_s: float,
+                      poll_s: float = 20.0, max_s: float = 12 * 3600):
+    """Run the harness; stop it when no trial has finished (no new
+    ``reward`` event) for ``stall_s`` seconds, e.g. a provider call that
+    hung across a sleep. Returns ``(returncode, stalled)``."""
+    proc = subprocess.Popen(cmd, cwd=smoke.CEREBRUM_DIR, stdout=out,
+                            stderr=subprocess.STDOUT)
+    start = last_change = time.time()
+    last_n = -1
+    try:
+        while proc.poll() is None:
+            time.sleep(poll_s)
+            n = _rewarded(episode_log) if os.path.exists(episode_log) else 0
+            now = time.time()
+            if n != last_n:
+                last_n, last_change = n, now
+            elif now - last_change > stall_s or now - start > max_s:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return proc.returncode, True
+        return proc.returncode, False
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
 def _rewarded(episode_log: str) -> int:
     n = 0
     with open(episode_log, encoding="utf-8") as fh:
@@ -229,10 +258,12 @@ def run_one(run: str, args, art: str, baseline: str) -> Dict:
                    "--judge-model", args.judge,
                    "--run-id", run_id, "--output", out_dir, "--csv"]
             with open(harness_log, "w", encoding="utf-8") as fh:
-                rc = subprocess.run(cmd, cwd=smoke.CEREBRUM_DIR, stdout=fh,
-                                    stderr=subprocess.STDOUT,
-                                    timeout=12 * 3600).returncode
-            ok, msg = rc == 0, f"harness exited {rc}"
+                rc, stalled = run_with_watchdog(
+                    cmd, fh, ep, stall_s=args.stall_minutes * 60)
+            ok, msg = rc == 0 and not stalled, f"harness exited {rc}"
+            if stalled:
+                msg = (f"stalled: no trial finished for "
+                       f"{args.stall_minutes} min (harness stopped)")
             if os.path.exists(ep):
                 smoke._wait_for_usage_events(ep, timeout_s=120)
                 if run.startswith("L"):
@@ -264,6 +295,10 @@ def main(argv=None) -> int:
     ap.add_argument("--interactions", type=int, default=12)
     ap.add_argument("--judge", default="gpt-5.4:azure")
     ap.add_argument("--dataset", default=smoke.DEFAULT_DATASET)
+    ap.add_argument("--stall-minutes", type=float, default=15.0,
+                    help="stop a run when no trial finishes for this long")
+    ap.add_argument("--retries", type=int, default=2,
+                    help="re-run a failed or stalled run this many times")
     ap.add_argument("--dry-run", action="store_true",
                     help="build and check every run's config only")
     args = ap.parse_args(argv)
@@ -305,9 +340,17 @@ def main(argv=None) -> int:
             if not hr._on_ac():
                 print("STOPPED: on battery", flush=True)
                 return 3
-            print(f"start {args.model} {run} {time.ctime()}", flush=True)
-            res = run_one(run, args, art, baseline)
-            print(json.dumps(res), flush=True)
+            for attempt in range(args.retries + 1):
+                if not hr._on_ac():
+                    print("STOPPED: on battery", flush=True)
+                    return 3
+                print(f"start {args.model} {run} {time.ctime()}"
+                      + (f" (retry {attempt})" if attempt else ""),
+                      flush=True)
+                res = run_one(run, args, art, baseline)
+                print(json.dumps(res), flush=True)
+                if res["ok"] and res["no_kernel_leftover"]:
+                    break
             if res["ok"] and res["no_kernel_leftover"]:
                 with open(marker, "w") as fh:
                     json.dump(res, fh, indent=2)

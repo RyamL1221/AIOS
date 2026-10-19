@@ -110,3 +110,27 @@ class ResumeTest(unittest.TestCase):
         finally:
             e2e_smoke.EPISODE_DIR = old
             shutil.rmtree(d, ignore_errors=True)
+
+
+class WatchdogTest(unittest.TestCase):
+
+    def test_stalled_harness_is_stopped(self):
+        import sys
+        import tempfile
+        log = tempfile.NamedTemporaryFile("w", suffix=".jsonl",
+                                          delete=False)
+        log.close()
+        out = open(os.devnull, "w")
+        try:
+            rc, stalled = pilot_runs.run_with_watchdog(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                out, log.name, stall_s=1.0, poll_s=0.5)
+            self.assertTrue(stalled)
+            rc, stalled = pilot_runs.run_with_watchdog(
+                [sys.executable, "-c", "pass"], out, log.name,
+                stall_s=30.0, poll_s=0.2)
+            self.assertFalse(stalled)
+            self.assertEqual(rc, 0)
+        finally:
+            out.close()
+            os.remove(log.name)
