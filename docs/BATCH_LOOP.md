@@ -262,3 +262,40 @@ below 0.15, the first defaults above 0.5.
 * Redundancy can only loosen.
 * An explored novelty admit is stored for good; an explored similarity
   or redundancy value affects one trial.
+
+## Milestone pilot (Step 6): pre-registered design and criteria
+
+Recorded 2026-10-19, BEFORE any pilot run; evaluated exactly as written.
+
+**Design.** gpt-4o only (qwen2.5:7b after review). pm_v1 dev split, all
+20 users x 12 interactions (240 trials per pass), the same order in
+every condition, GPT-5.4 judge (`gpt-5.4:azure`).
+
+| Condition | What | Passes |
+|---|---|---|
+| A | kernel_shared (gates off) | 1 |
+| T | kernel_shared_tuned (current per-model tuned thresholds) | 1 |
+| C | oracle: per-type static, conversation similarity 1.01 (profile and task_context 0.0), conversation novelty rejects all (Headroom condition C) | 1 |
+| L | kernel_shared_learner from T's thresholds, default batch-loop config (batch 20, guard 40 vs 80, epsilon 0.25, explore 0.05) | 3 consecutive passes over the same 20 users |
+
+Each pass has its own run id, so fresh memory stores (run-scoped user
+ids); the learner's sidecar and settings carry over between the L
+passes (the kernel restarts between passes and reloads them).
+
+**Must** (both):
+1. L pass 3 is non-inferior to T: paired mean difference L3 - T (per
+   trial, same user and interaction), 95% bootstrap interval lower bound
+   >= -0.25.
+2. L pass 3's mean injected block tokens per trial are below T's.
+
+**Target** (both):
+1. L pass 3 is within 0.25 of C: paired mean difference L3 - C, 95%
+   bootstrap lower bound >= -0.25.
+2. The final learner settings move conversation toward being dropped:
+   conversation similarity and/or conversation novelty tightened from
+   T's values (similarity raised above T's, or novelty lowered below
+   T's).
+
+Bootstrap: 10,000 resamples of the paired per-trial differences, 2.5%
+and 97.5% quantiles. Trials missing a score in either condition are left
+out of that pair (reported).
