@@ -299,3 +299,80 @@ passes (the kernel restarts between passes and reloads them).
 Bootstrap: 10,000 resamples of the paired per-trial differences, 2.5%
 and 97.5% quantiles. Trials missing a score in either condition are left
 out of that pair (reported).
+
+## Milestone pilot results: gpt-4o (2026-10-19 / 20)
+
+Run by `scripts/pilot_runs.py --tag s16pilot --model gpt-4o` (artifacts
+`logs/pilot/s16pilot/`, report `report.md` / `report.json` there,
+episode logs `logs/episodes/pl-s16pilot-gpt-4o-*.jsonl`). All six runs
+complete, 240 / 240 scored trials each, no kernel left, config restored.
+Interruptions: run T was restarted twice (once when the driver was
+replaced by the resume-safe version, once after a laptop sleep hung an
+Azure call for an hour: the partial logs are kept as `*.partial-*` and
+were never used); the driver stopped once on battery before L2 and was
+resumed. The learner sidecar carried into L2 / L3 was rebuilt from the
+finished passes' logs and checked equal to the online state.
+
+| Run | Mean score | At 5.0 | Block tokens / trial | Injected tokens profile / task / conversation | Written tokens / trial | s / trial |
+|---|---|---|---|---|---|---|
+| A gates off | 3.967 | 15% | 1527 | 11 / 36 / 1430 | 902 | 21 |
+| T tuned | 4.304 | 29% | 1263 | 24 / 78 / 1111 | 899 | 19 |
+| C oracle | 4.703 | 58% | 204 | 36 / 126 / 0 | 141 | 17 |
+| L1 | 4.219 | 21% | 1302 | 23 / 71 / 1159 | 899 | 20 |
+| L2 | 4.207 | 24% | 1316 | 22 / 72 / 1172 | 887 | 19 |
+| L3 | 4.271 | 26% | 1257 | 24 / 79 / 1104 | 893 | 19 |
+
+Paired differences (per trial, 95% bootstrap, n = 240 each): L3 - A
++0.304 [+0.217, +0.392]; **L3 - T -0.033 [-0.117, +0.050]**; **L3 - C
+-0.432 [-0.526, -0.337]**; L1 - T -0.085 [-0.161, -0.010]; L2 - T
+-0.097 [-0.185, -0.010].
+
+Learning curve (mean score per 20 trials, interaction order):
+
+| Run | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| T | 4.50 | 4.42 | 4.45 | 4.32 | 3.95 | 4.05 | 4.28 | 4.28 | 4.50 | 4.72 | 4.53 | 3.65 |
+| L1 | 4.22 | 3.97 | 4.15 | 4.25 | 4.03 | 4.08 | 4.35 | 4.40 | 4.27 | 4.43 | 4.62 | 3.87 |
+| L2 | 4.30 | 3.97 | 4.28 | 4.20 | 4.42 | 3.65 | 4.33 | 3.82 | 4.52 | 4.53 | 4.40 | 4.07 |
+| L3 | 4.45 | 4.23 | 3.92 | 4.17 | 4.48 | 4.03 | 4.28 | 4.37 | 4.50 | 4.35 | 4.53 | 3.93 |
+| C | 4.93 | 4.73 | 4.83 | 4.73 | 4.55 | 4.75 | 4.73 | 4.63 | 4.67 | 4.62 | 4.57 | 4.68 |
+
+**Learner trajectory.** 36 batches over 720 trials. **No guarded change
+was proposed, so the guardrail never ran and nothing was rolled back.**
+All 30 changes were free moves (ranges the gate had never scored):
+similarity for conversation 0.0 -> 0.46, profile 0.0 -> 0.44,
+task_context 0.0 -> 0.46 (no retrieved candidate ever scored below
+these); novelty for profile 1.01 -> 0.02 and task_context 1.01 -> 0.62
+(every first profile write has max_sim 0.0; task_context first writes
+0.50-0.60); novelty for conversation 1.01 -> 1.0. Redundancy stayed at
+0.771. Exploration: 24 of 720 trials (0.033), mostly redundancy (13)
+and similarity for conversation (5) and task_context (4).
+
+**Pre-registered verdicts.**
+
+* Must 1, L3 non-inferior to T (lower bound >= -0.25): **PASS**
+  (-0.033 [-0.117, +0.050]).
+* Must 2, L3 block tokens below T's: **PASS** as written (1256.9 <
+  1263.3), but the difference is 0.5% and within run-to-run variation;
+  the learner did not cut tokens in any meaningful sense.
+* Target 1, L3 within 0.25 of C: **FAIL** (-0.432 [-0.526, -0.337]).
+* Target 2, conversation tightened from T: **PASS** as written
+  (similarity 0.0 -> 0.46, novelty 1.01 -> 1.0), but both moves drop
+  nothing: no conversation candidate scored below 0.46 and no
+  conversation write had max_sim >= 1.0.
+
+**Plain reading.** The learner was safe (L3 matches T) but did not
+learn the gain the oracle shows. It made only moves that change
+nothing. The reason is the signal, not the guardrail: the generic
+proposer drops a range only when the memories in it are rarely used
+(usage upper bound <= 0.1), and on gpt-4o conversation memories are
+labeled used about 28-48% of the time (noise-corrected, by similarity
+range 0.46-0.7). Their harm is displacement: under T the injector's
+fixed token budget fills with conversation memories (1111 tokens) and
+drops profile and task context (24 / 78 tokens vs 36 / 126 under C).
+A per-memory usage rate cannot see that; the missing-fact judge (the
+signal that would attribute the lost profile / task facts) was not run
+in the pilot. The free-move rule also walked novelty for profile to
+0.02 and task_context to 0.62, at the edge of the data: harmless here,
+but a later write above those values would be rejected (DEV_STATUS
+known issue 30).

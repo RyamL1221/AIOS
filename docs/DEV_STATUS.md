@@ -72,7 +72,9 @@ task_context memory per user, and every later write of that type is an
 `probation_accounting` check. Every mode also runs a `shadow_store`
 check against a scratch learner sidecar under the artifacts directory.
 
-Latest baseline report: `logs/smoke/20261018_105022/report.txt` —
+Latest baseline report: `logs/smoke/20261020_025853/report.txt` —
+**OVERALL: PASS** (Subtask 16: all five modes incl. `learner`, plus
+the probation pass). Earlier: `logs/smoke/20261018_105022/report.txt` —
 **OVERALL: PASS** (Subtask 15, pm_v1 dev, fast loop on, re-searched
 static thresholds; all four modes plus the probation pass, which pins
 its own novelty threshold of 0.6). Subtask 14:
@@ -114,6 +116,40 @@ no kernel process from the run remains.
     (0.7) is the fallback for a model without an override; for
     similarity it drops every pm_v1 candidate. Only qwen2.5:7b,
     llama3.1:8b and gpt-4o have searched overrides.
+29. **The injector's fixed token budget crowds out profile and task
+    context (Subtask 16).** `max_memory_tokens: 2000` is applied after
+    the gates with the assistant's own (conversation) memories first;
+    conversation memories are ~490 tokens each, so once a user has about
+    four, profile and task context stop fitting (injected in 25-33% of
+    gates-off trials). Costs ~0.4-0.8 of mean judge score on pm_v1
+    (`docs/HEADROOM.md`; pilot T vs C). A fixed filter, not a gate:
+    neither the static thresholds nor the learner can see it as such.
+30. **Free moves walk thresholds to the edge of the observed data
+    (Subtask 16).** A move across a range the gate never scored is
+    accepted without a guardrail. In the pilot it took novelty for
+    profile 1.01 -> 0.02 and task_context 1.01 -> 0.62, just above every
+    observed first write (profile max_sim 0.0; task 0.50-0.60). Harmless
+    there, but a later write above those values would be rejected.
+    Needs a bound before the learner is relied on (e.g. keep a margin
+    beyond the largest observed score, or require the gate to have seen
+    the type's score range); for Subtask 17.
+31. **The generic proposer cannot learn displacement harm (Subtask 16).**
+    It drops a range only when the memories in it are rarely used
+    (usage upper bound <= 0.1). gpt-4o conversation memories are labeled
+    used 28-48% of the time (noise-corrected), yet dropping them gains
+    +0.43 (pilot C vs T): their cost is displacing profile / task
+    context (known issue 29), which a per-memory usage rate does not
+    measure. Gate-specific proposers (Subtasks 17-19) need a
+    displacement-aware signal (e.g. misses of facts held by memories
+    that were kept but not injected).
+32. **The pilot ran without the missing-fact judge (Subtask 16).** The
+    harness default is `--missing-facts off`, so no miss events, hence
+    no loosening or displacement evidence. Later pilots should run it.
+33. **A provider call can hang across a laptop sleep (Subtask 16).** The
+    kernel's Azure call waited an hour with no timeout after a sleep.
+    Mitigated in `scripts/pilot_runs.py` by a stall watchdog (stop and
+    retry a run after 15 minutes without a finished trial); the kernel
+    itself sets no per-call timeout.
 
 ## Plan change (recorded at the start of Subtask 15)
 
@@ -141,7 +177,7 @@ re-creation).
 
 ## Subtask progression
 
-Fifteen of the plan's 23 subtasks are done. Tags `subtask-01 … subtask-15` mark the
+Sixteen of the plan's 23 subtasks are done. Tags `subtask-01 … subtask-16` mark the
 final commit of each (mapping in the Tags section). "Live-check evidence"
 links the subtask's design/report doc.
 
@@ -161,6 +197,7 @@ links the subtask's design/report doc.
 | 12 | **Write-path tiers.** Fact typing on write events (observation only); shadow store for rejected writes (LearnerStore schema v2); probation tier (off by default, static/learner modes only) with promotion on use and expiry into shadow; `memory.write_tiers` config; `--probation-pass` smoke run. Mechanism only — no boundary is learned yet, and the defaults change no decision. | done | `docs/WRITE_TIERS.md` |
 | 13 | **Fixed benchmark dataset and agent upsert fix.** Versioned dataset pm_v1 (40 users × 12, gpt-4o, dev/test 20/20, resumable generation) replayed by the harness and the smoke suite; ProfileAgent/TaskAgent update their memory in place (the kernel now dispatches `retrieve_memory_raw`); Mem0 `get_all` uncapped; kernel-mode retrieval ranked by similarity before `k`; `update` / `noop` write events. | done | `docs/BENCHMARK_DATASET.md` |
 | 14 | **Fast loop (per-trial statistics) + Cerebrum test triage.** LearnerStore schema v3 (memory / fact-type / gate-bin / trial statistics, exact and arrival-order-free, discounted copies); `fast_loop.py` update rule + background subscriber + replay; noise-corrected estimators; simulator + simulation tests; checker / smoke `fast_loop` checks. Observation only, off by default. Cerebrum `tests/agents` green with a live-kernel guard. | done | `docs/FAST_LOOP.md` |
+| 16 | **Batch loop with guardrail, rollback, exploration; milestone pilot (gpt-4o).** Per-memory-type static thresholds; headroom on pm_v1 (profile + task only: +0.76 qwen / +0.72 gpt-4o over gates-off); `batch_loop.py` (proposer, framework limits, bootstrap guardrail 40 vs 80 / epsilon 0.25, rollback + cooldown, exploration) and `gate_policy.mode: learner`; schema v4; closed-loop simulator tests; smoke learner mode. Pilot: learner safe (L3 vs T -0.03) but did not learn the oracle's gain (L3 vs C -0.43): Must PASS, Target FAIL. qwen pilot pending review. | done | `docs/BATCH_LOOP.md`, `docs/HEADROOM.md` |
 | 15 | **Re-validate the learning signals and the tuned baseline on pm_v1.** Retrieval thresholds logged; usage labeler v2 (memory-specific features; held-out BA vs same-user hard negatives 0.887 / 0.901 / 0.979); missing-fact judge re-measured on pm_v1 (decoy false-relevance 52.5%) and miss weights updated; readable profile labels; decision (g) grids re-derived; session-mode coordinate re-search: similarity 0.0 for all models. | done | `docs/USAGE_LABELER.md`, `docs/MISS_ATTRIBUTION.md`, `docs/TUNED_BASELINE.md` |
 
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
@@ -300,6 +337,21 @@ links the subtask's design/report doc.
   `test_live_kernel_guard.py`, rewritten `test_mem0_default_unit.py`
   (Cerebrum). Evidence: `docs/FAST_LOOP.md`, the Subtask-14 outcome
   below. Both goldens unchanged.
+- **Subtask 16 — batch loop + milestone pilot.** AIOS `fa640af`
+  (per-memory-type static thresholds), `059f358` / `bbcf421` /
+  `98edb58` (headroom driver and report), `f92b8f0` (batch loop,
+  learner mode, schema v4), `d9ecc24` (closed-loop simulator and tests),
+  `0694a4f` (checker / episodes / summarize / smoke learner mode),
+  `49adee6` (guardrail defaults 40 vs 80 / 0.25), `e9b7bd4`
+  (pre-registered pilot criteria), pilot driver and report commits, and
+  the closing `docs:` commit (the `subtask-16` tag). Cerebrum `776d2a6`
+  (`kernel_shared_learner`; the Cerebrum `subtask-16` tag). Tests:
+  `test_per_type_thresholds.py`, `test_batch_loop.py`,
+  `test_batch_loop_sim.py`, `test_e2e_smoke_learner.py`,
+  `test_pilot_runs.py`, `test_pilot_report.py` (AIOS);
+  `test_kernel_shared_learner.py` (Cerebrum). Evidence:
+  `docs/BATCH_LOOP.md`, `docs/HEADROOM.md`, the Subtask-16 outcome
+  below. Both goldens unchanged.
 
 ## Open decisions
 
@@ -309,7 +361,7 @@ links the subtask's design/report doc.
 | (b) | pin Mem0 2.0.0 | **done** |
 | (c) | rewiring verification (gate routing / call sites) | **done** |
 | (d) | δ (delta) initialization for the gate learner | **open** |
-| (e) | static "all-mechanisms" variant | **reopened** — exact-duplicate profile writes make a dedup-aware baseline necessary (see Known issue 1) |
+| (e) | static "all-mechanisms" variant | **reopened** — exact-duplicate profile writes make a dedup-aware baseline necessary (see Known issue 1). Subtask 16: per-memory-type static thresholds now exist (`{llm_core, memory_type, value}` overrides), so a per-type static baseline (the pilot's oracle C) can be expressed; whether the final evaluation uses it stays open |
 | (f) | baseline option (which baseline to compare against) | **chosen: option 3** |
 | (g) | gate re-search grids | **re-derived (Subtask 15)** on pm_v1 dev, 4 users x 12 per model, permissive static runs, by the rule similarity {0.0, p25, p50, p75, p90}, novelty and redundancy {p50, p75, p90, 0.99, 1.01}: qwen sim {0, 0.526, 0.581, 0.614, 0.643} / nov {0.967, 0.99, 0.994, 0.998, 1.01} / red {0.766, 0.889, 0.979, 0.99, 1.01}; llama sim {0, 0.509, 0.571, 0.584, 0.612} / nov {0.967, 0.988, 0.99, 0.994, 1.01} / red {0.756, 0.894, 0.947, 0.99, 1.01}; gpt-4o sim {0, 0.52, 0.562, 0.591, 0.605} / nov {0.953, 0.967, 0.974, 0.99, 1.01} / red {0.771, 0.863, 0.907, 0.99, 1.01}. Tables in `docs/USAGE_LABELER.md`. Re-search done (Step 5): winners in `docs/TUNED_BASELINE.md` |
 | (h) | extraction model (which model runs native Mem0 fact extraction) | **model-under-test recommended, awaiting confirmation** |
@@ -892,13 +944,25 @@ only, off by default. Full write-up `docs/FAST_LOOP.md`.
   now pins novelty 0.6 (AIOS `b8187e2`). Config baseline hash (winners, labeler v2, pm_v1
   weights): `b499756713907e54d8dc02953aa1311b51220bf0aaef36d221241186f6e3f5e4`.
 
-## Subtask 16 (in progress): batch loop
+## Subtask 16 outcome
 
 Steps 1-5 (per-memory-type static thresholds, headroom runs, batch-loop
 framework and learner mode, closed-loop simulation tests, harness method
 and smoke learner mode) are in `docs/BATCH_LOOP.md` and
-`docs/HEADROOM.md`; the outcome is recorded at the close. Status after
-Step 5 (2026-10-18): Steps 1-5 done; the pilot (Step 6) awaits approval.
+`docs/HEADROOM.md`; the pilot (Step 6, gpt-4o) in `docs/BATCH_LOOP.md`
+("Milestone pilot results"). **The qwen2.5:7b pilot is pending the
+user's review of the gpt-4o results.**
+
+- **Pilot (gpt-4o, 20 users x 12, pre-registered).** A 3.967, T 4.304,
+  C 4.703, L1 / L2 / L3 4.219 / 4.207 / 4.271. L3 - T -0.033 [-0.117,
+  +0.050]; L3 - C -0.432 [-0.526, -0.337]. Must: PASS (non-inferior to
+  T; block tokens 1257 < 1263, a 0.5% difference). Target: FAIL (not
+  within 0.25 of C); conversation similarity / novelty were raised
+  (0.0 -> 0.46 / 1.01 -> 1.0) but drop nothing. All 30 learner changes
+  were free moves; no guardrail decision, no rollback; exploration
+  0.033. The learner was safe but learned nothing useful: the generic
+  usage criterion cannot see the displacement harm (known issues
+  29-31).
 
 - **Headroom (Step 2).** Injecting only profile + task context raises
   the mean judge score by +0.76 (qwen) / +0.72 (gpt-4o) over gates-off,
@@ -912,6 +976,12 @@ Step 5 (2026-10-18): Steps 1-5 done; the pilot (Step 6) awaits approval.
   **OVERALL: PASS** (`logs/smoke/20261018_181300`); the learner run made
   3 batches, 3 empty-range changes, 1 exploring trial of 6, history
   consistent with the batch events and equal to a replay.
+- **Verification at the close (2026-10-20).** AIOS unit suite 796
+  passed, 24 skipped (both goldens unchanged); Cerebrum `tests/agents`
+  387 passed, 2 skipped, 6 xfailed. Smoke + probation + learner on
+  pm_v1 dev: **OVERALL: PASS** (`logs/smoke/20261020_025853`). Config
+  restored to the baseline hash below after every run; no kernel left;
+  scratch collections dropped.
 - **Config baseline hash** (adds `gate_learner.batch_loop`, off):
   `a43fb26516f7f535c2de549f42a6b13b28efcbd41c96d27cc766f8df9e9145d1`.
 
@@ -966,6 +1036,7 @@ that repo.
 | subtask-13 | the final `docs:` commit (follows `1dd7a01`) | `BENCHMARK_DATASET.md` | `ccabd00` |
 | subtask-14 | the final `docs(learner):` commit (follows `274b2a3`, `1adf78e`, `62fae94`, `dd2eef0`, `ad5a002`) | `FAST_LOOP.md` | `d46e95e` |
 | subtask-15 | the final `docs:` commit of Subtask 15 | `TUNED_BASELINE.md`, `USAGE_LABELER.md` | the Cerebrum `subtask-15` tag (after `9926ab7`) |
+| subtask-16 | the final `docs:` commit of Subtask 16 | `BATCH_LOOP.md`, `HEADROOM.md` | the Cerebrum `subtask-16` tag (`776d2a6`) |
 
 The AIOS `subtask-01…10` tags were re-pointed to the commits above per
 the Subtask-11 follow-up tag table. Subtask 1 starts at `e23ec97`;
