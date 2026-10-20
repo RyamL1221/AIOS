@@ -463,6 +463,16 @@ class ClosedLoopConfig:
     base: float = 3.0
     gain: float = 0.5
     cap: int = 4
+    # Token budget of the injected block (None: no budget). Injection
+    # keeps the ranked kept memories (most similar first, after
+    # max_inject) and drops from the tail until the block fits, as the
+    # injector's max_memory_tokens does: numerous similar memories can
+    # displace less similar, more valuable ones.
+    token_budget: Optional[int] = None
+    # Reward per useful injected memory by type (None: ``gain`` for
+    # every type, counting at most ``cap`` memories). With it the reward
+    # is base + the sum over useful injected memories, capped at 5.
+    gain_by_type: Optional[Dict[str, float]] = None
     reward_sd: float = 0.45
     labeler_noise: Dict[str, Tuple[float, float]] = field(
         default_factory=lambda: _default_noise())
@@ -614,6 +624,10 @@ def run_closed_loop(cfg: ClosedLoopConfig, batch_config, static_config,
                 trial_id=tid, run_id=cfg.run_id))
             ranked = sorted(kept, key=lambda m: -sims[m["id"]])
             injected = ranked[: cfg.max_inject]
+            if cfg.token_budget is not None:
+                while injected and sum(cfg.tokens[m["type"]]
+                                       for m in injected) > cfg.token_budget:
+                    injected = injected[:-1]
             block = sum(cfg.tokens[m["type"]] for m in injected)
             push(dict(base_event("injection", u, tid),
                       injected=[{"id": m["id"], "text": f"text of {m['id']}"}
@@ -668,8 +682,12 @@ def run_closed_loop(cfg: ClosedLoopConfig, batch_config, static_config,
                           labeler_version="sim"))
             # ---- reward and misses ----
             n_useful = sum(1 for m in injected if useful[m["id"]])
-            reward = cfg.base + cfg.gain * min(cfg.cap, n_useful) + (
-                rng.gauss(0.0, cfg.reward_sd))
+            if cfg.gain_by_type is not None:
+                value = sum(cfg.gain_by_type.get(m["type"], 0.0)
+                            for m in injected if useful[m["id"]])
+            else:
+                value = cfg.gain * min(cfg.cap, n_useful)
+            reward = cfg.base + value + rng.gauss(0.0, cfg.reward_sd)
             reward = round(min(5.0, max(1.0, reward)), 4)
             rewards.append(reward)
             tokens_out.append(block)
