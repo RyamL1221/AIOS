@@ -376,3 +376,133 @@ in the pilot. The free-move rule also walked novelty for profile to
 0.02 and task_context to 0.62, at the edge of the data: harmless here,
 but a later write above those values would be rejected (DEV_STATUS
 known issue 30).
+
+## Follow-up: diagnosis and redesign (before the second pilot)
+
+### Why the first pilot learned nothing
+
+1. **Wrong signal.** The generic proposer tightens only where the
+   memories it would drop are rarely used (usage upper bound <= 0.1).
+   On gpt-4o, conversation memories are labeled used 28-48% of the
+   time, so it never proposed dropping them. Their harm is
+   displacement: the injector's 2000-token budget (ordered own memories
+   first, then trimmed from the tail) fills with ~490-token
+   conversation memories and cuts profile and task context (in the
+   pilot logs: ~1076 budget / limit cuts per 240 trials under gates-off,
+   ~228 under tuned, mostly profile and task context). A per-memory
+   usage rate cannot see that.
+2. **Free moves took the slots.** One free move per batch used ~600 of
+   the 720 trials, including parameters with no traffic (profile and
+   task novelty: after the first write those are updates).
+3. **No miss signal.** The missing-fact judge was off (harness
+   default).
+
+### Attribution of token-budget cuts (Step 4)
+
+A candidate both retrieve gates kept but the budget (or
+`max_injected_memories`) cut is attributed `injection_gate`, the same
+category as a redundancy drop (`attribute_misses`; `kept_ids` is
+recorded in every mode, gates-off included). But the fast loop credited
+an `injection_gate` miss only to a redundancy drop, so a budget cut's
+miss reached no gate bin. **Fixed:** budget cuts now have their own
+`budget` gate bin (`dropped`, and `dropped_then_missed` / `_w` once per
+trial, weighted), test `test_budget_attribution.py` (it fails on the
+old code). Pilot and smoke learner runs now run the missing-fact judge
+on every trial (`scripts/pilot_runs.py --missing-facts all
+--missing-facts-model gpt-5.4:azure`; the smoke learner run with the
+judge model); sampling is available (`sample:<p>`) but not used.
+
+### Cost-aware proposer (Step 2; `proposer: cost_aware`, the default)
+
+Objective: fewer tokens with quality held; the guardrail is the judge.
+Per parameter with traffic in the evidence window (`min_traffic`, 1.0
+discounted items):
+
+* **Loosen** when the turned-away range one step past the threshold
+  shows a weighted miss rate whose lower bound exceeds
+  `max_drop_miss` (unchanged rule). A loosening adds tokens, so under
+  cost-aware it is accepted only if the guardrail's lower bound is
+  >= 0 (a quality gain), not merely >= -epsilon. Without this the
+  learner oscillated: conversation memories dropped by a tightening
+  are still useful 40% of the time, are missed, and the non-inferior
+  loosening put them straight back.
+* **Tighten** when the move drops memories that are currently injected
+  (it saves tokens): similarity, one step into the injected data of the
+  type (an empty stretch below the data is crossed, it drops nothing);
+  novelty, one step below the threshold over the memories admitted
+  there. No low-usage requirement. Estimated tokens saved per trial =
+  injected items in the range per trial x the type's mean injected
+  tokens; ranked by that x (1 - corrected usage) x (1 - weighted miss
+  rate of the type's budget cuts in the range); at least
+  `min_token_saving` (20) tokens per trial, so a guardrail window is
+  not spent on a change too small to matter.
+* **Redundancy** stays loosen-only.
+* Cooldowns hold a parameter in ONE direction and double on repeated
+  rollbacks of the same move (a rolled-back loosening no longer blocks
+  the next tightening). Each guardrail records the estimated and the
+  realized token change (block tokens, post minus reference window).
+* `proposer: generic` keeps the first pilot's rule for the ablation.
+
+### Free moves and traffic (Step 3)
+
+* All pending free moves are applied in one batch, accepted at once,
+  and do not take the batch's slot (the real proposal of the same batch
+  is still made); the settings they replace stay in the reference
+  window.
+* Free moves exist only on the similarity gate and stop one step
+  (`max_step`) below the lowest score the gate has seen for the type
+  (both proposers): known issue 30 (novelty walked to 0.02 / 0.62 in the
+  first pilot) cannot recur.
+* No proposal for a parameter without traffic in the evidence window.
+
+### Simulation (Step 5)
+
+The closed-loop simulator now has a token budget (`token_budget`: the
+ranked kept list is trimmed from the tail until it fits, as the
+injector does), per-type value (`gain_by_type`), user-major sessions
+(`user_major`: each user's 12 interactions in a row, as the harness
+replays pm_v1) and injected texts sized to their tokens. Planted
+**pm_v1 pattern** (`test_batch_loop_budget_sim.py`): conversation
+memories used 40% of the time but worth 0.15, numerous (one per
+interaction), similar (0.5-0.7) and long (490 tokens); profile and task
+context worth 0.8, used 90% / 80%, short (60 / 130) and less similar
+(0.3-0.45); 2000-token budget; reward SD 0.45; 80 users x 12 = 960
+trials. The oracle drops conversation memories (similarity 1.01 for
+conversation): its effective value is 0.8, "within one step" is >= 0.7.
+
+20 seeds, last 240 trials:
+
+| | Reached oracle (within one step) | Trials to reach (median, range) | Reward L - T | Reward L - C | Tokens / trial L (T, C) | Guarded decisions / rollbacks per run |
+|---|---|---|---|---|---|---|
+| cost-aware | **20 / 20** | **460** [460, 860] | +0.665 (min +0.558) | -0.035 | 284 (1614, 190) | 8.5 / 4.7 |
+| generic (first pilot's) | 0 / 20 | — | 0.000 | -0.700 | 1614 | 0 / 0 (7.5 free moves) |
+
+Estimated vs realized token change per guarded decision (cost-aware,
+96 decisions): mean -366 vs -308 tokens per trial, correlation 0.94.
+
+**pm_v2-like** (conversation memories needed: used 80%, worth 0.5;
+profile / task worth 0.1), 20 seeds: the final conversation similarity
+stays at 0.30-0.56 (median 0.52): it drops only low-ranked conversation
+memories that rarely fit the budget; no tightening of conversation past
+0.6 is ever accepted (every deeper step rolled back, differences -0.29
+to -0.48). Reward L - T -0.121 (min -0.283) over the last 240 trials,
+tokens 1456 vs 1614; 9.6 guarded decisions, 7.1 rollbacks per run (the
+rolled-back probes and their 40-trial windows are the cost of
+checking).
+
+**False rollbacks** (no-effect changes, 50 seeds): non-inferiority on
+tightenings 0.135 (363 decisions) under cost-aware, 0.114 (325) for the
+first-pilot rule: unchanged within noise. A no-effect loosening under
+cost-aware is rejected by design (0.745 rollback rate on a
+loosen / tighten toggle, 102 decisions): it adds tokens and buys
+nothing.
+
+**Deviation to approve:** "acceptance stays the guardrail
+(non-inferiority, 40 vs 80, eps 0.25)" holds for tightenings; for
+cost-aware loosenings the guardrail requires a gain (lower bound >= 0),
+for the oscillation reason above.
+
+**Pilot sizing.** In the simulator the first arrival at the oracle
+(staying there) is at 460 trials in 12 of 20 seeds, 520-580 in 5,
+720 / 800 / 860 in one each: 18 of 20 seeds within 720 trials (three
+pm_v1 passes), all 20 within 860.
