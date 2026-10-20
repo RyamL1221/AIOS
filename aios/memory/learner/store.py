@@ -129,6 +129,10 @@ FL_BIN_COUNTERS = (
 GATE_RETRIEVAL = "retrieval"
 GATE_NOVELTY = "novelty"
 GATE_REDUNDANCY = "redundancy"
+# Not a gate: candidates the retrieve gates kept that the injector's
+# token budget / max_memories limit cut (Subtask 16 follow-up). Same
+# counters as the redundancy bins (dropped / dropped_then_missed).
+GATE_BUDGET = "budget"
 FL_GATES = (GATE_RETRIEVAL, GATE_NOVELTY, GATE_REDUNDANCY)
 
 # Weighted counters are stored as integer micro-units (weight x 1e6).

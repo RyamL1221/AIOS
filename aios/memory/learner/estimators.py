@@ -30,6 +30,7 @@ from scipy.stats import beta as _beta
 
 from aios.memory.learner.store import (
     FL_MICRO,
+    GATE_BUDGET,
     GATE_NOVELTY,
     GATE_REDUNDANCY,
     GATE_RETRIEVAL,
@@ -176,7 +177,7 @@ def bin_miss_rate(row: Dict[str, Any], discounted: bool = False,
     if gate == GATE_NOVELTY:
         n, w = _counts(row, ("rejected", "rejected_then_missed_w"),
                        discounted)
-    elif gate in (GATE_RETRIEVAL, GATE_REDUNDANCY):
+    elif gate in (GATE_RETRIEVAL, GATE_REDUNDANCY, GATE_BUDGET):
         n, w = _counts(row, ("dropped", "dropped_then_missed_w"),
                        discounted)
     else:

@@ -57,6 +57,7 @@ from aios.memory.learner.store import (
     FL_MEMORY,
     FL_MICRO,
     FastLoopBatch,
+    GATE_BUDGET,
     GATE_NOVELTY,
     GATE_REDUNDANCY,
     GATE_RETRIEVAL,
@@ -441,7 +442,8 @@ def apply_trial(store, namespace: Optional[str],
         }
         batch.clock_updates = {("user", user_id): uclock,
                                ("core", core): cclock}
-        index = {"cand": {}, "injected": [], "red": {}, "dtm": {}}
+        index = {"cand": {}, "injected": [], "red": {}, "dtm": {},
+                 "budget": {}}
     else:
         user_id, core = existing["user_id"], existing["llm_core"]
         uclock, cclock = existing["user_clock"], existing["core_clock"]
@@ -450,6 +452,7 @@ def apply_trial(store, namespace: Optional[str],
         index.setdefault("injected", [])
         index.setdefault("red", {})
         index.setdefault("dtm", {})
+        index.setdefault("budget", {})
     index_before = json.dumps(index, sort_keys=True)
 
     ctx = _TrialCtx(store, namespace, batch, cfg, uclock, cclock,
@@ -606,6 +609,11 @@ def _on_injection(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
     for mid, (b, mt, kept, core) in sorted(ctx.index["cand"].items()):
         if kept and mid not in injected_set:
             ctx.bin(GATE_RETRIEVAL, core, mt, b, "kept_not_injected")
+            if mid not in ctx.index["red"]:
+                # Kept by both retrieve gates, not injected: cut by the
+                # token budget / max_memories (Subtask 16 follow-up).
+                ctx.bin(GATE_BUDGET, core, mt, b, "dropped")
+                ctx.index["budget"][mid] = [b, mt, core]
 
 
 def _on_usage(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
@@ -712,6 +720,11 @@ def _on_miss(ctx: _TrialCtx, e: Dict[str, Any]) -> None:
         if red is not None:
             b, mt, core = red
             target = (GATE_REDUNDANCY, core, mt, b)
+        elif (attribution == ATTR_INJECTION_GATE
+              and matched in ctx.index.get("budget", {})):
+            # Cut by the token budget / max_memories: a displacement.
+            b, mt, core = ctx.index["budget"][matched]
+            target = (GATE_BUDGET, core, mt, b)
     if target is not None:
         # A drop counts once per trial in dropped_then_missed, however
         # many of its facts were missed, weighted by its most reliable
