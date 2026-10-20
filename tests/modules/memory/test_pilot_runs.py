@@ -134,3 +134,33 @@ class WatchdogTest(unittest.TestCase):
         finally:
             out.close()
             os.remove(log.name)
+
+
+class MissingFactsTest(unittest.TestCase):
+    """Subtask 16 follow-up: pilot and smoke learner runs run the
+    missing-fact judge."""
+
+    def test_pilot_harness_command_runs_the_miss_judge(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(
+            dataset="pm_v1.json", users=20, interactions=12,
+            model="gpt-4o", judge="gpt-5.4:azure", missing_facts="all",
+            missing_facts_model="gpt-5.4:azure")
+        cmd = pilot_runs.harness_cmd("L1", args, "rid", "out")
+        i = cmd.index("--missing-facts")
+        self.assertEqual(cmd[i + 1], "all")
+        self.assertEqual(cmd[cmd.index("--missing-facts-model") + 1],
+                         "gpt-5.4:azure")
+        self.assertIn("kernel_shared_learner", cmd)
+        args.missing_facts = "off"
+        self.assertNotIn("--missing-facts",
+                         pilot_runs.harness_cmd("A", args, "rid", "out"))
+
+    def test_smoke_learner_run_always_runs_the_miss_judge(self):
+        from scripts import e2e_smoke
+        self.assertEqual(e2e_smoke.missing_facts_for("learner", "off"),
+                         "all")
+        self.assertEqual(e2e_smoke.missing_facts_for("learner",
+                                                     "sample:0.3"),
+                         "sample:0.3")
+        self.assertEqual(e2e_smoke.missing_facts_for("static", "off"), "off")

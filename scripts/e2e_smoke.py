@@ -122,6 +122,19 @@ LEARNER_BATCH = {"enabled": "true", "batch_size": "2", "guard_window": "2",
                  "explore_rate": "0.25"}
 LEARNER_EXPLORE_RATE = 0.25
 LEARNER_INTERACTIONS = 6
+# The learner run always runs the missing-fact judge on every trial
+# (Subtask 16 follow-up: misses are the learner's loosening and
+# displacement signal), with --missing-facts-model if given, else the
+# harness default (the judge model).
+LEARNER_MISSING_FACTS = "all"
+
+
+def missing_facts_for(mode: str, cli_value: str) -> str:
+    """The missing-fact setting a mode's run uses: the CLI value, except
+    that the learner run never runs without the judge."""
+    if mode == "learner" and (not cli_value or cli_value == "off"):
+        return LEARNER_MISSING_FACTS
+    return cli_value
 
 
 # --------------------------------------------------------------------------
@@ -1335,8 +1348,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                      PROBATION_INTERACTIONS))
     for label, mode, band, interactions in runs:
         print(f"\n=== MODE: {label} ===")
+        mf = missing_facts_for(mode, args.missing_facts)
         res = run_mode(mode, args.model, args.judge_model, ts, artifacts_root,
-                       missing_facts=args.missing_facts,
+                       missing_facts=mf,
                        missing_facts_model=args.missing_facts_model,
                        label=label, probation_band=band,
                        interactions=interactions,

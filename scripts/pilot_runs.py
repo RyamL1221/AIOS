@@ -108,6 +108,23 @@ def check_run_config(text: str, run: str, baseline: str) -> None:
         assert mem["gate_learner"]["fast_loop"]["enabled"] is True
 
 
+def harness_cmd(run: str, args, run_id: str, out_dir: str) -> list:
+    """The harness command for one pilot run."""
+    venv_py = os.path.join(smoke.CEREBRUM_DIR, ".venv", "bin", "python")
+    cmd = [venv_py, "-m", "benchmarks.shared_memory.run_evaluation",
+           "--method", METHOD[run],
+           "--dataset", args.dataset, "--split", "dev",
+           "--users", str(args.users),
+           "--interactions-per-user", str(args.interactions),
+           "--assistant-model", MODEL_ARG[args.model],
+           "--judge-model", args.judge,
+           "--run-id", run_id, "--output", out_dir, "--csv"]
+    if args.missing_facts != "off":
+        cmd += ["--missing-facts", args.missing_facts,
+                "--missing-facts-model", args.missing_facts_model]
+    return cmd
+
+
 def _sha(path: str) -> str:
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
 
@@ -247,16 +264,7 @@ def run_one(run: str, args, art: str, baseline: str) -> Dict:
     ok, msg, applied = False, "kernel did not start", None
     try:
         if smoke.wait_kernel_ready(timeout_s=180):
-            venv_py = os.path.join(smoke.CEREBRUM_DIR, ".venv", "bin",
-                                   "python")
-            cmd = [venv_py, "-m", "benchmarks.shared_memory.run_evaluation",
-                   "--method", METHOD[run],
-                   "--dataset", args.dataset, "--split", "dev",
-                   "--users", str(args.users),
-                   "--interactions-per-user", str(args.interactions),
-                   "--assistant-model", MODEL_ARG[args.model],
-                   "--judge-model", args.judge,
-                   "--run-id", run_id, "--output", out_dir, "--csv"]
+            cmd = harness_cmd(run, args, run_id, out_dir)
             with open(harness_log, "w", encoding="utf-8") as fh:
                 rc, stalled = run_with_watchdog(
                     cmd, fh, ep, stall_s=args.stall_minutes * 60)
@@ -295,6 +303,10 @@ def main(argv=None) -> int:
     ap.add_argument("--interactions", type=int, default=12)
     ap.add_argument("--judge", default="gpt-5.4:azure")
     ap.add_argument("--dataset", default=smoke.DEFAULT_DATASET)
+    ap.add_argument("--missing-facts", default="all",
+                    help="missing-fact judge: off | all | sample:<p> "
+                         "(Subtask 16 follow-up: on for every trial)")
+    ap.add_argument("--missing-facts-model", default="gpt-5.4:azure")
     ap.add_argument("--stall-minutes", type=float, default=15.0,
                     help="stop a run when no trial finishes for this long")
     ap.add_argument("--retries", type=int, default=2,
