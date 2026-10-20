@@ -150,13 +150,18 @@ def verdicts(runs: Dict[str, Dict], scores: Dict[str, Dict[int, float]],
     return out
 
 
-def load(tag: str, model: str) -> Dict[str, Any]:
+def load(tag: str, model: str,
+         baseline_tag: Optional[str] = None) -> Dict[str, Any]:
+    """Runs of ``tag``; A / T / C from ``baseline_tag`` when given (the
+    second pilot reuses the first pilot's baselines)."""
     from aios.memory.learner.fast_loop import read_episode_log
 
-    art = os.path.join(_ROOT, "logs", "pilot", tag)
     slug = model.replace(":", "-").replace(".", "")
     runs, score_maps, sidecar = {}, {}, None
     for run in RUNS:
+        t = baseline_tag if (baseline_tag and not run.startswith("L")) \
+            else tag
+        art = os.path.join(_ROOT, "logs", "pilot", t)
         marker = os.path.join(art, f"done_{slug}_{run}.json")
         if not os.path.exists(marker):
             continue
@@ -174,8 +179,9 @@ def load(tag: str, model: str) -> Dict[str, Any]:
     return {"runs": runs, "score_maps": score_maps, "sidecar": sidecar}
 
 
-def build_report(tag: str, model: str) -> Dict[str, Any]:
-    data = load(tag, model)
+def build_report(tag: str, model: str,
+                 baseline_tag: Optional[str] = None) -> Dict[str, Any]:
+    data = load(tag, model, baseline_tag)
     runs, score_maps = data["runs"], data["score_maps"]
     flat = {r: {k: v["score"] for k, v in sc.items()}
             for r, sc in score_maps.items()}
@@ -223,14 +229,26 @@ def format_markdown(rep: Dict[str, Any]) -> str:
                  f"{t['explore_trials']}/{t['trials']} trials "
                  f"({(t['explore_share'] or 0):.3f}); pending "
                  f"{t['pending']}.\n")
-        L.append("Guarded changes:\n")
-        L.append("| Clock | Parameter | From | To | Outcome | Diff | Lower bound |")
-        L.append("|---|---|---|---|---|---|---|")
+        L.append(f"Guarded decisions: {len(t['guarded_changes'])}; free "
+                 f"moves: {len(t['free_moves'])}.\n")
+        L.append("| Clock | Parameter | From | To | Outcome | Diff vs ref "
+                 "| Lower bound (bar) | Anchor diff | Anchor lower bound | "
+                 "Est. tokens / trial | Realized tokens / trial |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|---|")
         for c in t["guarded_changes"]:
             g = c["guardrail"] or {}
-            L.append(f"| {c['core_clock']} | {c['parameter']} | {c['from']} "
-                     f"| {c['to']} | {c['outcome'] or 'pending'} | "
-                     f"{g.get('diff', '—')} | {g.get('lower_bound', '—')} |")
+            a = g.get("anchor") or {}
+            bar = "0" if g.get("require_gain") else "-eps"
+            L.append(
+                f"| {c['core_clock']} | {c['parameter']} | {c['from']} | "
+                f"{c['to']} | {c['outcome'] or 'pending'} | "
+                f"{g.get('diff', '—')} | {g.get('lower_bound', '—')} "
+                f"({bar}) | {a.get('diff', '—')} | "
+                f"{a.get('lower_bound', '—')}"
+                + (f" (-{a['epsilon']})" if "epsilon" in a else "")
+                + " | "
+                f"{(c.get('evidence') or {}).get('est_tokens_per_trial', '—')}"
+                f" | {g.get('realized_token_change', '—')} |")
         L.append("\nFree moves (empty ranges, no guardrail):\n")
         for c in t["free_moves"]:
             L.append(f"- clock {c['core_clock']}: {c['parameter']} "
@@ -253,10 +271,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--tag", required=True)
     ap.add_argument("--model", required=True)
+    ap.add_argument("--baseline-tag", default=None,
+                    help="take A / T / C from this tag's runs")
     ap.add_argument("--json", default=None)
     ap.add_argument("--markdown", default=None)
     args = ap.parse_args(argv)
-    rep = build_report(args.tag, args.model)
+    rep = build_report(args.tag, args.model, args.baseline_tag)
     md = format_markdown(rep)
     if args.json:
         with open(args.json, "w") as fh:

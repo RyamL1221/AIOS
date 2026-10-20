@@ -83,3 +83,73 @@ class TrajectoryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaselineTagTest(unittest.TestCase):
+    """The second pilot reuses the first pilot's A / T / C runs."""
+
+    def test_baselines_from_another_tag(self):
+        import json
+        d = tempfile.mkdtemp(prefix="pilot_tags_")
+        old_root = pr._ROOT
+        try:
+            pr._ROOT = d
+
+            def run(tag, name, score):
+                art = os.path.join(d, "logs", "pilot", tag)
+                os.makedirs(art, exist_ok=True)
+                res = os.path.join(d, f"res_{tag}_{name}")
+                os.makedirs(res)
+                with open(os.path.join(res, "results_x.json"), "w") as fh:
+                    json.dump({"conditions": [{"trials": [
+                        {"trial_index": 0, "interaction_index": 0,
+                         "profile_usage_score": score,
+                         "task_usage_score": score,
+                         "integration_score": score}]}]}, fh)
+                ep = os.path.join(d, f"{tag}_{name}.jsonl")
+                open(ep, "w").close()
+                with open(os.path.join(art, f"done_m_{name}.json"),
+                          "w") as fh:
+                    json.dump({"results_dir": res, "episode_log": ep,
+                               "sidecar": os.path.join(art, "x.sqlite")},
+                              fh)
+
+            for name, score in (("A", 3), ("T", 4), ("C", 5)):
+                run("first", name, score)
+            run("second", "L1", 4)
+            run("second", "A", 1)       # ignored: A comes from "first"
+            data = pr.load("second", "m", baseline_tag="first")
+            self.assertEqual(sorted(data["runs"]), ["A", "C", "L1", "T"])
+            self.assertEqual(data["runs"]["A"]["mean"], 3.0)
+            self.assertEqual(data["runs"]["L1"]["mean"], 4.0)
+        finally:
+            pr._ROOT = old_root
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class AnchorColumnTest(unittest.TestCase):
+    """The guarded-decision table shows the anchor's own margin."""
+
+    def test_anchor_margin_in_the_table(self):
+        g = {"diff": -0.1, "lower_bound": -0.2, "accept": True,
+             "anchor": {"diff": -0.2, "lower_bound": -0.3,
+                        "epsilon": 0.35, "accept": True}}
+        rep = {"model": "m", "runs": {}, "paired": {},
+               "learning_curve": {},
+               "trajectory": {"batches": 1, "explore_trials": 0,
+                              "trials": 40, "explore_share": 0.0,
+                              "pending": None, "free_moves": [],
+                              "initial": {}, "final": {},
+                              "guarded_changes": [{
+                                  "core_clock": 20,
+                                  "parameter": "similarity|conversation",
+                                  "from": 0.0, "to": 0.1,
+                                  "outcome": "accept", "guardrail": g,
+                                  "evidence": {}}]},
+               "verdicts": {k: {"pass": False} for k in (
+                   "must_1_noninferior_to_T",
+                   "must_2_fewer_block_tokens_than_T",
+                   "target_1_within_margin_of_C",
+                   "target_2_conversation_tightened")}}
+        rep["verdicts"].update(must=False, target=False)
+        self.assertIn("| -0.3 (-0.35) |", pr.format_markdown(rep))

@@ -128,6 +128,11 @@ def _seed(*parts: Any) -> int:
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
+ANCHOR_UPDATES = ("best_mean", "significant", "fixed")
+# The fixed anchor keeps at most this many trials.
+ANCHOR_MAX_TRIALS = 160
+
+
 class BatchLoopConfigError(ValueError):
     """Raised for an invalid ``memory.gate_learner.batch_loop`` block."""
 
@@ -168,6 +173,21 @@ class BatchLoopConfig:
     # scored) before anything is proposed for it.
     proposer: str = "cost_aware"
     min_traffic: float = 1.0
+    # Every guardrail decision must also be non-inferior to an anchor
+    # window (the cumulative anchor); false only for the before /
+    # after comparison.
+    anchor: bool = True
+    # When the anchor moves to an accepted change: "best_mean" (its
+    # post-window mean is higher; biased upward by noise),
+    # "significant" (the one-sided lower bound, at guard_level, of
+    # mean(post) - mean(anchor) is > 0) or "fixed" (never: the anchor
+    # is every non-exploration trial under the starting settings, up
+    # to ANCHOR_MAX_TRIALS, collected until the first guarded change
+    # is applied; the default, chosen by the anchor study in
+    # docs/BATCH_LOOP.md).
+    anchor_update: str = "fixed"
+    # Non-inferiority margin of the anchor check; None = epsilon.
+    anchor_epsilon: Optional[float] = 0.35
     # Cost-aware: the least estimated tokens a tightening must save per
     # trial to be proposed (smaller ones would spend a guardrail window
     # on a change too small to matter).
@@ -177,7 +197,8 @@ class BatchLoopConfig:
              "max_drop_usage", "max_drop_miss", "guard_window",
              "reference_window", "epsilon", "guard_level", "cooldown",
              "explore_rate", "bootstrap_samples", "seed", "discounted",
-             "level", "proposer", "min_traffic", "min_token_saving")
+             "level", "proposer", "min_traffic", "min_token_saving",
+             "anchor", "anchor_update", "anchor_epsilon")
 
     @property
     def ref_window(self) -> int:
@@ -235,6 +256,7 @@ class BatchLoopConfig:
 
         out["enabled"] = _bool("enabled")
         out["discounted"] = _bool("discounted")
+        out["anchor"] = _bool("anchor")
         out["batch_size"] = _int("batch_size", 1)
         out["guard_window"] = _int("guard_window", 2)
         out["reference_window"] = _int("reference_window", 2,
@@ -258,6 +280,16 @@ class BatchLoopConfig:
                             f"{list(PROPOSERS)}")
             proposer = d.proposer
         out["proposer"] = proposer
+        au = block.get("anchor_update", d.anchor_update)
+        if au not in ANCHOR_UPDATES:
+            problems.append(f"anchor_update={au!r} must be one of "
+                            f"{list(ANCHOR_UPDATES)}")
+            au = d.anchor_update
+        out["anchor_update"] = au
+        if "anchor_epsilon" in block and block["anchor_epsilon"] is None:
+            out["anchor_epsilon"] = None
+        else:
+            out["anchor_epsilon"] = _num("anchor_epsilon", 0.0, 5.0)
         if problems:
             raise BatchLoopConfigError(
                 "Invalid memory.gate_learner.batch_loop: "
@@ -934,12 +966,16 @@ def check_proposal(p: Proposal, config: BatchLoopConfig) -> Optional[str]:
 # ---------------------------------------------------------------------------
 def guardrail(reference: Sequence[float], post: Sequence[float],
               config: BatchLoopConfig, seed: int,
-              require_gain: bool = False) -> Dict[str, Any]:
+              require_gain: bool = False,
+              epsilon: Optional[float] = None) -> Dict[str, Any]:
     """Bootstrap the difference ``mean(post) - mean(reference)``; accept
     iff its lower bound at ``guard_level`` is ``>= -epsilon``
     (non-inferiority), or ``>= 0`` with ``require_gain`` (a change that
-    costs tokens must buy quality)."""
+    costs tokens must buy quality). ``epsilon`` overrides the config's
+    margin (the anchor check's own margin)."""
     import numpy as np
+
+    eps = config.epsilon if epsilon is None else float(epsilon)
 
     ref = np.asarray(reference, dtype=float)
     new = np.asarray(post, dtype=float)
@@ -954,10 +990,10 @@ def guardrail(reference: Sequence[float], post: Sequence[float],
             "mean_reference": round(float(ref.mean()), 6),
             "mean_post": round(float(new.mean()), 6),
             "diff": round(diff, 6), "lower_bound": round(lower, 6),
-            "level": config.guard_level, "epsilon": config.epsilon,
+            "level": config.guard_level, "epsilon": eps,
             "require_gain": bool(require_gain),
             "accept": bool(lower >= (0.0 if require_gain
-                                     else -config.epsilon) - 1e-12)}
+                                     else -eps) - 1e-12)}
 
 
 # ---------------------------------------------------------------------------
@@ -1075,6 +1111,9 @@ class BatchLoop:
             # First batch of this core: record its initial settings.
             new_versions[int(st["version"])] = cur_keys
             st["accepted_hashes"] = [_settings_hash(cur_keys)]
+            # The fixed anchor's settings class: the starting settings
+            # (and free moves applied before the first guarded change).
+            st["anchor_hashes"] = [_settings_hash(cur_keys)]
             history.append({"kind": "init", "version": int(st["version"]),
                             "settings": cur_keys, "core_clock": clock,
                             "batch_index": bidx})
@@ -1118,8 +1157,68 @@ class BatchLoop:
                     else round(tok_post - tok_ref, 3))
                 guard["est_token_change"] = pending.get(
                     "est_tokens_per_trial")
+                # Cumulative anchor: the post window must also be
+                # non-inferior to a FIXED window of the best accepted
+                # settings so far, so a run of small accepted losses
+                # cannot ratchet quality down.
+                guard["reference_accept"] = guard["accept"]
+                if cfg.anchor and cfg.anchor_update == "fixed":
+                    a_hashes = st.get("anchor_hashes") or []
+                    a_win = self._window(
+                        trials, lambda v: vhash(v) in a_hashes,
+                        max_clock=st.get("anchor_closed_clock"))
+                    a_win = a_win[-ANCHOR_MAX_TRIALS:]
+                    g_anchor = guardrail(
+                        [t["reward"] for t in a_win],
+                        [t["reward"] for t in post], cfg,
+                        _seed(cfg.seed, "anchor", core, pending["id"]),
+                        epsilon=cfg.anchor_epsilon)
+                    guard["anchor"] = {
+                        k: g_anchor[k] for k in (
+                            "n_reference", "mean_reference", "mean_post",
+                            "diff", "lower_bound", "epsilon", "accept")}
+                    guard["anchor"]["anchor_proposal_id"] = None
+                    guard["accept"] = bool(guard["accept"]
+                                           and g_anchor["accept"])
+                elif cfg.anchor:
+                    anchor = st.get("anchor")
+                    if anchor is None:
+                        anchor = {"trials": [[t["run_id"], t["trial_id"]]
+                                             for t in ref],
+                                  "mean": guard["mean_reference"],
+                                  "since_clock": clock,
+                                  "proposal_id": None}
+                        st["anchor"] = anchor
+                    by_key = {(t["run_id"], t["trial_id"]): t["reward"]
+                              for t in trials}
+                    a_rewards = [by_key[(r, i)] for r, i in anchor["trials"]
+                                 if by_key.get((r, i)) is not None]
+                    g_anchor = guardrail(
+                        a_rewards, [t["reward"] for t in post], cfg,
+                        _seed(cfg.seed, "anchor", core, pending["id"]),
+                        epsilon=cfg.anchor_epsilon)
+                    guard["anchor"] = {
+                        k: g_anchor[k] for k in (
+                            "n_reference", "mean_reference", "mean_post",
+                            "diff", "lower_bound", "epsilon", "accept")}
+                    guard["anchor"]["anchor_proposal_id"] = anchor.get(
+                        "proposal_id")
+                    guard["accept"] = bool(guard["accept"]
+                                           and g_anchor["accept"])
                 param = tuple(pending["parameter"])
                 if guard["accept"]:
+                    if cfg.anchor and cfg.anchor_update != "fixed" and (
+                            guard["anchor"]["lower_bound"] > 0
+                            if cfg.anchor_update == "significant"
+                            else guard["mean_post"] > st["anchor"]["mean"]):
+                        # The best accepted settings so far: its post
+                        # window becomes the (fixed) anchor window.
+                        st["anchor"] = {
+                            "trials": [[t["run_id"], t["trial_id"]]
+                                       for t in post],
+                            "mean": guard["mean_post"],
+                            "since_clock": clock,
+                            "proposal_id": pending["id"]}
                     status = "accepted"
                     st.setdefault("rollbacks", {}).pop(_cooldown_key(
                         tuple(pending["parameter"]),
@@ -1219,6 +1318,9 @@ class BatchLoop:
                 # Trials under the settings it replaces still describe
                 # the accepted behavior: they stay in the reference.
                 st["accepted_hashes"].append(_settings_hash(cur_keys))
+                if st.get("anchor_closed_clock") is None:
+                    st.setdefault("anchor_hashes", []).append(
+                        _settings_hash(cur_keys))
                 common = {"proposal_id": d["id"],
                           "parameter": list(p.parameter),
                           "value": p.new_value, "version": new_version,
@@ -1253,6 +1355,9 @@ class BatchLoop:
                         None if abs(p.new_value - init) <= _EPS
                         else p.new_value)
                     from_hashes = list(st["accepted_hashes"])
+                    if st.get("anchor_closed_clock") is None:
+                        # The fixed anchor stops growing here.
+                        st["anchor_closed_clock"] = clock
                     cur_keys = dict(cur_keys)
                     cur_keys[param_key(p.parameter)] = p.new_value
                     new_versions[new_version] = cur_keys

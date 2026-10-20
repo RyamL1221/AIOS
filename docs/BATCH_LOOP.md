@@ -506,3 +506,82 @@ for the oscillation reason above.
 (staying there) is at 460 trials in 12 of 20 seeds, 520-580 in 5,
 720 / 800 / 860 in one each: 18 of 20 seeds within 720 trials (three
 pm_v1 passes), all 20 within 860.
+
+### Acceptance rules, precisely (approved 2026-10-20)
+
+For a pending change the guardrail takes `post` = the first
+`guard_window` (40) non-exploration trials run under the new settings
+and computes, for each comparison window `W`, the bootstrap
+distribution of `mean(post) - mean(W)` (`bootstrap_samples` = 2000
+resamples of each window independently, seeded by the proposal id) and
+its **lower bound** = the `1 - guard_level` = 10% quantile, i.e. a
+**one-sided 90% lower bound**.
+
+1. **Reference** `W` = the last `reference_window` (80)
+   non-exploration trials under the last accepted settings (settings
+   replaced by free moves count as the same).
+   * A tightening (and any change under `proposer: generic`) passes iff
+     lower bound >= `-epsilon` (-0.25): non-inferiority.
+   * A cost-aware **loosening "shows a gain"** iff the one-sided 90%
+     lower bound of `mean(post) - mean(reference)` is **>= 0** (the
+     same bootstrap, same level; recorded as `require_gain: true`).
+2. **Cumulative anchor** (`anchor: true`, the default;
+   `anchor_update: fixed`, `anchor_epsilon: 0.35`, chosen by the study
+   below): `W` = a FIXED window, every non-exploration trial run under
+   the starting settings (settings replaced by free moves before the
+   first guarded change count as the same), the last 160 at most,
+   collected until the first guarded change is applied and then
+   frozen. It never moves. Every change, of either direction, must
+   also pass lower bound >= `-anchor_epsilon` (-0.35) against it (same
+   bootstrap, same one-sided 90% level). The moving variants are kept
+   for the ablation: `best_mean` (the anchor becomes an accepted
+   change's post window when its mean exceeds the anchor's mean) and
+   `significant` (only when the one-sided 90% lower bound of
+   `mean(post) - mean(anchor)` is > 0); `anchor_epsilon: null` uses
+   `epsilon`.
+
+A change is accepted only if every check it is subject to passes;
+otherwise it is rolled back (previous settings restored exactly; the
+parameter held in that direction for `cooldown` x 2^(k-1) batches after
+its k-th consecutive rollback). The guardrail result records
+`reference_accept`, the anchor comparison (`anchor`: window size, means,
+difference, lower bound, margin, accept, the proposal it came from;
+`null` for the fixed anchor), and the estimated vs realized token
+change.
+
+### Anchor study (2026-10-20)
+
+Closed-loop simulator, cost-aware proposer, guardrail defaults (40 vs
+80 trials, epsilon 0.25, one-sided 90%). Conditions to adopt a variant
+(set before the study): pm_v1 reaches the oracle (conversation dropped
+and staying dropped) in >= 18 of 20 seeds within 720 trials; pm_v2's
+worst seed vs tuned no worse than -0.283 (the no-anchor value); false
+rollbacks <= 0.20. L - T is the learner's mean reward over the last
+240 trials minus the tuned static settings' (20 seeds). The ratchet
+pattern (pm_v1 without a token budget, every type useful, conversation
+similarity scored 0.3-0.7) is the case the anchor exists for: each
+conversation tightening costs a little, and without an anchor those
+small accepted losses add up. False rollbacks: a neutral tighten-only
+proposer on a no-effect parameter, 50 seeds x 150 rounds (the number
+of guardrail decisions in parentheses).
+
+| Variant | pm_v1 reached (<= 720) | pm_v2 L - T mean / worst | Ratchet L - T mean / worst | Anchor-only rollbacks (pm_v2 / ratchet) | False rollbacks | Meets all three |
+|---|---|---|---|---|---|---|
+| No anchor | 20 (18) | -0.121 / -0.283 | -0.311 / -0.731 | 0 / 0 | 0.135 (363) | yes (no ratchet protection) |
+| best_mean, margin 0.25 | 19 (18) | -0.089 / -0.203 | -0.065 / -0.200 | 15 / 77 | 0.359 (393) | no (false rollbacks) |
+| significant, margin 0.25 | 19 (18) | -0.114 / -0.313 | -0.070 / -0.154 | 6 / 58 | 0.252 (377) | no (false rollbacks, pm_v2) |
+| fixed, margin 0.25 | 20 (18) | -0.111 / -0.313 | -0.127 / -0.287 | 2 / 38 | 0.166 (368) | no (pm_v2 worst) |
+| **fixed, margin 0.35** | 20 (18) | -0.121 / -0.283 | -0.210 / -0.456 | 0 / 27 | 0.135 (363) | **yes: the default** |
+
+All variants reach the oracle at a median of 460 trials (range
+460-860). The moving anchors protect best against the ratchet but
+raise false rollbacks: a moving anchor's window is the best-looking
+post window so far, so noise biases it upward and a no-effect change
+is then compared with a lucky window. The fixed anchor has no such
+selection; with margin 0.25 it still costs one pm_v2 seed (-0.313), at
+0.35 it never fires on pm_v1 / pm_v2 noise or no-effect changes (same
+pm_v2 and false-rollback numbers as no anchor) and still stops 27
+ratchet steps, cutting the ratchet's mean loss from -0.311 to -0.210
+and its worst seed from -0.731 to -0.456. The cumulative loss it
+allows is bounded by about 0.35 against the starting settings (at the
+one-sided 90% bound), not by 0.25 per step.

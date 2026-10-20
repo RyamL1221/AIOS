@@ -644,10 +644,27 @@ def _check_batch_events(events, mode):
         g = e.get("guardrail")
         if g is not None:
             lb, eps = g.get("lower_bound"), g.get("epsilon")
-            if not all(isinstance(x, (int, float)) for x in (lb, eps)) or (
-                    bool(g.get("accept")) != (lb >= -eps - 1e-9)):
-                bad.append(f"{tag}: guardrail accept={g.get('accept')} "
-                           f"lower_bound={lb} epsilon={eps}")
+            if not all(isinstance(x, (int, float)) for x in (lb, eps)):
+                bad.append(f"{tag}: guardrail lower_bound={lb} "
+                           f"epsilon={eps}")
+            else:
+                # Reference: >= -epsilon, or >= 0 when a gain is
+                # required (cost-aware loosening); and, with an anchor,
+                # the anchor comparison too (Subtask 16 follow-up).
+                bar = 0.0 if g.get("require_gain") else -eps
+                want = lb >= bar - 1e-9
+                anc = g.get("anchor")
+                if anc is not None:
+                    # The anchor has its own margin (anchor_epsilon);
+                    # events written before it carry none.
+                    a_eps = anc.get("epsilon", eps)
+                    want = want and bool(anc.get("accept")) and (
+                        anc.get("lower_bound", -1e9) >= -a_eps - 1e-9)
+                if bool(g.get("accept")) != want:
+                    bad.append(f"{tag}: guardrail accept={g.get('accept')} "
+                               f"lower_bound={lb} epsilon={eps} "
+                               f"require_gain={g.get('require_gain')} "
+                               f"anchor={anc}")
     if bad:
         return False, "; ".join(bad[:5]) + (
             f" (+{len(bad) - 5} more)" if len(bad) > 5 else "")

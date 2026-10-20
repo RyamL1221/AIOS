@@ -60,13 +60,20 @@ class ConfigTest(unittest.TestCase):
                          (20, 40, 80, 0.25, 0.05, 3))
         self.assertEqual((c.proposer, c.min_traffic, c.min_token_saving),
                          ("cost_aware", 1.0, 20.0))
+        # The anchor variant chosen by the anchor study.
+        self.assertEqual((c.anchor, c.anchor_update, c.anchor_epsilon),
+                         (True, "fixed", 0.35))
+        c = BatchLoopConfig.from_config({"gate_learner": {"batch_loop": {
+            "anchor_epsilon": None}}})
+        self.assertIsNone(c.anchor_epsilon)
         c = BatchLoopConfig.from_config({"gate_learner": {"batch_loop": {
             "enabled": True, "batch_size": 10, "reference_window": 40}}})
         self.assertEqual((c.batch_size, c.ref_window), (10, 40))
         for bad in ({"batch_size": 0}, {"epsilon": -1},
                     {"explore_rate": 1.0}, {"guard_level": 1.0},
                     {"max_step": 0}, {"enabled": "yes"}, {"nope": 1},
-                    {"proposer": "bandit"}, {"min_token_saving": -1}):
+                    {"proposer": "bandit"}, {"min_token_saving": -1},
+                    {"anchor_update": "moving"}, {"anchor_epsilon": -1}):
             with self.assertRaises(BatchLoopConfigError, msg=bad):
                 BatchLoopConfig.from_config(
                     {"gate_learner": {"batch_loop": bad}})
@@ -477,6 +484,13 @@ class EpisodeChecksTest(unittest.TestCase):
         bad["applied"] = None
         self.assertFalse(_check_batch_events([bad], "learner")[0])
         self.assertFalse(_check_batch_events([good], "static")[0])
+        # The anchor check uses its own margin (anchor_epsilon 0.35).
+        anc = json.loads(json.dumps(good))
+        anc["guardrail"].update(accept=True, lower_bound=-0.1,
+                                epsilon=0.25, anchor={
+                                    "accept": True, "lower_bound": -0.3,
+                                    "epsilon": 0.35})
+        self.assertTrue(_check_batch_events([anc], "learner")[0])
         trials = [{"event": "reward", "llm_core": "m", "run_id": "r",
                    "trial_id": str(i)} for i in range(20)]
         one = [{"event": "explore", "llm_core": "m", "run_id": "r",
@@ -657,3 +671,194 @@ class StepRoundingTest(unittest.TestCase):
         self.assertEqual(len(tight), 1)
         self.assertAlmostEqual(tight[0].new_value, 0.9)
         self.assertIsNone(check_proposal(tight[0], cfg))
+
+
+class AnchorTest(BatchCycleTest):
+    """Cumulative anchor (Subtask 16 follow-up): each change must also
+    be non-inferior to a fixed window of the best accepted settings so
+    far, so small accepted losses cannot ratchet quality down."""
+
+    def _loop(self, proposer, **kw):
+        # The anchor margin = epsilon unless a test sets its own.
+        kw.setdefault("anchor_epsilon", None)
+        cfg = _cfg(batch_size=10, guard_window=10, reference_window=10,
+                   cooldown=2, min_traffic=0.0, **kw)
+        return BatchLoop(self.store, cfg, self.fl, self.settings,
+                         proposer=proposer,
+                         emit=lambda **f: self.events.append(f))
+
+    @staticmethod
+    def _r(mean):
+        return [mean - 0.02, mean + 0.02] * 5
+
+    def _two_steps(self, **kw):
+        props = [(self.param, 0.4, "tighten", COST),
+                 (self.param, 0.5, "tighten", COST)]
+
+        class Next(Proposer):
+            name = "next"
+
+            def propose(self, est, cur, hist):
+                v = cur[props[0][0]]
+                for p, new, d, ev in props:
+                    if new > v + 1e-9:
+                        return [Proposal(p, v, new, d, dict(ev), "next")]
+                return []
+
+        loop = self._loop(Next(), **kw)
+        self._trials(loop, self._r(4.5), 1)      # change 1 (-> 0.4)
+        self._trials(loop, self._r(4.35), 11)    # -0.15: accepted; change 2
+        self._trials(loop, self._r(4.2), 21)     # -0.15 vs ref, -0.30 vs anchor
+        return [e["guardrail"] for e in self.events if e["guardrail"]]
+
+    def test_a_ratchet_step_is_rolled_back_by_the_anchor(self):
+        g1, g2 = self._two_steps()
+        self.assertTrue(g1["accept"])
+        self.assertTrue(g1["anchor"]["accept"])
+        self.assertTrue(g2["reference_accept"])          # -0.15 vs ref
+        self.assertFalse(g2["anchor"]["accept"])         # -0.30 vs anchor
+        self.assertFalse(g2["accept"])
+        self.assertAlmostEqual(g2["anchor"]["mean_reference"], 4.5)
+        self.assertEqual(self.settings.value(*self.param), 0.4)
+        # Without the anchor the same step is accepted (the ratchet).
+        self.setUp()
+        g1, g2 = self._two_steps(anchor=False)
+        self.assertTrue(g2["accept"])
+        self.assertNotIn("anchor", g2)
+        self.assertEqual(self.settings.value(*self.param), 0.5)
+
+    def test_a_better_change_becomes_the_anchor(self):
+        loop = self._loop(_Fixed(self.param, 0.4), anchor_update="best_mean")
+        self._trials(loop, self._r(4.2), 1)
+        self._trials(loop, self._r(4.6), 11)    # better: new anchor
+        st = self.store.bl_state("m")
+        self.assertAlmostEqual(st["anchor"]["mean"], 4.6)
+        self.assertEqual(st["anchor"]["proposal_id"],
+                         "m#1#similarity|conversation")
+        self.assertEqual(len(st["anchor"]["trials"]), 10)
+
+
+class AnchorUpdateRuleTest(AnchorTest):
+    """``anchor_update: significant`` moves the anchor only when the new
+    window is significantly better (one-sided 90% lower bound of
+    post - anchor > 0); ``best_mean`` moves it on any higher mean, so
+    noise biases the anchor upward."""
+
+    def _run(self, post_mean, rule):
+        self.setUp()
+        loop = self._loop(_Fixed(self.param, 0.4), anchor_update=rule)
+        noisy = [4.0, 4.4, 4.2, 4.6, 4.3, 4.1, 4.5, 4.2, 4.4, 4.3]
+        self._trials(loop, noisy, 1)                     # anchor ~4.3
+        shift = post_mean - sum(noisy) / len(noisy)
+        self._trials(loop, [r + shift for r in noisy], 11)
+        g = next(e["guardrail"] for e in self.events if e["guardrail"])
+        return g, self.store.bl_state("m")["anchor"]
+
+    def test_slightly_better_does_not_move_a_significant_anchor(self):
+        g, anchor = self._run(4.35, "significant")
+        self.assertTrue(g["accept"])
+        self.assertLessEqual(g["anchor"]["lower_bound"], 0)
+        self.assertIsNone(anchor["proposal_id"])          # unchanged
+        self.assertAlmostEqual(anchor["mean"], 4.3)
+
+    def test_clearly_better_moves_a_significant_anchor(self):
+        g, anchor = self._run(4.9, "significant")
+        self.assertGreater(g["anchor"]["lower_bound"], 0)
+        self.assertEqual(anchor["proposal_id"],
+                         "m#1#similarity|conversation")
+        self.assertAlmostEqual(anchor["mean"], 4.9)
+
+    def test_best_mean_moves_on_noise(self):
+        # The same slightly better window moves a best_mean anchor (the
+        # upward bias the significant rule removes).
+        g, anchor = self._run(4.35, "best_mean")
+        self.assertLessEqual(g["anchor"]["lower_bound"], 0)
+        self.assertEqual(anchor["proposal_id"],
+                         "m#1#similarity|conversation")
+
+
+class FixedAnchorTest(AnchorTest):
+    """``anchor_update: fixed``: the anchor is every non-exploration
+    trial under the starting settings (up to ANCHOR_MAX_TRIALS),
+    collected until the first guarded change is applied; it never
+    moves, and ``anchor_epsilon`` is its own margin."""
+
+    def _better_then_slightly_worse(self, rule):
+        self.setUp()
+        props = [(self.param, 0.4), (self.param, 0.5)]
+
+        class Next(Proposer):
+            name = "next"
+
+            def propose(self, est, cur, hist):
+                v = cur[props[0][0]]
+                for p, new in props:
+                    if new > v + 1e-9:
+                        return [Proposal(p, v, new, "tighten", dict(COST),
+                                         "next")]
+                return []
+
+        loop = self._loop(Next(), anchor_update=rule)
+        self._trials(loop, self._r(4.3), 1)      # start: change 1
+        self._trials(loop, self._r(4.9), 11)     # better: accepted
+        self._trials(loop, self._r(4.7), 21)     # -0.2 vs the better one
+        return [e["guardrail"] for e in self.events if e["guardrail"]]
+
+    def test_an_accepted_better_change_does_not_move_the_anchor(self):
+        g1, g2 = self._better_then_slightly_worse("fixed")
+        self.assertTrue(g1["accept"])
+        self.assertGreater(g1["anchor"]["lower_bound"], 0)  # clearly better
+        # The second decision still compares with the starting window.
+        self.assertAlmostEqual(g2["anchor"]["mean_reference"], 4.3)
+        self.assertEqual(g2["anchor"]["n_reference"], 10)
+        self.assertIsNone(g2["anchor"]["anchor_proposal_id"])
+        self.assertTrue(g2["accept"])
+        # A moving anchor (best_mean) would have moved to the better one.
+        g1, g2 = self._better_then_slightly_worse("best_mean")
+        self.assertAlmostEqual(g2["anchor"]["mean_reference"], 4.9)
+
+    def _delayed(self, delay_batches, **kw):
+        param = self.param
+
+        class Later(Proposer):
+            name = "later"
+            calls = 0
+
+            def propose(self, est, cur, hist):
+                Later.calls += 1
+                if Later.calls <= delay_batches or abs(
+                        cur[param] - 0.4) < 1e-9:
+                    return []
+                return [Proposal(param, cur[param], 0.4, "tighten",
+                                 dict(COST), "later")]
+
+        return self._loop(Later(), anchor_update="fixed", **kw)
+
+    def test_the_window_grows_until_the_first_change(self):
+        loop = self._delayed(2)
+        self._trials(loop, self._r(4.3) * 3, 1)    # change at clock 30
+        self._trials(loop, self._r(4.3), 31)
+        g = next(e["guardrail"] for e in self.events if e["guardrail"])
+        self.assertEqual(g["n_reference"], 10)            # reference window
+        self.assertEqual(g["anchor"]["n_reference"], 30)  # every start trial
+        self.assertEqual(self.store.bl_state("m")["anchor_closed_clock"],
+                         30)
+
+    def test_the_window_is_capped(self):
+        from aios.memory.learner.batch_loop import ANCHOR_MAX_TRIALS
+        loop = self._delayed(20)
+        self._trials(loop, self._r(4.3) * 21, 1)
+        self._trials(loop, self._r(4.3), 211)
+        g = next(e["guardrail"] for e in self.events if e["guardrail"])
+        self.assertEqual(g["anchor"]["n_reference"], ANCHOR_MAX_TRIALS)
+
+    def test_anchor_epsilon_is_its_own_margin(self):
+        g1, g2 = self._two_steps(anchor_update="fixed")
+        self.assertTrue(g2["reference_accept"])
+        self.assertFalse(g2["anchor"]["accept"])          # -0.30 > 0.25
+        self.setUp()
+        g1, g2 = self._two_steps(anchor_update="fixed", anchor_epsilon=0.35)
+        self.assertEqual(g2["anchor"]["epsilon"], 0.35)
+        self.assertEqual(g2["epsilon"], 0.25)
+        self.assertTrue(g2["anchor"]["accept"])
+        self.assertTrue(g2["accept"])

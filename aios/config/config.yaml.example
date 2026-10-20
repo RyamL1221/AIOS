@@ -181,6 +181,16 @@ memory:
       proposer: "cost_aware"
       min_traffic: 1.0
       min_token_saving: 20.0
+      # Cumulative anchor: every change must also be non-inferior
+      # (lower bound >= -anchor_epsilon) to a FIXED window of trials
+      # under the starting settings (up to 160, collected until the
+      # first guarded change). anchor_update: fixed | best_mean |
+      # significant (the moving variants, kept for the ablation);
+      # anchor_epsilon null = epsilon. Chosen by the anchor study
+      # (docs/BATCH_LOOP.md).
+      anchor: true
+      anchor_update: "fixed"
+      anchor_epsilon: 0.35
 
   # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
   # gate decision, stored memory, prompt or injected content changes.
