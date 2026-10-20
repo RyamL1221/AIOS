@@ -635,3 +635,25 @@ class FrameworkFollowUpTest(BatchCycleTest):
                          "m#2#similarity|conversation")
         self.assertEqual(self.events[-1]["settings"][
             "similarity|conversation"], 0.6)
+
+
+class StepRoundingTest(unittest.TestCase):
+    """A cost-aware move off the grid (a tuned threshold such as 0.99)
+    rounds toward the threshold, so it is never more than one step (the
+    live smoke run proposed 0.99 -> 0.88 and the framework refused it)."""
+
+    def test_novelty_from_an_off_grid_threshold(self):
+        store = LearnerStore(":memory:")
+        fl = FastLoopConfig(enabled=True)
+        cfg = _cfg(discounted=False, min_token_saving=0.0, min_evidence=1)
+        est = GateEstimates(store, "m", fl, cfg)
+        est.admits = [{"fl_admit_bin": 45, "fl_admit_memory_type":
+                       "conversation", "fl_injected_tokens": 500,
+                       "fl_used": 1, "fl_unused": 1}]
+        est.trials_raw = 10.0
+        p = CostAwareProposer(cfg, 0.02).propose(
+            est, {("novelty", "m", "conversation"): 0.99}, [])
+        tight = [x for x in p if x.direction == "tighten"]
+        self.assertEqual(len(tight), 1)
+        self.assertAlmostEqual(tight[0].new_value, 0.9)
+        self.assertIsNone(check_proposal(tight[0], cfg))

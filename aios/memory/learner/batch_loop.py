@@ -792,7 +792,8 @@ class CostAwareProposer(Proposer):
         if not injected_bins:
             return None
         start = max(t, injected_bins[0] * self.width)
-        t2 = min(1.0, snap(start + self.cfg.max_step, self.width))
+        # On the grid, never more than one step past the data start.
+        t2 = min(1.0, _grid_floor(start + self.cfg.max_step, self.width))
         if t2 <= t + _EPS:
             return None
         (used, unused, kni), trials, raw = self._rates(
@@ -816,7 +817,8 @@ class CostAwareProposer(Proposer):
 
     def _tighten_novelty(self, est, mt, t):
         top = BIN_TOP if t >= OPEN - _EPS else t
-        t2 = snap(top - self.cfg.max_step, self.width)
+        # On the grid, never more than one step below the threshold.
+        t2 = _grid_ceil(top - self.cfg.max_step, self.width)
         if t2 >= top - _EPS:
             return None
         bins = est.bins_in(t2, top)
@@ -844,6 +846,14 @@ class CostAwareProposer(Proposer):
             return None
         bins = est.bins_in(t, target)
         return (target, "tighten", _empty_ev(total, t, target, bins))
+
+
+def _grid_floor(value: float, width: float) -> float:
+    return round(math.floor(value / width + _EPS) * width, 6)
+
+
+def _grid_ceil(value: float, width: float) -> float:
+    return round(math.ceil(value / width - _EPS) * width, 6)
 
 
 def _free_limit(est: "GateEstimates", mt: Optional[str], max_step: float,
