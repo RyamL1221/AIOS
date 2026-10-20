@@ -37,9 +37,12 @@ class ConvergenceTest(unittest.TestCase):
 
     def test_converges_within_one_step_and_stays(self):
         for seed in (1, 2, 3):
+            # The generic (usage-based) proposer on its planted pattern;
+            # the cost-aware one is tested in test_batch_loop_budget_sim.
             res = run_closed_loop(
                 ClosedLoopConfig(seed=seed, n_users=4, n_rounds=200,
-                                 max_inject=40), _cfg(), OPEN_STATIC)
+                                 max_inject=40), _cfg(proposer="generic"),
+                OPEN_STATIC)
             # Accepted settings only (a pending change may be rolled
             # back).
             traj = res.accepted_trajectory
@@ -148,28 +151,39 @@ class HarmfulProposerTest(unittest.TestCase):
 class _Neutral(Proposer):
     """Moves a parameter that changes nothing in the simulator (there
     are no redundancy pairs), back and forth: every guardrail verdict
-    is on a change with no true effect."""
+    is on a change with no true effect. ``tighten_only`` steps the
+    threshold down 0.1 at a time (non-inferiority verdicts only; a
+    cost-aware loosening must instead show a gain)."""
 
     name = "neutral"
 
+    def __init__(self, tighten_only=False):
+        self.tighten_only = tighten_only
+
     def propose(self, est, cur, hist):
         p = ("redundancy", next(iter(cur))[1], "")
+        tight = {"kind": "usage", "n": 1000, "p": 0.0, "lo": 0.0,
+                 "hi": 0.0}
+        if self.tighten_only:
+            v = cur[p]
+            new = 0.93 if v >= 1.0 else round(v - 0.1, 6)
+            return ([Proposal(p, v, new, "tighten", tight, self.name)]
+                    if new >= 0 else [])
         if cur[p] >= 1.0:
-            return [Proposal(p, cur[p], 0.93, "tighten",
-                             {"kind": "usage", "n": 1000, "p": 0.0,
-                              "lo": 0.0, "hi": 0.0}, self.name)]
+            return [Proposal(p, cur[p], 0.93, "tighten", tight,
+                             self.name)]
         return [Proposal(p, cur[p], 1.01, "loosen",
                          {"kind": "miss", "n": 1000, "p": 1.0, "lo": 1.0,
                           "hi": 1.0}, self.name)]
 
 
-def false_rollback_rate(cfg, seeds=50, rounds=100):
+def false_rollback_rate(cfg, seeds=50, rounds=100, tighten_only=False):
     decisions = rollbacks = 0
     for seed in range(seeds):
         res = run_closed_loop(
             ClosedLoopConfig(seed=seed, n_users=4, n_rounds=rounds,
                              conversation_writes=False),
-            cfg, OPEN_STATIC, proposer=_Neutral())
+            cfg, OPEN_STATIC, proposer=_Neutral(tighten_only))
         hist = res.store.bl_history()
         decisions += sum(h["kind"] in ("accept", "rollback") for h in hist)
         rollbacks += sum(h["kind"] == "rollback" for h in hist)
@@ -180,18 +194,35 @@ class FalseRollbackTest(unittest.TestCase):
     """Reward noise like pm_v1's (per-trial SD ~0.45-0.5)."""
 
     def test_default_guardrail_bounds_false_rollbacks(self):
-        # Defaults: 40 vs 80 trials, epsilon 0.25, one-sided 90% bound.
-        # Recorded 0.114 over 325 decisions (docs/BATCH_LOOP.md).
-        rate, n = false_rollback_rate(_cfg(explore_rate=0.0, cooldown=0))
+        # Defaults: 40 vs 80 trials, epsilon 0.25, one-sided 90% bound,
+        # non-inferiority verdicts (tightenings). The generic proposer's
+        # rule (loosenings judged by non-inferiority too) recorded 0.114
+        # over 325 decisions; the cost-aware default on tightenings
+        # gives the same test (docs/BATCH_LOOP.md).
+        rate, n = false_rollback_rate(_cfg(
+            explore_rate=0.0, cooldown=0, proposer="generic"))
         self.assertGreater(n, 150)
         self.assertLessEqual(rate, 0.15)
+        rate, n = false_rollback_rate(_cfg(explore_rate=0.0, cooldown=0),
+                                      rounds=150, tighten_only=True)
+        self.assertGreater(n, 150)
+        self.assertLessEqual(rate, 0.15)
+
+    def test_cost_aware_loosening_must_show_a_gain(self):
+        # A no-effect loosening adds tokens and buys nothing: under the
+        # cost-aware rule (lower bound >= 0) it is rejected about 90%
+        # of the time (accepted at about 1 - guard_level).
+        rate, n = false_rollback_rate(_cfg(explore_rate=0.0, cooldown=0),
+                                      seeds=20)
+        self.assertGreater(n, 50)
+        self.assertGreater(rate, 0.4)
 
     def test_narrow_windows_roll_back_most_null_changes(self):
         # The first defaults, 20 vs 20 trials and epsilon 0.15: recorded
         # 0.668 over 581 decisions; why the defaults changed.
         rate, n = false_rollback_rate(_cfg(
             explore_rate=0.0, cooldown=0, guard_window=20,
-            reference_window=20, epsilon=0.15))
+            reference_window=20, epsilon=0.15, proposer="generic"))
         self.assertGreater(n, 300)
         self.assertGreater(rate, 0.5)
 
@@ -244,7 +275,7 @@ class ChangePointTest(unittest.TestCase):
         res = run_closed_loop(
             ClosedLoopConfig(seed=5, n_users=4, n_rounds=375, max_inject=40,
                              change_points=((900, "conversation", 0.25),)),
-            _cfg(), OPEN_STATIC)
+            _cfg(proposer="generic"), OPEN_STATIC)
         traj = res.settings_trajectory
         at_change = [s for c, s in traj if c <= 900][-1]
         self.assertGreaterEqual(at_change["similarity|conversation"], 0.4)

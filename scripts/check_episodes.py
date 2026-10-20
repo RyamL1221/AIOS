@@ -686,6 +686,19 @@ def check_explore_share(events, mode, explore_rate=0.05):
         f" (cap {explore_rate})")
 
 
+def _free_ids(batches) -> set:
+    """Free moves accepted without a guardrail (a list per batch; a
+    single id in logs from before the Subtask-16 follow-up)."""
+    out = set()
+    for e in batches:
+        v = e.get("accepted_without_guardrail")
+        if isinstance(v, list):
+            out |= set(v)
+        elif v:
+            out.add(v)
+    return out
+
+
 def check_batch_loop(events: List[Dict[str, Any]], sidecar_path: str,
                      memory_config: Optional[Dict[str, Any]] = None,
                      namespace: Optional[str] = None) -> "tuple[bool, str]":
@@ -711,7 +724,8 @@ def check_batch_loop(events: List[Dict[str, Any]], sidecar_path: str,
         hist = online.bl_history()
         snap_online = online.batch_loop_snapshot()
         changes = {h["proposal_id"] for h in hist if h["kind"] == "change"}
-        applied = {e["applied"] for e in batches if e.get("applied")}
+        applied = ({e["applied"] for e in batches if e.get("applied")}
+                   | _free_ids(batches))
         if changes != applied:
             problems.append(f"history changes {sorted(changes)} != batch "
                             f"applied {sorted(applied)}")
@@ -721,8 +735,7 @@ def check_batch_loop(events: List[Dict[str, Any]], sidecar_path: str,
                      if e.get("guardrail") and bool(
                          e["guardrail"].get("accept")) == want}
             if want:
-                b_ids |= {e["accepted_without_guardrail"] for e in batches
-                          if e.get("accepted_without_guardrail")}
+                b_ids |= _free_ids(batches)
             if h_ids != b_ids:
                 problems.append(f"history {kind} {sorted(h_ids)} != batch "
                                 f"guardrail {sorted(b_ids)}")

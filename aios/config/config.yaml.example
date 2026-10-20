@@ -170,6 +170,17 @@ memory:
       guard_level: 0.9
       cooldown: 3
       explore_rate: 0.05
+      # Subtask 16 follow-up. proposer: cost_aware (default: proposes
+      # token-saving tightenings, ranked by estimated tokens saved per
+      # trial, and lets the guardrail judge quality; a loosening must
+      # show a quality gain) or generic (tightens only where usage is
+      # low; the first pilot's). min_traffic: items the gate scored in
+      # the evidence window before a parameter is proposed.
+      # min_token_saving: least estimated tokens per trial a cost-aware
+      # tightening must save.
+      proposer: "cost_aware"
+      min_traffic: 1.0
+      min_token_saving: 20.0
 
   # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
   # gate decision, stored memory, prompt or injected content changes.

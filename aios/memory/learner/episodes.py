@@ -579,15 +579,16 @@ class EpisodeLogger:
         proposals: List[Dict[str, Any]],
         applied: Optional[str],
         pending: Optional[str],
-        accepted_without_guardrail: Optional[str] = None,
+        accepted_without_guardrail: Optional[List[str]] = None,
     ) -> None:
         """One batch of the learner's batch loop (Subtask 16): the
         guardrail result for a pending change (or None), the proposals
         with the framework's verdicts, the change applied (proposal id
         or None), and the settings after the batch. ``trial_id`` is the
         trial whose application triggered the batch.
-        ``accepted_without_guardrail`` names an applied change accepted
-        at once because it drops nothing the gate has ever scored."""
+        ``accepted_without_guardrail`` lists the free moves applied and
+        accepted at once in this batch (they drop nothing the gate has
+        ever scored); a single id in logs from before the follow-up."""
         self._emit("batch", {
             "run_id": run_id, "trial_id": trial_id, "user_id": user_id,
             "llm_core": llm_core, "batch_index": batch_index,

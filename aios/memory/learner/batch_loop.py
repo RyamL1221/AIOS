@@ -49,7 +49,7 @@ from aios.memory.learner.estimators import (
     Estimate, corrected_usage_rate, rate,
 )
 from aios.memory.learner.store import (
-    FL_MICRO, GATE_NOVELTY, GATE_REDUNDANCY, GATE_RETRIEVAL,
+    FL_MICRO, GATE_BUDGET, GATE_NOVELTY, GATE_REDUNDANCY, GATE_RETRIEVAL,
 )
 
 # NOT under ``aios.*``: the golden tests capture every ``aios.*`` record.
@@ -59,9 +59,12 @@ SIMILARITY = "similarity"
 NOVELTY = "novelty"
 REDUNDANCY = "redundancy"
 GATES = (SIMILARITY, NOVELTY, REDUNDANCY)
+# Not a gate: the injector's token budget / max_memories cuts (read-only
+# evidence for the cost-aware proposer).
+BUDGET = "budget"
 # Fast-loop bin table per gate.
 BIN_GATE = {SIMILARITY: GATE_RETRIEVAL, NOVELTY: GATE_NOVELTY,
-            REDUNDANCY: GATE_REDUNDANCY}
+            REDUNDANCY: GATE_REDUNDANCY, BUDGET: GATE_BUDGET}
 MEMORY_TYPES = ("profile", "task_context", "conversation")
 # A threshold that turns a gate off: novelty admits every write,
 # redundancy drops no pair (similarity's off value is 0.0).
@@ -71,6 +74,7 @@ BIN_TOP = 1.02
 _EPS = 1e-9
 
 Param = Tuple[str, str, str]   # (gate, llm_core, memory_type)
+PROPOSERS = ("cost_aware", "generic")
 
 
 def parameters(llm_core: str) -> List[Param]:
@@ -157,12 +161,23 @@ class BatchLoopConfig:
     seed: int = 0
     discounted: bool = True
     level: float = 0.9
+    # Subtask 16 follow-up: which proposer ("cost_aware" saves tokens
+    # and lets the guardrail judge quality; "generic" tightens only
+    # where usage is low, the first pilot's), and the traffic a
+    # parameter needs in the evidence window (discounted items its gate
+    # scored) before anything is proposed for it.
+    proposer: str = "cost_aware"
+    min_traffic: float = 1.0
+    # Cost-aware: the least estimated tokens a tightening must save per
+    # trial to be proposed (smaller ones would spend a guardrail window
+    # on a change too small to matter).
+    min_token_saving: float = 20.0
 
     _KEYS = ("enabled", "batch_size", "min_evidence", "max_step",
              "max_drop_usage", "max_drop_miss", "guard_window",
              "reference_window", "epsilon", "guard_level", "cooldown",
              "explore_rate", "bootstrap_samples", "seed", "discounted",
-             "level")
+             "level", "proposer", "min_traffic", "min_token_saving")
 
     @property
     def ref_window(self) -> int:
@@ -235,6 +250,14 @@ class BatchLoopConfig:
         out["guard_level"] = _num("guard_level", 0.5, 1.0, hi_open=True)
         out["level"] = _num("level", 0.5, 1.0, hi_open=True)
         out["explore_rate"] = _num("explore_rate", 0.0, 1.0, hi_open=True)
+        out["min_traffic"] = _num("min_traffic", 0.0, 1e9)
+        out["min_token_saving"] = _num("min_token_saving", 0.0, 1e9)
+        proposer = block.get("proposer", d.proposer)
+        if proposer not in PROPOSERS:
+            problems.append(f"proposer={proposer!r} must be one of "
+                            f"{list(PROPOSERS)}")
+            proposer = d.proposer
+        out["proposer"] = proposer
         if problems:
             raise BatchLoopConfigError(
                 "Invalid memory.gate_learner.batch_loop: "
@@ -344,11 +367,29 @@ class GateEstimates:
             if row["llm_core"] == llm_core:
                 self.rows[(row["gate"], row["memory_type"],
                            int(row["bin"]))] = row
+        mems = store.list_fl_memories(namespace=namespace)
         # Admitted memories with their admit bin (novelty usage).
         self.admits = [
-            m for m in store.list_fl_memories(namespace=namespace)
+            m for m in mems
             if m.get("fl_admit_llm_core") == llm_core
             and m.get("fl_admit_bin") is not None]
+        # Mean tokens per injection by memory type (all-time).
+        inj: Dict[str, List[float]] = {}
+        for m in mems:
+            if m.get("llm_core") != llm_core or not m.get("fl_injected"):
+                continue
+            t = inj.setdefault(m.get("memory_type") or "", [0.0, 0.0])
+            t[0] += float(m.get("fl_injected_tokens") or 0)
+            t[1] += float(m.get("fl_injected") or 0)
+        self.tokens_per_injection = {
+            k: (v[0] / v[1] if v[1] else 0.0) for k, v in inj.items()}
+        # Trials of this core: raw count and discounted weight (the
+        # denominator of per-trial rates over discounted counts).
+        clocks = [int(t["core_clock"]) for t in store.list_trial_stats(
+            namespace=namespace) if t["llm_core"] == llm_core]
+        self.trials_raw = float(len(clocks))
+        self.trials_discounted = float(sum(
+            self.gamma ** max(0, self.clock - c) for c in clocks))
 
     def _count(self, row: Dict[str, Any], name: str,
                raw: bool = False) -> float:
@@ -441,6 +482,29 @@ class GateEstimates:
                           "dropped"),
              NOVELTY: ("admitted", "rejected"),
              REDUNDANCY: ("dropped",)}
+
+    def traffic(self, gate: str, memory_type: Optional[str]) -> float:
+        """Items the gate scored for the type in the evidence window
+        (discounted counts; redundancy: kept retrieval candidates of
+        every type, the items it compares)."""
+        if gate == REDUNDANCY:
+            names = ("kept_used", "kept_unused", "kept_not_injected")
+            g, mt = SIMILARITY, None
+        else:
+            names, g, mt = self._SEEN[gate], gate, memory_type
+        totals, _ = self._pool_counts(g, mt, 0.0, BIN_TOP, names,
+                                      raw=not self.cfg.discounted)
+        return sum(totals)
+
+    def pooled(self, gate: str, memory_type: Optional[str], lo: float,
+               hi: float, names: Sequence[str],
+               raw: Optional[bool] = None) -> List[float]:
+        """Counters of a range (discounted unless ``raw``)."""
+        if raw is None:
+            raw = not self.cfg.discounted
+        totals, _ = self._pool_counts(gate, memory_type, lo, hi, names,
+                                      raw=raw)
+        return totals
 
     def seen(self, gate: str, memory_type: Optional[str],
              lo: float = 0.0, hi: float = BIN_TOP) -> float:
@@ -598,12 +662,19 @@ class GenericProposer(Proposer):
         ``min_evidence`` items of the type)."""
         best = None
         total = est.seen(gate, mtype)
+        # Free moves (empty ranges) only on the similarity gate, and no
+        # closer than one step to the lowest score ever seen (Subtask 16
+        # follow-up, known issue 30): an empty range next to the data
+        # is where the next candidate lands.
+        limit = (_free_limit(est, mtype, self.cfg.max_step, self.width)
+                 if gate == SIMILARITY else None)
         for new in edges:
             lo, hi = rng(new)
             bins = est.bins_in(lo, hi)
             if total >= self.cfg.min_evidence and est.seen(
                     gate, mtype, lo, hi) == 0:
-                best = (new, "tighten", _empty_ev(total, lo, hi, bins))
+                if limit is not None and new <= limit + _EPS:
+                    best = (new, "tighten", _empty_ev(total, lo, hi, bins))
                 continue
             u, bins = est.usage(gate, mtype, lo, hi)
             if self._supported_usage(u):
@@ -622,6 +693,190 @@ class GenericProposer(Proposer):
         return None
 
 
+class CostAwareProposer(Proposer):
+    """Saves tokens and lets the guardrail judge quality (Subtask 16
+    follow-up). Per parameter with traffic, at most one candidate:
+
+    * **loosen** when the range one step past the threshold (what it
+      turns away) shows a weighted miss rate whose lower bound exceeds
+      ``max_drop_miss`` (as the generic proposer);
+    * otherwise **tighten** one step when that drops memories that are
+      currently INJECTED (it saves tokens): similarity, the kept and
+      injected candidates of the type in ``[T, T + step)``; novelty, the
+      memories admitted in ``[T - step, T)``. It does NOT need low
+      usage: memories that are used can still displace more valuable
+      ones from the token budget, and the guardrail decides whether
+      quality holds. Ranked by estimated tokens saved per trial x (1 -
+      corrected usage) x (1 - weighted miss rate of their budget cuts);
+    * a **free move** (similarity only) when nothing was ever scored in
+      the range: up to one step below the lowest score the gate has
+      seen for the type, never into the data.
+
+    Redundancy is loosen-only (no token estimate for kept pairs).
+    """
+
+    name = "cost_aware"
+
+    def __init__(self, config: BatchLoopConfig, bin_width: float):
+        self.cfg = config
+        self.width = bin_width
+        self._loosen = GenericProposer(config, bin_width)
+
+    def propose(self, estimates, current_settings, history):
+        """Up to two candidates per parameter, a loosening and a
+        tightening (the framework picks one, by priority and cooldown),
+        so a loosening on cooldown does not hide the tightening."""
+        out = []
+        for param, value in current_settings.items():
+            gate, _core, mt = param
+            for cand in self._candidates(estimates, gate, mt, value):
+                new, direction, ev = cand
+                if abs(new - value) > _EPS:
+                    out.append(Proposal(param, value, new, direction, ev,
+                                        self.name))
+        return out
+
+    def _candidates(self, est: GateEstimates, gate: str, mt: str,
+                    t: float) -> List[tuple]:
+        step = self.cfg.max_step
+        mtype = mt if gate != REDUNDANCY else None
+        out = []
+        # Loosening: misses of what is turned away.
+        if gate == SIMILARITY and t > _EPS:
+            lo = max(0.0, t - step)
+            m, bins = est.miss(gate, mtype, lo, t)
+            if self._loosen._supported_miss(m):
+                out.append((clamp(snap(lo, self.width)), "loosen",
+                            _ev("miss", m, lo, t, bins, est.last_raw)))
+        elif gate == NOVELTY and t < OPEN - _EPS:
+            hi = min(BIN_TOP, t + step)
+            m, bins = est.miss(gate, mtype, t, hi)
+            if self._loosen._supported_miss(m):
+                out.append((looser_value(gate, t, step, self.width),
+                            "loosen",
+                            _ev("miss", m, t, hi, bins, est.last_raw)))
+        elif gate == REDUNDANCY:
+            red = self._loosen._redundancy(est, t, step)
+            return [red] if red else []
+        # Tightening: a free move first (it costs nothing and is applied
+        # with the others); a real tightening once the data is reached.
+        if gate == SIMILARITY:
+            tight = self._free(est, mt, t) or self._tighten_similarity(
+                est, mt, t)
+        else:
+            tight = self._tighten_novelty(est, mt, t)
+        if tight is not None:
+            out.append(tight)
+        return out
+
+    def _rates(self, est, names, gate, mt, lo, hi):
+        """Range counters and the trial count they are per: discounted,
+        or raw when the discounted evidence is below min_evidence."""
+        raw = not self.cfg.discounted
+        c = est.pooled(gate, mt, lo, hi, names, raw=raw)
+        if not raw and sum(c) < self.cfg.min_evidence:
+            raw = True
+            c = est.pooled(gate, mt, lo, hi, names, raw=True)
+        trials = est.trials_raw if raw else est.trials_discounted
+        return c, trials, raw
+
+    def _tighten_similarity(self, est, mt, t):
+        # The move crosses any stretch with no injected candidate (it
+        # drops nothing there) and one step (max_step) into the data.
+        injected_bins = sorted(
+            b for (g, m, b), row in est.rows.items()
+            if g == GATE_RETRIEVAL and m == mt
+            and b * self.width >= t - _EPS
+            and float(row.get("kept_used") or 0)
+            + float(row.get("kept_unused") or 0) > 0)
+        if not injected_bins:
+            return None
+        start = max(t, injected_bins[0] * self.width)
+        t2 = min(1.0, snap(start + self.cfg.max_step, self.width))
+        if t2 <= t + _EPS:
+            return None
+        (used, unused, kni), trials, raw = self._rates(
+            est, ("kept_used", "kept_unused", "kept_not_injected"),
+            SIMILARITY, mt, t, t2)
+        injected = used + unused
+        if injected <= 0 or trials <= 0:
+            return None
+        saved = injected / trials * est.tokens_per_injection.get(mt, 0.0)
+        if saved < max(self.cfg.min_token_saving, _EPS):
+            return None
+        u_est, bins = est.usage(SIMILARITY, mt, t, t2)
+        u = u_est.p or 0.0
+        cut, cut_w = est.pooled(BUDGET, mt, t, t2,
+                                ("dropped", "dropped_then_missed_w"),
+                                raw=raw)
+        m = min(1.0, (cut_w / FL_MICRO) / cut) if cut else 0.0
+        ev = _cost_ev(injected + kni, saved, u, m, t, t2, bins, raw)
+        ev["data_from"] = round(start, 6)
+        return (t2, "tighten", ev)
+
+    def _tighten_novelty(self, est, mt, t):
+        top = BIN_TOP if t >= OPEN - _EPS else t
+        t2 = snap(top - self.cfg.max_step, self.width)
+        if t2 >= top - _EPS:
+            return None
+        bins = est.bins_in(t2, top)
+        mems = [m for m in est.admits
+                if int(m["fl_admit_bin"]) in bins
+                and m.get("fl_admit_memory_type") == mt]
+        tokens = sum(float(m.get("fl_injected_tokens") or 0) for m in mems)
+        if not mems or tokens <= 0 or est.trials_raw <= 0:
+            return None
+        saved = tokens / est.trials_raw
+        if saved < max(self.cfg.min_token_saving, _EPS):
+            return None
+        u = est.usage(NOVELTY, mt, t2, top)[0].p or 0.0
+        return (t2, "tighten", _cost_ev(len(mems), saved, u, 0.0, t2, top,
+                                        bins, True))
+
+    def _free(self, est, mt, t):
+        """Similarity: up to one step below the lowest score ever seen
+        for the type, if that is above ``t`` (the range drops nothing)."""
+        total = est.seen(SIMILARITY, mt)
+        if total < self.cfg.min_evidence:
+            return None
+        target = _free_limit(est, mt, self.cfg.max_step, self.width)
+        if target is None or target <= t + _EPS:
+            return None
+        bins = est.bins_in(t, target)
+        return (target, "tighten", _empty_ev(total, t, target, bins))
+
+
+def _free_limit(est: "GateEstimates", mt: Optional[str], max_step: float,
+                width: float) -> Optional[float]:
+    """The highest similarity threshold a free move may reach for type
+    ``mt``: one step (``max_step``) below the lowest score the gate has
+    ever seen for it, on the bin grid (None: nothing seen)."""
+    seen_bins = [b for (g, m, b), row in est.rows.items()
+                 if g == GATE_RETRIEVAL and (mt is None or m == mt)
+                 and any(float(row.get(n) or 0) for n in
+                         GateEstimates._SEEN[SIMILARITY])]
+    if not seen_bins:
+        return None
+    edge = min(seen_bins) * width - max_step
+    return clamp(round(math.floor(edge / width + _EPS) * width, 6))
+
+
+def _cost_ev(n, saved, usage, miss, lo, hi, bins, raw):
+    r = lambda x: round(float(x), 6)
+    return {"kind": "cost", "n": r(n), "est_tokens_per_trial": r(-saved),
+            "usage": r(usage), "miss": r(miss),
+            "score": r(saved * (1.0 - usage) * (1.0 - miss)),
+            "range": [r(lo), r(hi)],
+            "bins": [bins[0], bins[-1]] if bins else [],
+            "counts": "raw" if raw else "discounted"}
+
+
+def make_proposer(config: BatchLoopConfig, bin_width: float) -> Proposer:
+    if config.proposer == "generic":
+        return GenericProposer(config, bin_width)
+    return CostAwareProposer(config, bin_width)
+
+
 def check_proposal(p: Proposal, config: BatchLoopConfig) -> Optional[str]:
     """Why the framework refuses ``p`` (None when it is acceptable)."""
     gate = p.parameter[0]
@@ -630,7 +885,16 @@ def check_proposal(p: Proposal, config: BatchLoopConfig) -> Optional[str]:
         return "no change"
     if not 0.0 <= p.new_value <= OPEN + _EPS:
         return "out of range"
-    if abs(delta) > config.max_step + 1e-6 and not (
+    free = bool((p.evidence or {}).get("empty"))
+    # A free move drops nothing, so it may span several steps; a cost
+    # tightening's step is counted from where its data starts
+    # (``data_from``: nothing below it was ever injected).
+    data_from = (p.evidence or {}).get("data_from")
+    if data_from is not None:
+        delta_step = p.new_value - max(p.old_value, float(data_from))
+    else:
+        delta_step = delta
+    if not free and abs(delta_step) > config.max_step + 1e-6 and not (
             p.new_value >= OPEN - _EPS
             and abs(delta) <= config.max_step + 0.02):
         return "more than one step"
@@ -642,7 +906,10 @@ def check_proposal(p: Proposal, config: BatchLoopConfig) -> Optional[str]:
     if n < config.min_evidence:
         return f"evidence n={n} < min_evidence"
     if p.direction == "tighten":
-        if ev.get("kind") != "usage" or ev.get("hi") is None or (
+        if ev.get("kind") == "cost":
+            if (ev.get("est_tokens_per_trial") or 0) >= 0:
+                return "a cost tightening must save tokens"
+        elif ev.get("kind") != "usage" or ev.get("hi") is None or (
                 ev["hi"] > config.max_drop_usage):
             return "usage upper bound does not support tightening"
     else:
@@ -656,9 +923,12 @@ def check_proposal(p: Proposal, config: BatchLoopConfig) -> Optional[str]:
 # Guardrail
 # ---------------------------------------------------------------------------
 def guardrail(reference: Sequence[float], post: Sequence[float],
-              config: BatchLoopConfig, seed: int) -> Dict[str, Any]:
+              config: BatchLoopConfig, seed: int,
+              require_gain: bool = False) -> Dict[str, Any]:
     """Bootstrap the difference ``mean(post) - mean(reference)``; accept
-    iff its lower bound at ``guard_level`` is ``>= -epsilon``."""
+    iff its lower bound at ``guard_level`` is ``>= -epsilon``
+    (non-inferiority), or ``>= 0`` with ``require_gain`` (a change that
+    costs tokens must buy quality)."""
     import numpy as np
 
     ref = np.asarray(reference, dtype=float)
@@ -675,7 +945,9 @@ def guardrail(reference: Sequence[float], post: Sequence[float],
             "mean_post": round(float(new.mean()), 6),
             "diff": round(diff, 6), "lower_bound": round(lower, 6),
             "level": config.guard_level, "epsilon": config.epsilon,
-            "accept": bool(lower >= -config.epsilon - 1e-12)}
+            "require_gain": bool(require_gain),
+            "accept": bool(lower >= (0.0 if require_gain
+                                     else -config.epsilon) - 1e-12)}
 
 
 # ---------------------------------------------------------------------------
@@ -699,8 +971,8 @@ class BatchLoop:
         self.cfg = config
         self.fl = fl_config
         self.settings = settings
-        self.proposer = proposer or GenericProposer(config,
-                                                    fl_config.bin_width)
+        self.proposer = proposer or make_proposer(config,
+                                                  fl_config.bin_width)
         self.emit = emit
         self.ns = namespace
 
@@ -750,6 +1022,16 @@ class BatchLoop:
             st = {"version": 0, "batch_index": 0, "pending": None,
                   "cooldowns": {}, "accepted_hashes": []}
         return st
+
+    def _block_tokens(self, rows) -> Optional[float]:
+        """Mean injected block tokens per trial of ``bl_trials`` rows."""
+        vals = []
+        for t in rows:
+            ts = self.store.get_trial_stats(t["run_id"], t["trial_id"],
+                                            namespace=self.ns)
+            if ts is not None:
+                vals.append(float(ts.get("block_tokens") or 0))
+        return round(sum(vals) / len(vals), 3) if vals else None
 
     def _window(self, trials, versions_ok: Callable[[int], bool],
                 max_clock: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -812,11 +1094,26 @@ class BatchLoop:
                 ref = ref[-cfg.ref_window:]
                 guard = guardrail(
                     [t["reward"] for t in ref], [t["reward"] for t in post],
-                    cfg, _seed(cfg.seed, "guard", core, pending["id"]))
+                    cfg, _seed(cfg.seed, "guard", core, pending["id"]),
+                    require_gain=bool(pending.get("require_gain")))
                 guard["proposal_id"] = pending["id"]
+                # Estimated vs realized token change (block tokens per
+                # trial, post window minus reference window).
+                tok_ref = self._block_tokens(ref)
+                tok_post = self._block_tokens(post)
+                guard["tokens_reference"] = tok_ref
+                guard["tokens_post"] = tok_post
+                guard["realized_token_change"] = (
+                    None if tok_ref is None or tok_post is None
+                    else round(tok_post - tok_ref, 3))
+                guard["est_token_change"] = pending.get(
+                    "est_tokens_per_trial")
                 param = tuple(pending["parameter"])
                 if guard["accept"]:
                     status = "accepted"
+                    st.setdefault("rollbacks", {}).pop(_cooldown_key(
+                        tuple(pending["parameter"]),
+                        pending.get("direction")), None)
                     st["accepted_hashes"] = [_settings_hash(cur_keys)]
                     history.append({
                         "kind": "accept", "proposal_id": pending["id"],
@@ -837,8 +1134,13 @@ class BatchLoop:
                     st["version"] = new_version
                     # The restored settings are the accepted ones.
                     st["accepted_hashes"] = list(pending["from_hashes"])
-                    st.setdefault("cooldowns", {})[param_key(param)] = (
-                        bidx + cfg.cooldown)
+                    # Repeated rollbacks of the same parameter and
+                    # direction back off: the cooldown doubles each time.
+                    ckey = _cooldown_key(param, pending.get("direction"))
+                    fails = st.setdefault("rollbacks", {})
+                    fails[ckey] = int(fails.get(ckey, 0)) + 1
+                    st.setdefault("cooldowns", {})[ckey] = (
+                        bidx + cfg.cooldown * 2 ** (fails[ckey] - 1))
                     history.append({
                         "kind": "rollback", "proposal_id": pending["id"],
                         "parameter": list(param),
@@ -850,7 +1152,7 @@ class BatchLoop:
 
         proposals_out: List[Dict[str, Any]] = []
         applied_id = None
-        auto_accepted = None
+        auto_accepted: List[str] = []
         if pending is None:
             est = GateEstimates(self.store, core, self.fl, cfg,
                                 namespace=self.ns)
@@ -875,25 +1177,64 @@ class BatchLoop:
                         current.get(p.parameter, p.old_value)
                         - p.old_value) > _EPS:
                     reason = "old_value is not the current value"
-                if reason is None and cooldowns.get(
-                        param_key(p.parameter), 0) >= bidx:
+                if reason is None and max(
+                        cooldowns.get(param_key(p.parameter), 0),
+                        cooldowns.get(_cooldown_key(
+                            p.parameter, p.direction), 0)) >= bidx:
                     reason = "parameter on cooldown"
+                if reason is None and est.traffic(
+                        p.parameter[0], p.parameter[2]) < cfg.min_traffic:
+                    reason = "no traffic in the evidence window"
                 d = dict(p.to_dict(), id=pid, accepted_by_framework=(
-                    reason is None), reason=reason, selected=False)
+                    reason is None), reason=reason, selected=False,
+                    free=bool((p.evidence or {}).get("empty")))
                 proposals_out.append(d)
                 if reason is None:
                     candidates.append((p, d))
-            if candidates:
+            free = [(p, d) for p, d in candidates if d["free"]]
+            real = [(p, d) for p, d in candidates if not d["free"]]
+            # Free moves drop nothing: apply them all at once, without a
+            # guardrail window and without taking the batch's slot.
+            for p, d in sorted(free, key=lambda c: param_key(
+                    c[0].parameter)):
+                new_version = int(st["version"]) + 1
+                init = self.settings.init_value(*p.parameter)
+                changes[p.parameter] = (
+                    None if abs(p.new_value - init) <= _EPS
+                    else p.new_value)
+                cur_keys = dict(cur_keys)
+                cur_keys[param_key(p.parameter)] = p.new_value
+                new_versions[new_version] = cur_keys
+                st["version"] = new_version
+                # Trials under the settings it replaces still describe
+                # the accepted behavior: they stay in the reference.
+                st["accepted_hashes"].append(_settings_hash(cur_keys))
+                common = {"proposal_id": d["id"],
+                          "parameter": list(p.parameter),
+                          "value": p.new_value, "version": new_version,
+                          "core_clock": clock, "batch_index": bidx}
+                history.append(dict(
+                    common, kind="change", from_value=p.old_value,
+                    direction=p.direction, evidence=p.evidence,
+                    proposer=p.proposer))
+                history.append(dict(common, kind="accept", guardrail=None,
+                                    reason="empty range"))
+                auto_accepted.append(d["id"])
+            if auto_accepted:
+                status = ("applied_empty" if status == "idle"
+                          else status + "+applied_empty")
+            if real:
                 ref_n = len(self._window(
                     trials, lambda v: vhash(v) in st["accepted_hashes"]))
                 if ref_n < cfg.ref_window:
-                    for _, d in candidates:
+                    for _, d in real:
                         d["reason"] = (f"reference window has {ref_n} < "
                                        f"{cfg.ref_window} trials")
-                    status = status if status != "idle" else "warming_up"
+                    if status == "idle":
+                        status = "warming_up"
                 else:
-                    candidates.sort(key=_priority)
-                    p, d = candidates[0]
+                    real.sort(key=_priority)
+                    p, d = real[0]
                     d["selected"] = True
                     applied_id = d["id"]
                     new_version = int(st["version"]) + 1
@@ -913,34 +1254,23 @@ class BatchLoop:
                         "direction": p.direction, "evidence": p.evidence,
                         "proposer": p.proposer, "version": new_version,
                         "core_clock": clock, "batch_index": bidx})
-                    if (p.evidence or {}).get("empty"):
-                        # Drops nothing the gate has ever scored: accept
-                        # at once, no guardrail window.
-                        auto_accepted = applied_id
-                        # Drops nothing, so trials under the settings it
-                        # replaces still describe the accepted behavior:
-                        # they stay in the reference window.
-                        st["accepted_hashes"].append(
-                            _settings_hash(cur_keys))
-                        history.append({
-                            "kind": "accept", "proposal_id": applied_id,
-                            "parameter": list(p.parameter),
-                            "value": p.new_value, "version": new_version,
-                            "guardrail": None, "reason": "empty range",
-                            "core_clock": clock, "batch_index": bidx})
-                        status = ("applied_empty" if status == "idle"
-                                  else status + "+applied_empty")
-                    else:
-                        st["pending"] = {
-                            "id": applied_id,
-                            "parameter": list(p.parameter),
-                            "old_value": p.old_value,
-                            "new_value": p.new_value,
-                            "version": new_version, "applied_clock": clock,
-                            "from_hashes": from_hashes}
-                        status = ("proposed" if status in ("idle",)
-                                  else status + "+proposed")
-            elif status == "idle":
+                    st["pending"] = {
+                        "id": applied_id,
+                        "parameter": list(p.parameter),
+                        "old_value": p.old_value,
+                        "new_value": p.new_value,
+                        "est_tokens_per_trial": (p.evidence or {}).get(
+                            "est_tokens_per_trial"),
+                        "direction": p.direction,
+                        # Cost-aware: a loosening adds tokens, so it must
+                        # show a quality gain, not only non-inferiority.
+                        "require_gain": (cfg.proposer == "cost_aware"
+                                         and p.direction == "loosen"),
+                        "version": new_version, "applied_clock": clock,
+                        "from_hashes": from_hashes}
+                    status = ("proposed" if status in ("idle",)
+                              else status + "+proposed")
+            if not candidates and status == "idle":
                 status = "no_proposal"
 
         self.store.bl_apply(core, st, settings=changes,
@@ -968,6 +1298,14 @@ class BatchLoop:
         return fields
 
 
+def _cooldown_key(param, direction: Optional[str]) -> str:
+    """Cooldowns hold a parameter in ONE direction (a rolled-back
+    loosening does not block the next tightening). Entries written
+    before the follow-up are keyed by the parameter alone and still
+    hold both directions."""
+    return f"{param_key(tuple(param))}|{direction or ''}"
+
+
 def _priority(item):
     """Loosen first (strongest miss evidence first), then tighten (the
     largest move first), ties by parameter key."""
@@ -975,6 +1313,9 @@ def _priority(item):
     ev = p.evidence or {}
     if p.direction == "loosen":
         return (0, -(ev.get("lo") or 0.0), param_key(p.parameter))
+    if ev.get("kind") == "cost":
+        # Most tokens saved per trial (usage / miss weighted) first.
+        return (1, -(ev.get("score") or 0.0), param_key(p.parameter))
     return (1, -abs(p.new_value - p.old_value), param_key(p.parameter))
 
 

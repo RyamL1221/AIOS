@@ -29,10 +29,14 @@ ORACLE_SIM = 0.8
 STEP = 0.1
 
 
-def pm_v1(seed: int, rounds: int = 250, **kw) -> ClosedLoopConfig:
-    return ClosedLoopConfig(
-        seed=seed, n_users=4, n_rounds=rounds, max_inject=10,
-        token_budget=2000,
+def pm_v1(seed: int, users: int = 80, **kw) -> ClosedLoopConfig:
+    """Sessions of 12 interactions, one user after another (as the
+    harness replays pm_v1): conversation memories pile up within a
+    session and displace profile / task context after ~4 turns.
+    Keyword arguments override the planted values."""
+    base = dict(
+        seed=seed, n_users=users, n_rounds=12, user_major=True,
+        max_inject=10, token_budget=2000,
         step_at={"profile": 0.0, "task_context": 0.0, "conversation": 0.0},
         p_high={"profile": 0.9, "task_context": 0.8, "conversation": 0.4},
         p_low={"profile": 0.9, "task_context": 0.8, "conversation": 0.4},
@@ -42,7 +46,22 @@ def pm_v1(seed: int, rounds: int = 250, **kw) -> ClosedLoopConfig:
         conv_max_sim_range=(0.3, 0.9), dup_at=0.95,
         tokens={"profile": 60, "task_context": 130, "conversation": 490},
         gain_by_type={"profile": 0.8, "task_context": 0.8,
-                      "conversation": 0.15}, **kw)
+                      "conversation": 0.15})
+    base.update(kw)
+    return ClosedLoopConfig(**base)
+
+
+def pm_v2(seed: int, users: int = 80) -> ClosedLoopConfig:
+    """Conversation memories ARE needed: useful 80% of the time and
+    worth more than profile / task context, so dropping them costs
+    quality (each one dropped ~0.4 of mean reward)."""
+    return pm_v1(seed, users,
+                 p_high={"profile": 0.9, "task_context": 0.8,
+                         "conversation": 0.8},
+                 p_low={"profile": 0.9, "task_context": 0.8,
+                        "conversation": 0.8},
+                 gain_by_type={"profile": 0.1, "task_context": 0.1,
+                               "conversation": 0.5})
 
 
 def static_reward(seed: int, static) -> float:
@@ -75,14 +94,46 @@ class PilotReproductionTest(unittest.TestCase):
 
 
 class DefaultProposerTest(unittest.TestCase):
+    """The cost-aware proposer (the default)."""
 
     def test_reaches_within_one_step_of_the_oracle(self):
-        res = run_closed_loop(pm_v1(1), BatchLoopConfig(enabled=True),
-                              TUNED)
-        final = res.accepted_trajectory[-1][1]
-        self.assertTrue(drops_conversation(final), final)
-        self.assertLess(static_reward(1, ORACLE)
-                        - st.mean(res.rewards[-200:]), 0.25)
+        for seed in (1, 2, 3):
+            res = run_closed_loop(pm_v1(seed), BatchLoopConfig(enabled=True),
+                                  TUNED)
+            final = res.accepted_trajectory[-1][1]
+            self.assertTrue(drops_conversation(final), (seed, final))
+            self.assertLess(static_reward(seed, ORACLE)
+                            - st.mean(res.rewards[-240:]), 0.25, seed)
+            # Fewer tokens than the tuned settings by far.
+            self.assertLess(st.mean(res.tokens[-240:]), 600, seed)
+            # Each guarded decision records estimated vs realized tokens.
+            guards = [h["guardrail"] for h in res.store.bl_history()
+                      if h["kind"] in ("accept", "rollback")
+                      and h.get("guardrail")]
+            self.assertTrue(guards)
+            for g in guards:
+                self.assertIn("realized_token_change", g)
+                self.assertIn("est_token_change", g)
+
+    def test_keeps_needed_conversation_memories(self):
+        # pm_v2-like: conversation memories carry most of the value.
+        # Tightening that drops the conversation memories that fit the
+        # budget costs quality, so the guardrail rejects it; only
+        # low-ranked ones (which rarely fit) may go.
+        for seed in (1, 2, 3):
+            res = run_closed_loop(pm_v2(seed), BatchLoopConfig(enabled=True),
+                                  TUNED)
+            final = res.accepted_trajectory[-1][1]
+            self.assertLessEqual(final["similarity|conversation"], 0.6,
+                                 (seed, final))
+            hist = res.store.bl_history()
+            deep = [h for h in hist if h["kind"] == "accept"
+                    and h["parameter"][0] == "similarity"
+                    and h["parameter"][2] == "conversation"
+                    and h["value"] > 0.6]
+            self.assertFalse(deep, seed)
+            self.assertTrue([h for h in hist if h["kind"] == "rollback"],
+                            seed)
 
 
 if __name__ == "__main__":

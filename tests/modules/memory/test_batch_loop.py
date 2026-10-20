@@ -58,12 +58,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual((c.batch_size, c.guard_window, c.ref_window,
                           c.epsilon, c.explore_rate, c.cooldown),
                          (20, 40, 80, 0.25, 0.05, 3))
+        self.assertEqual((c.proposer, c.min_traffic, c.min_token_saving),
+                         ("cost_aware", 1.0, 20.0))
         c = BatchLoopConfig.from_config({"gate_learner": {"batch_loop": {
             "enabled": True, "batch_size": 10, "reference_window": 40}}})
         self.assertEqual((c.batch_size, c.ref_window), (10, 40))
         for bad in ({"batch_size": 0}, {"epsilon": -1},
                     {"explore_rate": 1.0}, {"guard_level": 1.0},
-                    {"max_step": 0}, {"enabled": "yes"}, {"nope": 1}):
+                    {"max_step": 0}, {"enabled": "yes"}, {"nope": 1},
+                    {"proposer": "bandit"}, {"min_token_saving": -1}):
             with self.assertRaises(BatchLoopConfigError, msg=bad):
                 BatchLoopConfig.from_config(
                     {"gate_learner": {"batch_loop": bad}})
@@ -367,8 +370,9 @@ class BatchCycleTest(unittest.TestCase):
         self.param = ("similarity", "m", "conversation")
 
     def _loop(self, proposer, **kw):
+        # Scripted rewards, no fast-loop statistics: no traffic gate.
         cfg = _cfg(batch_size=10, guard_window=10, reference_window=10,
-                   cooldown=2, **kw)
+                   cooldown=2, min_traffic=0.0, **kw)
         return BatchLoop(self.store, cfg, self.fl, self.settings,
                          proposer=proposer,
                          emit=lambda **f: self.events.append(f))
@@ -488,3 +492,146 @@ class EpisodeChecksTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Subtask 16 follow-up: cost-aware proposer, free-move batching, traffic
+# ---------------------------------------------------------------------------
+from aios.memory.learner.batch_loop import CostAwareProposer  # noqa: E402
+
+
+class CostAwareProposerTest(unittest.TestCase):
+
+    def setUp(self):
+        self.store = LearnerStore(":memory:")
+        self.fl = FastLoopConfig(enabled=True)
+
+    def _est(self, cfg, tokens=490.0, trials=10.0):
+        est = GateEstimates(self.store, "m", self.fl, cfg)
+        est.tokens_per_injection = {"conversation": tokens}
+        est.trials_raw = est.trials_discounted = trials
+        return est
+
+    def test_tightens_used_memories_when_it_saves_tokens(self):
+        # Conversation memories in [0.5, 0.6) are injected and USED 40%
+        # of the time: the generic rule would never drop them.
+        rows = {b: {"kept_used": 8, "kept_unused": 12}
+                for b in range(25, 35)}
+        _bins(self.store, "m", "retrieval", "conversation", rows)
+        cfg = _cfg(discounted=False)
+        cur = {("similarity", "m", "conversation"): 0.5}
+        self.assertEqual(GenericProposer(cfg, 0.02).propose(
+            self._est(cfg), cur, []), [])
+        p = CostAwareProposer(cfg, 0.02).propose(self._est(cfg), cur, [])
+        tight = [x for x in p if x.direction == "tighten"]
+        self.assertEqual(len(tight), 1)
+        ev = tight[0].evidence
+        self.assertEqual(ev["kind"], "cost")
+        self.assertEqual(tight[0].new_value, 0.6)
+        # 5 bins x 20 injected / 10 trials x 490 tokens.
+        self.assertAlmostEqual(ev["est_tokens_per_trial"], -4900.0)
+        self.assertIsNone(check_proposal(tight[0], cfg))
+        # Too small a saving is not proposed.
+        cfg2 = _cfg(discounted=False, min_token_saving=1e5)
+        self.assertEqual([x for x in CostAwareProposer(cfg2, 0.02).propose(
+            self._est(cfg2), cur, []) if x.direction == "tighten"], [])
+
+    def test_free_move_stops_one_step_below_the_data(self):
+        rows = {b: {"kept_used": 3, "kept_unused": 3} for b in range(25, 35)}
+        _bins(self.store, "m", "retrieval", "conversation", rows)
+        cfg = _cfg(discounted=False)
+        cur = {("similarity", "m", "conversation"): 0.0}
+        p = CostAwareProposer(cfg, 0.02).propose(self._est(cfg), cur, [])
+        free = [x for x in p if (x.evidence or {}).get("empty")]
+        self.assertEqual(len(free), 1)
+        self.assertAlmostEqual(free[0].new_value, 0.4)   # data from 0.5
+        self.assertIsNone(check_proposal(free[0], cfg))  # multi-step ok
+
+    def test_no_free_moves_on_novelty(self):
+        _bins(self.store, "m", "novelty", "profile",
+              {0: {"admitted": 30}})
+        cfg = _cfg(discounted=False)
+        cur = {("novelty", "m", "profile"): 1.01}
+        self.assertEqual(CostAwareProposer(cfg, 0.02).propose(
+            self._est(cfg), cur, []), [])
+
+
+class _Scripted(Proposer):
+    name = "scripted"
+
+    def __init__(self, props):
+        self.props = props
+
+    def propose(self, est, cur, hist):
+        return [Proposal(p, cur[p], new, d, dict(ev), self.name)
+                for p, new, d, ev in self.props
+                if abs(cur[p] - new) > 1e-9]
+
+
+FREE = {"kind": "usage", "n": 100, "p": 0.0, "lo": 0.0, "hi": 0.0,
+        "empty": True}
+COST = {"kind": "cost", "n": 100, "est_tokens_per_trial": -300.0,
+        "score": 300.0}
+MISS = {"kind": "miss", "n": 100, "p": 0.5, "lo": 0.4, "hi": 0.6}
+
+
+class FrameworkFollowUpTest(BatchCycleTest):
+    """Free moves all at once, traffic, direction cooldown + backoff,
+    loosening that must show a gain."""
+
+    def _loop(self, proposer, **kw):
+        cfg = _cfg(batch_size=10, guard_window=10, reference_window=10,
+                   cooldown=2, **dict(dict(min_traffic=0.0), **kw))
+        return BatchLoop(self.store, cfg, self.fl, self.settings,
+                         proposer=proposer,
+                         emit=lambda **f: self.events.append(f))
+
+    def test_all_free_moves_in_one_batch_plus_a_real_change(self):
+        props = [(("similarity", "m", "profile"), 0.3, "tighten", FREE),
+                 (("similarity", "m", "task_context"), 0.3, "tighten", FREE),
+                 (self.param, 0.4, "tighten", COST)]
+        loop = self._loop(_Scripted(props))
+        self._trials(loop, [4.5] * 10, 1)
+        ev = self.events[-1]
+        self.assertEqual(len(ev["accepted_without_guardrail"]), 2)
+        self.assertEqual(ev["applied"], f"m#1#{'similarity|conversation'}")
+        self.assertEqual(ev["settings"]["similarity|profile"], 0.3)
+        self.assertEqual(ev["settings"]["similarity|task_context"], 0.3)
+        self.assertEqual(ev["settings"]["similarity|conversation"], 0.4)
+        self.assertIsNotNone(ev["pending"])
+        # The free moves stay in the reference: the guardrail decides
+        # with a 10-trial reference although the settings changed.
+        self._trials(loop, [4.5] * 10, 11)
+        g = self.events[-1]["guardrail"]
+        self.assertTrue(g["accept"])
+        self.assertEqual(g["est_token_change"], -300.0)
+        self.assertIn("realized_token_change", g)
+
+    def test_no_traffic_is_refused(self):
+        loop = self._loop(_Scripted([(self.param, 0.4, "tighten", COST)]),
+                          min_traffic=1.0)
+        self._trials(loop, [4.5] * 10, 1)
+        self.assertEqual(self.events[-1]["proposals"][0]["reason"],
+                         "no traffic in the evidence window")
+
+    def test_loosening_must_show_a_gain_and_backs_off(self):
+        self.settings.apply("m", {self.param: 0.5}, 0)
+        loop = self._loop(_Scripted([
+            (self.param, 0.4, "loosen", MISS),
+            (self.param, 0.6, "tighten", COST)]))
+        self._trials(loop, [4.0, 4.5] * 5, 1)          # loosen proposed
+        self.assertEqual(self.events[-1]["proposals"][0]["direction"],
+                         "loosen")
+        self._trials(loop, [4.0, 4.5] * 5, 11)         # equal quality
+        g = self.events[-1]["guardrail"]
+        self.assertTrue(g["require_gain"])
+        self.assertFalse(g["accept"])                  # no gain: rollback
+        st = self.store.bl_state("m")
+        key = "similarity|conversation|loosen"
+        self.assertEqual(st["rollbacks"][key], 1)
+        self.assertEqual(st["cooldowns"][key], 2 + 2)
+        # Same batch: the tightening of that parameter is NOT held.
+        self.assertEqual(self.events[-1]["applied"],
+                         "m#2#similarity|conversation")
+        self.assertEqual(self.events[-1]["settings"][
+            "similarity|conversation"], 0.6)

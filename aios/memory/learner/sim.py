@@ -457,6 +457,12 @@ class ClosedLoopConfig:
     # Stored conversation memories per user (the oldest leaves the
     # candidate set beyond this; keeps a long run fast).
     max_conversation: int = 25
+    # Session order: False runs the users round-robin (every user
+    # accumulates memories in parallel, so rewards drift with the trial
+    # index); True runs each user's n_rounds interactions in a row and
+    # then the next user, as the harness does with a dataset (memory
+    # accumulates within a session and starts fresh with each user).
+    user_major: bool = False
     max_inject: int = 8
     tokens: Dict[str, int] = field(default_factory=lambda: {
         "profile": 60, "task_context": 80, "conversation": 120})
@@ -494,6 +500,12 @@ class ClosedLoopResult:
     explore_trials: int
     trials: int
     config: ClosedLoopConfig
+
+
+def _sized_text(memory_id: str, tokens: int) -> str:
+    """Injected text whose fixed-tokenizer length is about ``tokens``
+    (the fast loop measures injected tokens from the text)."""
+    return f"text of {memory_id} " + " ".join(["note"] * max(0, tokens - 6))
 
 
 def run_closed_loop(cfg: ClosedLoopConfig, batch_config, static_config,
@@ -578,8 +590,11 @@ def run_closed_loop(cfg: ClosedLoopConfig, batch_config, static_config,
                   shadow_id=shadow_id,
                   tier="active" if decision == "admit" else None))
 
-    for r in range(cfg.n_rounds):
-        for u in users:
+    order = ([(r, u) for u in users for r in range(cfg.n_rounds)]
+             if cfg.user_major else
+             [(r, u) for r in range(cfg.n_rounds) for u in users])
+    for r, u in order:
+        if True:
             tid = str(trial_no)
             trial_no += 1
             for at, mt, new_step in cfg.change_points:
@@ -630,7 +645,9 @@ def run_closed_loop(cfg: ClosedLoopConfig, batch_config, static_config,
                     injected = injected[:-1]
             block = sum(cfg.tokens[m["type"]] for m in injected)
             push(dict(base_event("injection", u, tid),
-                      injected=[{"id": m["id"], "text": f"text of {m['id']}"}
+                      injected=[{"id": m["id"],
+                                 "text": _sized_text(m["id"],
+                                                     cfg.tokens[m["type"]])}
                                 for m in injected],
                       redundancy_drops=[], redundancy_pairwise=[],
                       memory_block_text="block", memory_block_tokens=block))
