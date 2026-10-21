@@ -585,3 +585,70 @@ ratchet steps, cutting the ratchet's mean loss from -0.311 to -0.210
 and its worst seed from -0.731 to -0.456. The cumulative loss it
 allows is bounded by about 0.35 against the starting settings (at the
 one-sided 90% bound), not by 0.25 per step.
+
+## Second pilot results: gpt-4o (2026-10-20)
+
+Learner variant: cost-aware proposer, free moves batched, miss judge on
+every trial, **cumulative anchor `fixed` with margin 0.35** (chosen by
+the anchor study above). Same pre-registered design and criteria as the
+first pilot (pm_v1 dev, 20 users x 12 interactions, three passes L1-L3
+from T, GPT-5.4 judge); A, T and C are the first pilot's runs
+(`--baseline-tag s16pilot`). Tag `s16pilot2`; report in
+`logs/pilot/s16pilot2/report_gpt-4o.md`. Every pass exited cleanly
+(one restart of L1 from trial 0 after a planned stop at 38 trials; no
+stall, no retry, no kernel left).
+
+| Run | Mean score | At 5.0 | Block tokens | Injected P / T / C |
+|---|---|---|---|---|
+| A | 3.967 | 15% | 1527 | 11 / 36 / 1430 |
+| T | 4.304 | 29% | 1263 | 24 / 78 / 1111 |
+| C | 4.703 | 58% | 204 | 36 / 126 / 0 |
+| L1 | 4.307 | 25% | 1143 | 24 / 78 / 992 |
+| L2 | 4.594 | 40% | 435 | 36 / 126 / 227 |
+| L3 | 4.299 | 41% | 194 | 27 / 126 / 0 |
+
+Paired (95% bootstrap, n = 240): L3 - T -0.006 [-0.135, +0.124];
+L3 - C -0.404 [-0.510, -0.299]; L3 - A +0.332; L2 - T +0.290
+[+0.197, +0.383]; L1 - T +0.003.
+
+**Pre-registered verdicts.** Must 1 (L3 non-inferior to T) PASS;
+Must 2 (fewer block tokens than T: 194 vs 1263) PASS; Target 1 (L3
+within 0.25 of C) **FAIL**; Target 2 (conversation tightened:
+similarity 0.0 -> 0.68, novelty 1.01 -> 0.62) PASS. Must: pass;
+Target: fail.
+
+**Decisions.** 7 guarded decisions and 3 free moves (all three at
+clock 20, similarity 0.0 -> the edge of the data: conversation 0.4,
+profile 0.34, task context 0.38); exploration 32 / 720 trials (0.044).
+
+| Clock | Change | Outcome | Diff vs ref (lower bound) | Anchor lower bound (bar -0.35) | Est. / realized tokens per trial |
+|---|---|---|---|---|---|
+| 100 | novelty conversation 1.01 -> 0.92 | accepted | +0.083 (-0.054) | -0.060 | -456 / -60 |
+| 200 | novelty conversation 0.92 -> 0.82 | accepted | +0.088 (-0.033) | +0.044 | -437 / -277 |
+| 300 | novelty conversation 0.82 -> 0.72 | accepted | +0.263 (+0.171) | +0.369 | -380 / -517 |
+| 400 | similarity conversation 0.4 -> 0.58 | accepted | -0.179 (-0.250) | +0.139 | -240 / -54 |
+| 500 | similarity conversation 0.58 -> 0.68 | accepted | +0.071 (-0.008) | +0.372 | -396 / -106 |
+| 600 | similarity profile 0.34 -> 0.54 | **rolled back** | -1.650 (-1.721) | -1.299 | -36 / -40 |
+| 660 | novelty conversation 0.72 -> 0.62 | accepted | -0.125 (-0.217) | +0.218 | -54 / -2 |
+
+The anchor never decided an outcome (every accepted change also passed
+it; the rolled-back one failed both checks). Estimated token savings
+overstate the realized ones in 5 of 7 decisions (the estimate counts
+injected tokens of the dropped range; the budget then refills part of
+the freed space with other memories).
+
+**Why Target 1 failed.** The clock-600 profile tightening (0.34 ->
+0.54, an estimated 36 tokens per trial) dropped the profile memory
+from 100% of trials to 1.7% and cost -1.6 points while it ran (L3
+trials 120-179; learning-curve blocks 7-9 at 2.98 / 3.10 / 3.22). The
+guardrail rolled it back at its first decision, but the 60 trials
+under it (40-trial window plus the batch wait) account for the whole
+L3 - C gap: outside that window L3 - C = -0.013 [-0.083, +0.059]
+(n = 180) and L3 - T = +0.411 [+0.300, +0.522]; over L3's last 60
+trials (final settings) L3 - C = +0.017 [-0.122, +0.167]. The learner
+found settings as good as the per-type oracle C with fewer tokens than
+C (194 vs 204); the cost is the exploration of one harmful change.
+The cost-aware proposer has no usage requirement for a tightening
+(the guardrail judges quality), so it will try a small-saving
+tightening of a memory type that is used on every trial; DEV_STATUS
+known issue 34.

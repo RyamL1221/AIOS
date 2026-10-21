@@ -125,7 +125,11 @@ no kernel process from the run remains.
     (`docs/HEADROOM.md`; pilot T vs C). A fixed filter, not a gate:
     neither the static thresholds nor the learner can see it as such.
 30. **Free moves walk thresholds to the edge of the observed data
-    (Subtask 16).** A move across a range the gate never scored is
+    (Subtask 16) — MITIGATED (Subtask 16 follow-up).** Free moves are
+    now similarity-only and stop one grid step below the lowest scored
+    item (`_free_limit`, both proposers); in the second pilot the three
+    free moves stopped at 0.34-0.40 and novelty never moved freely.
+    Original note: A move across a range the gate never scored is
     accepted without a guardrail. In the pilot it took novelty for
     profile 1.01 -> 0.02 and task_context 1.01 -> 0.62, just above every
     observed first write (profile max_sim 0.0; task 0.50-0.60). Harmless
@@ -133,7 +137,12 @@ no kernel process from the run remains.
     Needs a bound before the learner is relied on (e.g. keep a margin
     beyond the largest observed score, or require the gate to have seen
     the type's score range); for Subtask 17.
-31. **The generic proposer cannot learn displacement harm (Subtask 16).**
+31. **The generic proposer cannot learn displacement harm (Subtask 16)
+    — ADDRESSED by the cost-aware proposer (Subtask 16 follow-up, the
+    default).** It proposes token-saving tightenings and lets the
+    guardrail judge quality; the second pilot tightened conversation
+    similarity 0.0 -> 0.68 and novelty 1.01 -> 0.62 (`proposer:
+    generic` keeps the limitation). Original note:
     It drops a range only when the memories in it are rarely used
     (usage upper bound <= 0.1). gpt-4o conversation memories are labeled
     used 28-48% of the time (noise-corrected), yet dropping them gains
@@ -142,7 +151,10 @@ no kernel process from the run remains.
     measure. Gate-specific proposers (Subtasks 17-19) need a
     displacement-aware signal (e.g. misses of facts held by memories
     that were kept but not injected).
-32. **The pilot ran without the missing-fact judge (Subtask 16).** The
+32. **The pilot ran without the missing-fact judge (Subtask 16) —
+    RESOLVED.** `scripts/pilot_runs.py` and the smoke learner mode run
+    it on every trial (`--missing-facts all`, gpt-5.4); budget cuts have
+    their own fast-loop bin. Original note: The
     harness default is `--missing-facts off`, so no miss events, hence
     no loosening or displacement evidence. Later pilots should run it.
 33. **A provider call can hang across a laptop sleep (Subtask 16).** The
@@ -150,6 +162,24 @@ no kernel process from the run remains.
     Mitigated in `scripts/pilot_runs.py` by a stall watchdog (stop and
     retry a run after 15 minutes without a finished trial); the kernel
     itself sets no per-call timeout.
+34. **A cost-aware tightening can drop a memory type used on every
+    trial (Subtask 16 follow-up).** The cost-aware proposer has no usage
+    requirement, so it tries small-saving tightenings of profile too: in
+    the second pilot similarity profile 0.34 -> 0.54 (an estimated 36
+    tokens per trial) removed the profile from 98% of trials and cost
+    -1.65 until the guardrail rolled it back 60 trials later. That
+    window is the whole L3 - C gap (-0.40; outside it -0.01). Candidate
+    fixes for Subtask 17: scale `min_token_saving` by the share of
+    trials the range would empty of its type, require a usage bound for
+    a tightening that removes a type's only memory, or end an obviously
+    harmful change early (a sequential guardrail check after 10-20
+    trials).
+35. **Estimated token savings overstate realized ones (Subtask 16
+    follow-up).** In the second pilot 5 of 7 decisions realized less
+    than estimated (e.g. -456 estimated vs -60 realized): the estimate
+    counts the dropped range's injected tokens, but the budget refills
+    part of the space with other memories. Ranking still works
+    (simulator correlation 0.94); the size is not reliable.
 
 ## Plan change (recorded at the start of Subtask 15)
 
@@ -197,7 +227,7 @@ links the subtask's design/report doc.
 | 12 | **Write-path tiers.** Fact typing on write events (observation only); shadow store for rejected writes (LearnerStore schema v2); probation tier (off by default, static/learner modes only) with promotion on use and expiry into shadow; `memory.write_tiers` config; `--probation-pass` smoke run. Mechanism only — no boundary is learned yet, and the defaults change no decision. | done | `docs/WRITE_TIERS.md` |
 | 13 | **Fixed benchmark dataset and agent upsert fix.** Versioned dataset pm_v1 (40 users × 12, gpt-4o, dev/test 20/20, resumable generation) replayed by the harness and the smoke suite; ProfileAgent/TaskAgent update their memory in place (the kernel now dispatches `retrieve_memory_raw`); Mem0 `get_all` uncapped; kernel-mode retrieval ranked by similarity before `k`; `update` / `noop` write events. | done | `docs/BENCHMARK_DATASET.md` |
 | 14 | **Fast loop (per-trial statistics) + Cerebrum test triage.** LearnerStore schema v3 (memory / fact-type / gate-bin / trial statistics, exact and arrival-order-free, discounted copies); `fast_loop.py` update rule + background subscriber + replay; noise-corrected estimators; simulator + simulation tests; checker / smoke `fast_loop` checks. Observation only, off by default. Cerebrum `tests/agents` green with a live-kernel guard. | done | `docs/FAST_LOOP.md` |
-| 16 | **Batch loop with guardrail, rollback, exploration; milestone pilot (gpt-4o).** Per-memory-type static thresholds; headroom on pm_v1 (profile + task only: +0.76 qwen / +0.72 gpt-4o over gates-off); `batch_loop.py` (proposer, framework limits, bootstrap guardrail 40 vs 80 / epsilon 0.25, rollback + cooldown, exploration) and `gate_policy.mode: learner`; schema v4; closed-loop simulator tests; smoke learner mode. Pilot: learner safe (L3 vs T -0.03) but did not learn the oracle's gain (L3 vs C -0.43): Must PASS, Target FAIL. qwen pilot pending review. | done | `docs/BATCH_LOOP.md`, `docs/HEADROOM.md` |
+| 16 | **Batch loop with guardrail, rollback, exploration; milestone pilot (gpt-4o).** Per-memory-type static thresholds; headroom on pm_v1 (profile + task only: +0.76 qwen / +0.72 gpt-4o over gates-off); `batch_loop.py` (proposer, framework limits, bootstrap guardrail 40 vs 80 / epsilon 0.25, rollback + cooldown, exploration) and `gate_policy.mode: learner`; schema v4; closed-loop simulator tests; smoke learner mode. First pilot: learner safe (L3 vs T -0.03) but learned nothing (all free moves). Follow-up: cost-aware proposer, free-move batching, miss judge on, fixed cumulative anchor (margin 0.35); second pilot: L3 vs T -0.01 with 85% fewer block tokens, conversation tightened, L3 vs C -0.40, all of it from one rolled-back profile tightening (outside it -0.01). Must PASS, Target FAIL. qwen pilot pending review. | done | `docs/BATCH_LOOP.md`, `docs/HEADROOM.md` |
 | 15 | **Re-validate the learning signals and the tuned baseline on pm_v1.** Retrieval thresholds logged; usage labeler v2 (memory-specific features; held-out BA vs same-user hard negatives 0.887 / 0.901 / 0.979); missing-fact judge re-measured on pm_v1 (decoy false-relevance 52.5%) and miss weights updated; readable profile labels; decision (g) grids re-derived; session-mode coordinate re-search: similarity 0.0 for all models. | done | `docs/USAGE_LABELER.md`, `docs/MISS_ATTRIBUTION.md`, `docs/TUNED_BASELINE.md` |
 
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
@@ -984,6 +1014,53 @@ user's review of the gpt-4o results.**
   scratch collections dropped.
 - **Config baseline hash** (adds `gate_learner.batch_loop`, off):
   `a43fb26516f7f535c2de549f42a6b13b28efcbd41c96d27cc766f8df9e9145d1`.
+
+**Follow-up (cost-aware proposer, free-move batching, miss signal on,
+cumulative anchor; 2026-10-20).** Details in `docs/BATCH_LOOP.md`
+("Follow-up", "Acceptance rules, precisely", "Anchor study", "Second
+pilot results").
+
+- **Redesign.** `proposer: cost_aware` (default): tightenings that save
+  tokens, ranked by estimated tokens saved per trial (>=
+  `min_token_saving` 20), quality judged by the guardrail; a loosening
+  must show a gain (one-sided 90% lower bound >= 0); per-direction
+  cooldown with backoff; free moves similarity-only, one step below the
+  data, all applied in one batch; no proposal without traffic
+  (`min_traffic`). Budget cuts get their own fast-loop bin; the pilot
+  and smoke learner runs run the missing-fact judge on every trial.
+- **Cumulative anchor** (`anchor: true`, `anchor_update: fixed`,
+  `anchor_epsilon: 0.35`): every change must also be non-inferior to a
+  fixed window of trials under the starting settings (<= 160, frozen at
+  the first guarded change). The only variant of the anchor study
+  meeting all three adoption conditions (pm_v1 oracle in 18 / 20 seeds
+  within 720 trials; pm_v2 worst seed -0.283; false rollbacks 0.135);
+  `best_mean` (0.359) and `significant` (0.252) failed on false
+  rollbacks, `fixed` with margin 0.25 on pm_v2 (-0.313).
+- **Simulation (20 seeds, pm_v1 pattern).** Cost-aware reaches the
+  oracle in 20 / 20 seeds (median 460 trials; generic 0 / 20); L - T
+  +0.665, L - C -0.035; estimated vs realized tokens correlation 0.94.
+- **Second pilot (gpt-4o, `s16pilot2`, same pre-registered criteria;
+  A / T / C reused).** L1 / L2 / L3 4.307 / 4.594 / 4.299; L3 - T
+  -0.006 [-0.135, +0.124]; L3 - C -0.404 [-0.510, -0.299]; L3 block
+  tokens 194 (T 1263, C 204). Must: PASS (non-inferior; 85% fewer
+  block tokens). Target: FAIL (not within 0.25 of C; conversation
+  tightened: PASS). 7 guarded decisions (6 accepted, 1 rolled back),
+  3 free moves. The rolled-back profile tightening (0.34 -> 0.54)
+  removed the profile and cost -1.65 for 60 trials, the whole L3 - C
+  gap: outside that window L3 - C -0.013 [-0.083, +0.059], L3 - T
+  +0.411 (known issue 34). **The qwen2.5:7b pilot remains pending the
+  user's review.**
+- **Verification at the follow-up close.** AIOS unit suite 838
+  passed, 24 skipped (both goldens unchanged); Cerebrum `tests/agents`
+  387 passed, 2 skipped, 6 xfailed (Cerebrum unchanged since
+  `776d2a6`). Smoke (all five modes, learner with the missing-fact
+  judge) + probation on pm_v1 dev: **OVERALL: PASS**
+  (`logs/smoke/20261020_223313`); the learner run made 3 batches, 4
+  changes, 0 rollbacks, 1 exploring trial, history equal to a replay.
+  Config restored to the baseline hash below after every run; no
+  kernel left; scratch collections dropped.
+- **Config baseline hash** (adds the cost-aware keys and the anchor
+  keys): `aaf12ad51c14a5c6bda78838333f94cd30f94b7da375a8cd3288473d5eabfb13`.
 
 **Guardrail defaults changed (review decision).** The batch-loop
 guardrail defaults are now `guard_window` 40, `reference_window` 80,
