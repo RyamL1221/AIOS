@@ -637,17 +637,24 @@ overstate the realized ones in 5 of 7 decisions (the estimate counts
 injected tokens of the dropped range; the budget then refills part of
 the freed space with other memories).
 
+The verdicts above are the pre-registered ones and stand as recorded
+(Must: PASS; Target: FAIL). The comparisons below that exclude the
+profile window or keep only L3's last 60 trials are **post-hoc
+analyses**, chosen after seeing the results; they explain the failure
+and do not change any verdict. The next pilot (`s16pilot3`) uses the
+same pre-registered criteria, unchanged.
+
 **Why Target 1 failed.** The clock-600 profile tightening (0.34 ->
 0.54, an estimated 36 tokens per trial) dropped the profile memory
 from 100% of trials to 1.7% and cost -1.6 points while it ran (L3
 trials 120-179; learning-curve blocks 7-9 at 2.98 / 3.10 / 3.22). The
 guardrail rolled it back at its first decision, but the 60 trials
 under it (40-trial window plus the batch wait) account for the whole
-L3 - C gap: outside that window L3 - C = -0.013 [-0.083, +0.059]
-(n = 180) and L3 - T = +0.411 [+0.300, +0.522]; over L3's last 60
-trials (final settings) L3 - C = +0.017 [-0.122, +0.167]. The learner
+L3 - C gap. Post-hoc: outside that window L3 - C = -0.013 [-0.083, +0.059]
+(n = 180) and L3 - T = +0.411 [+0.300, +0.522]; post-hoc, over L3's
+last 60 trials (final settings) L3 - C = +0.017 [-0.122, +0.167]. The learner
 found settings as good as the per-type oracle C with fewer tokens than
-C (194 vs 204); the cost is the exploration of one harmful change.
+C (194 vs 204) (post-hoc reading); the cost is the exploration of one harmful change.
 The cost-aware proposer has no usage requirement for a tightening
 (the guardrail judges quality), so it will try a small-saving
 tightening of a memory type that is used on every trial; DEV_STATUS

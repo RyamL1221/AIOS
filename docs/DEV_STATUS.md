@@ -168,7 +168,7 @@ no kernel process from the run remains.
     the second pilot similarity profile 0.34 -> 0.54 (an estimated 36
     tokens per trial) removed the profile from 98% of trials and cost
     -1.65 until the guardrail rolled it back 60 trials later. That
-    window is the whole L3 - C gap (-0.40; outside it -0.01). Candidate
+    window is the whole L3 - C gap (-0.40; post-hoc, outside it -0.01). Candidate
     fixes for Subtask 17: scale `min_token_saving` by the share of
     trials the range would empty of its type, require a usage bound for
     a tightening that removes a type's only memory, or end an obviously
@@ -227,7 +227,7 @@ links the subtask's design/report doc.
 | 12 | **Write-path tiers.** Fact typing on write events (observation only); shadow store for rejected writes (LearnerStore schema v2); probation tier (off by default, static/learner modes only) with promotion on use and expiry into shadow; `memory.write_tiers` config; `--probation-pass` smoke run. Mechanism only — no boundary is learned yet, and the defaults change no decision. | done | `docs/WRITE_TIERS.md` |
 | 13 | **Fixed benchmark dataset and agent upsert fix.** Versioned dataset pm_v1 (40 users × 12, gpt-4o, dev/test 20/20, resumable generation) replayed by the harness and the smoke suite; ProfileAgent/TaskAgent update their memory in place (the kernel now dispatches `retrieve_memory_raw`); Mem0 `get_all` uncapped; kernel-mode retrieval ranked by similarity before `k`; `update` / `noop` write events. | done | `docs/BENCHMARK_DATASET.md` |
 | 14 | **Fast loop (per-trial statistics) + Cerebrum test triage.** LearnerStore schema v3 (memory / fact-type / gate-bin / trial statistics, exact and arrival-order-free, discounted copies); `fast_loop.py` update rule + background subscriber + replay; noise-corrected estimators; simulator + simulation tests; checker / smoke `fast_loop` checks. Observation only, off by default. Cerebrum `tests/agents` green with a live-kernel guard. | done | `docs/FAST_LOOP.md` |
-| 16 | **Batch loop with guardrail, rollback, exploration; milestone pilot (gpt-4o).** Per-memory-type static thresholds; headroom on pm_v1 (profile + task only: +0.76 qwen / +0.72 gpt-4o over gates-off); `batch_loop.py` (proposer, framework limits, bootstrap guardrail 40 vs 80 / epsilon 0.25, rollback + cooldown, exploration) and `gate_policy.mode: learner`; schema v4; closed-loop simulator tests; smoke learner mode. First pilot: learner safe (L3 vs T -0.03) but learned nothing (all free moves). Follow-up: cost-aware proposer, free-move batching, miss judge on, fixed cumulative anchor (margin 0.35); second pilot: L3 vs T -0.01 with 85% fewer block tokens, conversation tightened, L3 vs C -0.40, all of it from one rolled-back profile tightening (outside it -0.01). Must PASS, Target FAIL. qwen pilot pending review. | done | `docs/BATCH_LOOP.md`, `docs/HEADROOM.md` |
+| 16 | **Batch loop with guardrail, rollback, exploration; milestone pilot (gpt-4o).** Per-memory-type static thresholds; headroom on pm_v1 (profile + task only: +0.76 qwen / +0.72 gpt-4o over gates-off); `batch_loop.py` (proposer, framework limits, bootstrap guardrail 40 vs 80 / epsilon 0.25, rollback + cooldown, exploration) and `gate_policy.mode: learner`; schema v4; closed-loop simulator tests; smoke learner mode. First pilot: learner safe (L3 vs T -0.03) but learned nothing (all free moves). Follow-up: cost-aware proposer, free-move batching, miss judge on, fixed cumulative anchor (margin 0.35); second pilot: L3 vs T -0.01 with 85% fewer block tokens, conversation tightened, L3 vs C -0.40, all of it from one rolled-back profile tightening (post-hoc: outside it -0.01). Must PASS, Target FAIL. qwen pilot pending review. | done | `docs/BATCH_LOOP.md`, `docs/HEADROOM.md` |
 | 15 | **Re-validate the learning signals and the tuned baseline on pm_v1.** Retrieval thresholds logged; usage labeler v2 (memory-specific features; held-out BA vs same-user hard negatives 0.887 / 0.901 / 0.979); missing-fact judge re-measured on pm_v1 (decoy false-relevance 52.5%) and miss weights updated; readable profile labels; decision (g) grids re-derived; session-mode coordinate re-search: similarity 0.0 for all models. | done | `docs/USAGE_LABELER.md`, `docs/MISS_ATTRIBUTION.md`, `docs/TUNED_BASELINE.md` |
 
 ### Per-subtask detail (status / commits / tests / known-or-deferred)
@@ -1047,8 +1047,10 @@ pilot results").
   tightened: PASS). 7 guarded decisions (6 accepted, 1 rolled back),
   3 free moves. The rolled-back profile tightening (0.34 -> 0.54)
   removed the profile and cost -1.65 for 60 trials, the whole L3 - C
-  gap: outside that window L3 - C -0.013 [-0.083, +0.059], L3 - T
-  +0.411 (known issue 34). **The qwen2.5:7b pilot remains pending the
+  gap: post-hoc (not pre-registered), outside that window L3 - C
+  -0.013 [-0.083, +0.059], L3 - T +0.411 (known issue 34). The
+  pre-registered verdicts stand as recorded; `s16pilot3` uses the same
+  criteria, unchanged. **The qwen2.5:7b pilot remains pending the
   user's review.**
 - **Verification at the follow-up close.** AIOS unit suite 838
   passed, 24 skipped (both goldens unchanged); Cerebrum `tests/agents`

@@ -136,5 +136,58 @@ class DefaultProposerTest(unittest.TestCase):
                             seed)
 
 
+def always_used(seed: int, users: int = 40, **kw) -> ClosedLoopConfig:
+    """Known issue 34 (second pilot): profile and task context are used
+    on nearly every trial, cheap (90 / 130 tokens) and essential
+    (removing the profile costs 1.2 of reward), with scores in a narrow
+    band one similarity step can cross. A cost-aware tightening saves
+    only tens of tokens per trial and removes the type."""
+    base = dict(
+        conversation_writes=False, token_budget=None,
+        p_high={"profile": 0.97, "task_context": 0.9,
+                "conversation": 0.4},
+        p_low={"profile": 0.97, "task_context": 0.9, "conversation": 0.4},
+        base_sim_range={"profile": (0.3, 0.38),
+                        "task_context": (0.3, 0.38),
+                        "conversation": (0.5, 0.7)},
+        gain_by_type={"profile": 1.2, "task_context": 0.8,
+                      "conversation": 0.15},
+        tokens={"profile": 90, "task_context": 130, "conversation": 490})
+    base.update(kw)
+    return pm_v1(seed, users, **base)
+
+
+def harmful_exposures(res, memory_type: str):
+    """Non-exploration trials run under each rolled-back tightening of
+    ``memory_type`` (the harm the guardrail let through before it
+    decided)."""
+    hist = res.store.bl_history()
+    rolled = {h["proposal_id"] for h in hist if h["kind"] == "rollback"}
+    trials = res.store.bl_trials("sim-model")
+    out = []
+    for h in hist:
+        if (h["kind"] == "change" and h["proposal_id"] in rolled
+                and h["parameter"][2] == memory_type
+                and h.get("direction") == "tighten"):
+            out.append(sum(1 for t in trials if not t["explore"]
+                           and t["settings_version"] == h["version"]))
+    return out
+
+
+class AlwaysUsedTypeTest(unittest.TestCase):
+    """A tightening that removes an always-used, essential type must not
+    run for a full guardrail window, nor be retried after rollback."""
+
+    def test_harmful_removal_is_short_and_not_repeated(self):
+        for seed in range(5):
+            res = run_closed_loop(always_used(seed),
+                                  BatchLoopConfig(enabled=True), TUNED)
+            for mt in ("profile", "task_context"):
+                exp = harmful_exposures(res, mt)
+                self.assertLessEqual(len(exp), 1, (seed, mt, exp))
+                self.assertTrue(all(n <= 20 for n in exp),
+                                (seed, mt, exp))
+
+
 if __name__ == "__main__":
     unittest.main()
