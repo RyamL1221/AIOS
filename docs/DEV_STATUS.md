@@ -1079,7 +1079,11 @@ pilot results").
   "Follow-up 2". New config baseline hash:
   `a004031e28c203d9fb1ce9cad56e04b63fcc4b3830d3bf93dcbb0c63937a384e`.
   The live run (`s16pilot3`, gpt-4o learner, same pre-registered
-  criteria) awaits approval.
+  criteria) awaits approval. Verification: AIOS unit suite 851 passed, 24
+  skipped (goldens unchanged); Cerebrum `tests/agents` 387 passed, 2
+  skipped, 6 xfailed; smoke + probation + learner with misses
+  **OVERALL: PASS** (`logs/smoke/20261021_153754`); config at the hash
+  above, no kernel left, scratch collections dropped.
 
 **Guardrail defaults changed (review decision).** The batch-loop
 guardrail defaults are now `guard_window` 40, `reference_window` 80,
