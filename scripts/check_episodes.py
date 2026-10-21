@@ -77,7 +77,8 @@ _GATED_MODES = ("static", "linucb", "learner")
 _BATCH_STATUSES = tuple(
     base + suffix
     for base in ("idle", "waiting", "warming_up", "no_proposal",
-                 "proposed", "applied_empty", "accepted", "rolled_back")
+                 "proposed", "applied_empty", "accepted", "rolled_back",
+                 "rolled_back_early")
     for suffix in ("", "+proposed", "+applied_empty"))
 _SETTINGS_KEYS = tuple(
     f"{g}|{mt}" for g in ("similarity", "novelty")

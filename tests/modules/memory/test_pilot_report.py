@@ -153,3 +153,34 @@ class AnchorColumnTest(unittest.TestCase):
                    "target_2_conversation_tightened")}}
         rep["verdicts"].update(must=False, target=False)
         self.assertIn("| -0.3 (-0.35) |", pr.format_markdown(rep))
+
+
+class EarlyOutcomeTest(unittest.TestCase):
+    """An early rollback is reported as such in the trajectory."""
+
+    def test_early_outcome(self):
+        d = tempfile.mkdtemp(prefix="pilot_early_")
+        try:
+            path = os.path.join(d, "s.sqlite")
+            store = LearnerStore(path)
+            store.bl_apply("m", {"version": 1}, settings={}, versions={},
+                           history=[
+                               {"kind": "change", "proposal_id": "p",
+                                "parameter": ["similarity", "m",
+                                              "profile"],
+                                "from_value": 0.34, "value": 0.54,
+                                "direction": "tighten", "evidence": {},
+                                "version": 1, "core_clock": 600,
+                                "batch_index": 30},
+                               {"kind": "rollback", "proposal_id": "p",
+                                "parameter": ["similarity", "m",
+                                              "profile"],
+                                "value": 0.34, "version": 2,
+                                "guardrail": {"early": True},
+                                "core_clock": 610, "batch_index": 31}])
+            store.close()
+            t = pr.settings_trajectory(path, "m")
+            self.assertEqual(t["guarded_changes"][0]["outcome"],
+                             "rolled back early")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)

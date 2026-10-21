@@ -103,6 +103,8 @@ def settings_trajectory(sidecar: str, model: str) -> Dict[str, Any]:
                "evidence": h.get("evidence"),
                "outcome": (None if o is None else
                            "accepted" if o["kind"] == "accept"
+                           else "rolled back early"
+                           if (o.get("guardrail") or {}).get("early")
                            else "rolled back"),
                "guardrail": (o or {}).get("guardrail")}
         if (h.get("evidence") or {}).get("empty"):

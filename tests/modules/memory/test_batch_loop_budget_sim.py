@@ -139,16 +139,17 @@ class DefaultProposerTest(unittest.TestCase):
 def always_used(seed: int, users: int = 40, **kw) -> ClosedLoopConfig:
     """Known issue 34 (second pilot): profile and task context are used
     on nearly every trial, cheap (90 / 130 tokens) and essential
-    (removing the profile costs 1.2 of reward), with scores in a narrow
-    band one similarity step can cross. A cost-aware tightening saves
-    only tens of tokens per trial and removes the type."""
+    (removing the profile costs ~1.0 of reward), with scores in a
+    narrow band (0.44-0.50, low noise) that one similarity step crosses,
+    as the gpt-4o profile scores did. A cost-aware tightening saves
+    under 150 tokens per trial and removes ~90% of the type."""
     base = dict(
-        conversation_writes=False, token_budget=None,
+        conversation_writes=False, token_budget=None, sim_noise=0.015,
         p_high={"profile": 0.97, "task_context": 0.9,
                 "conversation": 0.4},
         p_low={"profile": 0.97, "task_context": 0.9, "conversation": 0.4},
-        base_sim_range={"profile": (0.3, 0.38),
-                        "task_context": (0.3, 0.38),
+        base_sim_range={"profile": (0.44, 0.5),
+                        "task_context": (0.44, 0.5),
                         "conversation": (0.5, 0.7)},
         gain_by_type={"profile": 1.2, "task_context": 0.8,
                       "conversation": 0.15},

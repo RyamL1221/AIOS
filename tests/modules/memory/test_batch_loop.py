@@ -63,6 +63,11 @@ class ConfigTest(unittest.TestCase):
         # The anchor variant chosen by the anchor study.
         self.assertEqual((c.anchor, c.anchor_update, c.anchor_epsilon),
                          (True, "fixed", 0.35))
+        # The removal guard and early stop chosen by their study.
+        self.assertEqual((c.removal_guard, c.removal_share,
+                          c.removal_min_saving, c.early_stop_trials,
+                          c.early_stop_margin),
+                         ("cost_benefit", 0.5, 150.0, 10, 1.0))
         c = BatchLoopConfig.from_config({"gate_learner": {"batch_loop": {
             "anchor_epsilon": None}}})
         self.assertIsNone(c.anchor_epsilon)
@@ -378,6 +383,9 @@ class BatchCycleTest(unittest.TestCase):
 
     def _loop(self, proposer, **kw):
         # Scripted rewards, no fast-loop statistics: no traffic gate.
+        # The early stop is off unless a test turns it on (its check at
+        # 10 trials would coincide with these 10-trial windows).
+        kw.setdefault("early_stop_trials", 0)
         cfg = _cfg(batch_size=10, guard_window=10, reference_window=10,
                    cooldown=2, min_traffic=0.0, **kw)
         return BatchLoop(self.store, cfg, self.fl, self.settings,
@@ -595,7 +603,8 @@ class FrameworkFollowUpTest(BatchCycleTest):
 
     def _loop(self, proposer, **kw):
         cfg = _cfg(batch_size=10, guard_window=10, reference_window=10,
-                   cooldown=2, **dict(dict(min_traffic=0.0), **kw))
+                   cooldown=2, **dict(dict(min_traffic=0.0,
+                                           early_stop_trials=0), **kw))
         return BatchLoop(self.store, cfg, self.fl, self.settings,
                          proposer=proposer,
                          emit=lambda **f: self.events.append(f))
@@ -659,7 +668,10 @@ class StepRoundingTest(unittest.TestCase):
     def test_novelty_from_an_off_grid_threshold(self):
         store = LearnerStore(":memory:")
         fl = FastLoopConfig(enabled=True)
-        cfg = _cfg(discounted=False, min_token_saving=0.0, min_evidence=1)
+        # One memory: removing it is a full removal, which the removal
+        # guard refuses; this test is about the step only.
+        cfg = _cfg(discounted=False, min_token_saving=0.0, min_evidence=1,
+                   removal_guard="off")
         est = GateEstimates(store, "m", fl, cfg)
         est.admits = [{"fl_admit_bin": 45, "fl_admit_memory_type":
                        "conversation", "fl_injected_tokens": 500,
@@ -681,6 +693,7 @@ class AnchorTest(BatchCycleTest):
     def _loop(self, proposer, **kw):
         # The anchor margin = epsilon unless a test sets its own.
         kw.setdefault("anchor_epsilon", None)
+        kw.setdefault("early_stop_trials", 0)
         cfg = _cfg(batch_size=10, guard_window=10, reference_window=10,
                    cooldown=2, min_traffic=0.0, **kw)
         return BatchLoop(self.store, cfg, self.fl, self.settings,
@@ -862,3 +875,118 @@ class FixedAnchorTest(AnchorTest):
         self.assertEqual(g2["epsilon"], 0.25)
         self.assertTrue(g2["anchor"]["accept"])
         self.assertTrue(g2["accept"])
+
+
+# ---------------------------------------------------------------------------
+# Subtask 16 follow-up 2: removal guard and early stop (known issue 34)
+# ---------------------------------------------------------------------------
+def _cost(saving, share, usage_hi):
+    return {"kind": "cost", "n": 100, "est_tokens_per_trial": -saving,
+            "score": saving, "removal_share": share,
+            "type_usage_hi": usage_hi}
+
+
+class RemovalGuardTest(unittest.TestCase):
+    """A tightening that removes most of a type's injected items needs a
+    large saving (cost_benefit) or a low usage bound."""
+
+    P = ("similarity", "m", "profile")
+
+    def _check(self, guard, ev):
+        from aios.memory.learner.batch_loop import check_proposal
+        return check_proposal(Proposal(self.P, 0.34, 0.44, "tighten", ev,
+                                       "cost_aware"),
+                              _cfg(removal_guard=guard))
+
+    def test_the_pilot_profile_move_is_refused(self):
+        ev = _cost(36.0, 0.98, 1.0)                # s16pilot2 clock 600
+        self.assertIsNone(self._check("off", ev))
+        self.assertIn("removes 98%", self._check("cost_benefit", ev))
+        self.assertIsNotNone(self._check("usage_only", ev))
+
+    def test_a_large_saving_passes_cost_benefit_only(self):
+        ev = _cost(1000.0, 0.9, 0.6)               # conversation moves
+        self.assertIsNone(self._check("cost_benefit", ev))
+        self.assertIsNotNone(self._check("usage_only", ev))
+
+    def test_low_usage_or_small_share_passes(self):
+        self.assertIsNone(self._check("cost_benefit", _cost(36, 0.9, 0.05)))
+        self.assertIsNone(self._check("usage_only", _cost(36, 0.9, 0.05)))
+        self.assertIsNone(self._check("cost_benefit", _cost(36, 0.4, 1.0)))
+        self.assertIsNone(self._check("cost_benefit", _cost(36, None, 1.0)))
+
+    def test_config(self):
+        c = BatchLoopConfig.from_config({"gate_learner": {"batch_loop": {
+            "removal_guard": "usage_only", "removal_share": 0.6,
+            "removal_min_saving": 200, "early_stop_trials": 10,
+            "early_stop_margin": 0.8}}})
+        self.assertEqual((c.removal_guard, c.removal_share,
+                          c.removal_min_saving, c.early_stop_trials,
+                          c.early_stop_margin),
+                         ("usage_only", 0.6, 200.0, 10, 0.8))
+        for bad in ({"removal_guard": "strict"}, {"removal_share": 1.5},
+                    {"removal_min_saving": -1}, {"early_stop_trials": -1},
+                    {"early_stop_margin": -0.1}):
+            with self.assertRaises(BatchLoopConfigError, msg=bad):
+                BatchLoopConfig.from_config(
+                    {"gate_learner": {"batch_loop": bad}})
+
+
+class EarlyStopTest(BatchCycleTest):
+    """After ``early_stop_trials`` trials a severely harmful change is
+    rolled back at once; a mild one runs to its normal decision."""
+
+    def test_severe_harm_is_rolled_back_early(self):
+        loop = self._loop(_Fixed(self.param, 0.4), early_stop_trials=5,
+                          early_stop_margin=1.0)
+        before = self.settings.as_keys("m")
+        self._trials(loop, [4.5, 4.6] * 5, 1)          # propose at 10
+        self._trials(loop, [3.0] * 5, 11)              # severe, 5 trials
+        ev = self.events[-1]
+        self.assertEqual(ev["status"], "rolled_back_early")
+        self.assertEqual(ev["core_clock"], 15)
+        self.assertTrue(ev["guardrail"]["early"])
+        self.assertFalse(ev["guardrail"]["accept"])
+        self.assertEqual(ev["guardrail"]["n_post"], 5)
+        self.assertEqual(ev["guardrail"]["epsilon"], 1.0)
+        self.assertEqual(self.settings.as_keys("m"), before)
+        kinds = [h["kind"] for h in self.store.bl_history("m")]
+        self.assertEqual(kinds, ["init", "change", "rollback"])
+        # Held like a normal rollback.
+        self.assertEqual(self.store.bl_state("m")["cooldowns"],
+                         {"similarity|conversation|tighten": 4})
+
+    def test_mild_harm_runs_to_the_normal_decision(self):
+        loop = self._loop(_Fixed(self.param, 0.4), early_stop_trials=5,
+                          early_stop_margin=1.0)
+        self._trials(loop, [4.5, 4.6] * 5, 1)
+        self._trials(loop, [4.0, 4.1] * 5, 11)         # -0.5: not severe
+        statuses = [e["status"] for e in self.events]
+        self.assertNotIn("rolled_back_early", statuses)
+        self.assertEqual(statuses[-1], "rolled_back")  # normal, at 20
+        self.assertEqual(self.events[-1]["guardrail"]["n_post"], 10)
+        self.assertTrue(self.store.bl_state("m")["pending"] is None)
+
+    def test_checked_once_and_off_by_default(self):
+        loop = self._loop(_Fixed(self.param, 0.4), early_stop_trials=5)
+        self._trials(loop, [4.5, 4.6] * 5, 1)
+        self._trials(loop, [4.4, 4.6] * 3, 11)
+        self.assertTrue(self.store.bl_state("m")["pending"]["early_checked"])
+        n = len(self.events)
+        self._trials(loop, [3.0] * 3, 17)    # bad later: not re-checked
+        self.assertEqual(len(self.events), n)
+        self.setUp()
+        loop = self._loop(_Fixed(self.param, 0.4), early_stop_trials=0)
+        self._trials(loop, [4.5, 4.6] * 5, 1)
+        self._trials(loop, [3.0] * 9, 11)
+        self.assertNotIn("rolled_back_early",
+                         [e["status"] for e in self.events])
+
+    def test_checker_accepts_an_early_rollback(self):
+        from scripts.check_episodes import _check_batch_events
+        loop = self._loop(_Fixed(self.param, 0.4), early_stop_trials=5)
+        self._trials(loop, [4.5, 4.6] * 5, 1)
+        self._trials(loop, [3.0] * 5, 11)
+        evs = [dict(e, event="batch") for e in self.events]
+        ok, msg = _check_batch_events(evs, "learner")
+        self.assertTrue(ok, msg)

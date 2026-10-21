@@ -174,6 +174,12 @@ no kernel process from the run remains.
     a tightening that removes a type's only memory, or end an obviously
     harmful change early (a sequential guardrail check after 10-20
     trials).
+    **Addressed in the simulator (follow-up 2, 2026-10-21):** removal
+    guard `cost_benefit` (150 tokens) + early stop (10 trials, margin
+    1.0), both default; the always-used pattern goes from 0 / 20 seeds
+    to 19 / 20 with pm_v1 / pm_v2 / false rollbacks unchanged or better
+    (`docs/BATCH_LOOP.md` "Follow-up 2"). Live confirmation pending
+    (`s16pilot3`).
 35. **Estimated token savings overstate realized ones (Subtask 16
     follow-up).** In the second pilot 5 of 7 decisions realized less
     than estimated (e.g. -456 estimated vs -60 realized): the estimate
@@ -1063,6 +1069,17 @@ pilot results").
   kernel left; scratch collections dropped.
 - **Config baseline hash** (adds the cost-aware keys and the anchor
   keys): `aaf12ad51c14a5c6bda78838333f94cd30f94b7da375a8cd3288473d5eabfb13`.
+- **Follow-up 2 (removal guard + early stop; known issue 34).**
+  `removal_guard: cost_benefit` (`removal_share` 0.5,
+  `removal_min_saving` 150) and `early_stop_trials` 10 /
+  `early_stop_margin` 1.0, chosen by a five-condition simulation study
+  (the only passing variants: (a) cost-benefit alone and with (b);
+  usage-only never reaches the pm_v1 oracle; early stop alone leaves
+  the always-used trap at 0 / 20 seeds). Table in `docs/BATCH_LOOP.md`
+  "Follow-up 2". New config baseline hash:
+  `a004031e28c203d9fb1ce9cad56e04b63fcc4b3830d3bf93dcbb0c63937a384e`.
+  The live run (`s16pilot3`, gpt-4o learner, same pre-registered
+  criteria) awaits approval.
 
 **Guardrail defaults changed (review decision).** The batch-loop
 guardrail defaults are now `guard_window` 40, `reference_window` 80,

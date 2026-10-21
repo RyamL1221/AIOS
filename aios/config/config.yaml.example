@@ -191,6 +191,19 @@ memory:
       anchor: true
       anchor_update: "fixed"
       anchor_epsilon: 0.35
+      # Removal guard (known issue 34): a cost-aware tightening that
+      # drops more than removal_share of a memory type's injected items
+      # needs >= removal_min_saving tokens per trial saved, or the
+      # type's usage upper bound <= max_drop_usage (cost_benefit);
+      # usage_only: the usage bound only; off. Early stop: after
+      # early_stop_trials trials under a change (0 = off), roll it back
+      # if the lower bound of post - reference < -early_stop_margin.
+      # Chosen by the removal-guard study (docs/BATCH_LOOP.md).
+      removal_guard: "cost_benefit"
+      removal_share: 0.5
+      removal_min_saving: 150.0
+      early_stop_trials: 10
+      early_stop_margin: 1.0
 
   # Write-path tiers (Subtask 12). MECHANISM ONLY: with these defaults no
   # gate decision, stored memory, prompt or injected content changes.

@@ -659,3 +659,89 @@ The cost-aware proposer has no usage requirement for a tightening
 (the guardrail judges quality), so it will try a small-saving
 tightening of a memory type that is used on every trial; DEV_STATUS
 known issue 34.
+
+## Follow-up 2: removal guard and early stop (known issue 34)
+
+The second pilot's only harmful change was a cost-aware tightening of
+an always-used, essential type (profile similarity 0.34 -> 0.54: an
+estimated 36 tokens per trial; it removed the profile from 98% of
+trials and cost -1.65 for 60 trials, 25% of L3). Two mechanisms, both
+on by default after the study below.
+
+**(a) Removal guard** (`removal_guard: cost_benefit`). The cost-aware
+proposer records, for each tightening, `removal_share` (similarity:
+the type's injected items in the dropped range / its injected items at
+or above the current threshold; novelty: injected tokens of the
+memories admitted in the range / of all admitted memories of the type)
+and `type_usage_hi` (the type's noise-corrected usage upper bound at
+`level`). When `removal_share > removal_share` (0.5), the framework
+refuses the move unless its estimated saving is at least
+`removal_min_saving` (150) tokens per trial OR `type_usage_hi <=
+max_drop_usage` (0.1). `usage_only` requires the usage bound alone
+(it would refuse the conversation tightenings that worked: conversation
+memories are used 28-48% of the time); `off` does not check. The share
+is item-level; for one-memory types (profile, task context) it equals
+the share of trials that lose the type.
+
+**(b) Early stop** (`early_stop_trials: 10`, `early_stop_margin: 1.0`).
+Once a pending change has 10 non-exploration trials, the guardrail runs
+once against the same reference window with margin 1.0 (no gain
+requirement, no anchor). If the one-sided 90% lower bound of
+mean(post) - mean(reference) is below -1.0, the change is rolled back at
+once (status `rolled_back_early`, `guardrail.early: true`, same
+restore and cooldown as a normal rollback); otherwise it runs to its
+normal 40-trial decision.
+
+**Study** (closed-loop simulator, 20 seeds; false rollbacks 50 seeds x
+150 rounds, tighten-only neutral proposer, early rollbacks counted).
+Conditions to adopt (set before the study): (1) pm_v1 reaches the
+oracle in >= 18/20 seeds within 720 trials; (2) pm_v2 worst seed vs
+tuned no worse than -0.283; (3) false rollbacks <= 0.20; (4) the
+always-used pattern (`always_used` in `test_batch_loop_budget_sim.py`:
+profile and task context used on 90-97% of trials, 90 / 130 tokens,
+removing the profile costs ~1.0, scores in a narrow 0.44-0.50 band one
+step crosses, as gpt-4o's did): every harmful (rolled-back) tightening
+of a type runs <= 20 non-exploration trials and at most one per type,
+in >= 19/20 seeds; (5) the ratchet pattern no worse than the current
+default (-0.210 / -0.456).
+
+| Variant | pm_v1 reached (<= 720) | pm_v2 L - T mean / worst | Ratchet L - T mean / worst | Always-used seeds ok (harmful changes, max exposure) | False rollbacks | Meets all five |
+|---|---|---|---|---|---|---|
+| Current default (no guard) | 20 (18) | -0.121 / -0.283 | -0.210 / -0.456 | 0 / 20 (80, 59) | 0.135 (363) | no (4) |
+| (a) usage_only | 0 (0) | -0.090 / -0.203 | -0.127 / -0.321 | 19 / 20 (1, 40) | 0.135 (363) | no (1) |
+| (a) cost_benefit, 150 tokens | 20 (18) | -0.111 / -0.261 | -0.130 / -0.356 | 19 / 20 (1, 40) | 0.135 (363) | yes |
+| (b) early stop 10 / 1.0 | 20 (19) | -0.123 / -0.283 | -0.210 / -0.456 | 0 / 20 (116, 59) | 0.135 (363) | no (4) |
+| **(a) cost_benefit + (b)** | 20 (19) | -0.095 / -0.238 | -0.130 / -0.356 | 19 / 20 (1, 40) | 0.135 (363) | **yes: the default** |
+
+Over the whole always-used run the learner's mean reward vs tuned is
+-0.359 (worst seed -0.428) under the current default and -0.001 (worst
+-0.014) with the removal guard. Medians to the pm_v1 oracle: 460 trials
+for every variant (range 440-860).
+
+Reading:
+- The usage-only guard refuses the conversation tightenings the pm_v1
+  oracle needs (524 refusals over 20 seeds; never reached), as
+  expected: conversation memories are used, but they displace more
+  valuable ones. The cost-benefit form lets the large ones through and
+  still records 201 refusals of smaller conversation moves (proposals
+  over 20 seeds, counted per batch) without losing the
+  oracle.
+- Early stop alone does not fix the trap: it shortens the profile
+  removals (about -1.0) to 10 trials, but the task-context removals
+  cost about -0.5, under its margin, and every type is retried after
+  its cooldown (116 harmful changes). It adds a little on pm_v1 /
+  pm_v2 (19 seeds within 720; pm_v2 worst -0.238 vs -0.261) as a
+  safety net for severe harms the removal guard cannot see.
+- The guard also helps the ratchet pattern (-0.130 vs -0.210): it
+  refuses the small conversation steps that ratchet quality down.
+- The one always-used seed that fails has one harmful change of 40
+  trials (a move under the 0.5 share); no variant fixes it.
+- No variant changes false rollbacks: the neutral proposer's moves
+  carry no removal share and never trip the 1.0 margin.
+
+**Second pilot, for reference (pre-registered verdicts as recorded).**
+Must: PASS (L3 - T -0.006 [-0.135, +0.124]; block tokens 194 vs T
+1263). Target: FAIL (L3 - C -0.404). 60 of L3's 240 trials (25%; 57
+non-exploration, 3 exploring) ran under the harmful profile setting.
+The next pilot (`s16pilot3`) uses the same pre-registered criteria,
+unchanged.

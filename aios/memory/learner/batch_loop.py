@@ -129,6 +129,7 @@ def _seed(*parts: Any) -> int:
 # Config
 # ---------------------------------------------------------------------------
 ANCHOR_UPDATES = ("best_mean", "significant", "fixed")
+REMOVAL_GUARDS = ("off", "cost_benefit", "usage_only")
 # The fixed anchor keeps at most this many trials.
 ANCHOR_MAX_TRIALS = 160
 
@@ -192,13 +193,32 @@ class BatchLoopConfig:
     # trial to be proposed (smaller ones would spend a guardrail window
     # on a change too small to matter).
     min_token_saving: float = 20.0
+    # Removal guard (known issue 34): a cost-aware tightening that would
+    # drop more than ``removal_share`` of a memory type's injected items
+    # is refused unless it saves at least ``removal_min_saving`` tokens
+    # per trial or the type's noise-corrected usage upper bound is <=
+    # ``max_drop_usage`` ("cost_benefit", the default chosen by the
+    # removal-guard study in docs/BATCH_LOOP.md); "usage_only" requires
+    # the usage bound; "off" does not check.
+    removal_guard: str = "cost_benefit"
+    removal_share: float = 0.5
+    removal_min_saving: float = 150.0
+    # Early stop: after ``early_stop_trials`` non-exploration trials
+    # under a pending change (0 = off), roll it back at once if the
+    # one-sided lower bound of mean(post) - mean(reference) is below
+    # ``-early_stop_margin`` (severe harm only; the normal decision is
+    # unchanged). Checked once per change.
+    early_stop_trials: int = 10
+    early_stop_margin: float = 1.0
 
     _KEYS = ("enabled", "batch_size", "min_evidence", "max_step",
              "max_drop_usage", "max_drop_miss", "guard_window",
              "reference_window", "epsilon", "guard_level", "cooldown",
              "explore_rate", "bootstrap_samples", "seed", "discounted",
              "level", "proposer", "min_traffic", "min_token_saving",
-             "anchor", "anchor_update", "anchor_epsilon")
+             "anchor", "anchor_update", "anchor_epsilon",
+             "removal_guard", "removal_share", "removal_min_saving",
+             "early_stop_trials", "early_stop_margin")
 
     @property
     def ref_window(self) -> int:
@@ -274,6 +294,16 @@ class BatchLoopConfig:
         out["explore_rate"] = _num("explore_rate", 0.0, 1.0, hi_open=True)
         out["min_traffic"] = _num("min_traffic", 0.0, 1e9)
         out["min_token_saving"] = _num("min_token_saving", 0.0, 1e9)
+        out["removal_share"] = _num("removal_share", 0.0, 1.0)
+        out["removal_min_saving"] = _num("removal_min_saving", 0.0, 1e9)
+        out["early_stop_trials"] = _int("early_stop_trials", 0)
+        out["early_stop_margin"] = _num("early_stop_margin", 0.0, 5.0)
+        rg = block.get("removal_guard", d.removal_guard)
+        if rg not in REMOVAL_GUARDS:
+            problems.append(f"removal_guard={rg!r} must be one of "
+                            f"{list(REMOVAL_GUARDS)}")
+            rg = d.removal_guard
+        out["removal_guard"] = rg
         proposer = block.get("proposer", d.proposer)
         if proposer not in PROPOSERS:
             problems.append(f"proposer={proposer!r} must be one of "
@@ -845,6 +875,15 @@ class CostAwareProposer(Proposer):
         m = min(1.0, (cut_w / FL_MICRO) / cut) if cut else 0.0
         ev = _cost_ev(injected + kni, saved, u, m, t, t2, bins, raw)
         ev["data_from"] = round(start, 6)
+        # What share of the type's injected items the move drops, and
+        # the type's usage (the removal guard's inputs).
+        all_used, all_unused = est.pooled(SIMILARITY, mt, t, BIN_TOP,
+                                          ("kept_used", "kept_unused"),
+                                          raw=raw)
+        total = all_used + all_unused
+        ev["removal_share"] = round(injected / total, 6) if total else None
+        ev["type_usage_hi"] = round(
+            est.usage(SIMILARITY, mt, t, BIN_TOP)[0].hi, 6)
         return (t2, "tighten", ev)
 
     def _tighten_novelty(self, est, mt, t):
@@ -864,8 +903,14 @@ class CostAwareProposer(Proposer):
         if saved < max(self.cfg.min_token_saving, _EPS):
             return None
         u = est.usage(NOVELTY, mt, t2, top)[0].p or 0.0
-        return (t2, "tighten", _cost_ev(len(mems), saved, u, 0.0, t2, top,
-                                        bins, True))
+        ev = _cost_ev(len(mems), saved, u, 0.0, t2, top, bins, True)
+        total = sum(float(m.get("fl_injected_tokens") or 0)
+                    for m in est.admits
+                    if m.get("fl_admit_memory_type") == mt)
+        ev["removal_share"] = round(tokens / total, 6) if total else None
+        ev["type_usage_hi"] = round(
+            est.usage(NOVELTY, mt, 0.0, BIN_TOP)[0].hi, 6)
+        return (t2, "tighten", ev)
 
     def _free(self, est, mt, t):
         """Similarity: up to one step below the lowest score ever seen
@@ -951,6 +996,9 @@ def check_proposal(p: Proposal, config: BatchLoopConfig) -> Optional[str]:
         if ev.get("kind") == "cost":
             if (ev.get("est_tokens_per_trial") or 0) >= 0:
                 return "a cost tightening must save tokens"
+            reason = _removal_refusal(ev, config)
+            if reason:
+                return reason
         elif ev.get("kind") != "usage" or ev.get("hi") is None or (
                 ev["hi"] > config.max_drop_usage):
             return "usage upper bound does not support tightening"
@@ -959,6 +1007,25 @@ def check_proposal(p: Proposal, config: BatchLoopConfig) -> Optional[str]:
                 ev["lo"] <= config.max_drop_miss):
             return "miss lower bound does not support loosening"
     return None
+
+
+def _removal_refusal(ev: Dict[str, Any], config: BatchLoopConfig
+                     ) -> Optional[str]:
+    """The removal guard (known issue 34): None when the tightening may
+    go ahead."""
+    share = ev.get("removal_share")
+    if config.removal_guard == "off" or share is None or (
+            share <= config.removal_share):
+        return None
+    usage_hi = ev.get("type_usage_hi")
+    unused = usage_hi is not None and usage_hi <= config.max_drop_usage
+    saving = -(ev.get("est_tokens_per_trial") or 0.0)
+    if unused or (config.removal_guard == "cost_benefit"
+                  and saving >= config.removal_min_saving):
+        return None
+    return (f"removes {share:.0%} of the type's injected items for "
+            f"{saving:.0f} tokens per trial (type usage upper bound "
+            f"{usage_hi})")
 
 
 # ---------------------------------------------------------------------------
@@ -1056,10 +1123,27 @@ class BatchLoop:
                                    "explore_value")}
                               if explore else None),
         }, namespace=self.ns)
+        user_id = ts.get("user_id")
+        if self._early_due(core):
+            self.run_batch(core, clock, run_id=run_id, trial_id=trial_id,
+                           user_id=user_id, early=True)
         if clock % self.cfg.batch_size == 0:
-            user_id = ts.get("user_id")
             self.run_batch(core, clock, run_id=run_id, trial_id=trial_id,
                            user_id=user_id)
+
+    def _early_due(self, core: str) -> bool:
+        """A pending change has just reached ``early_stop_trials``
+        non-exploration trials and has not been checked early."""
+        n = self.cfg.early_stop_trials
+        if n <= 0:
+            return False
+        st = self.store.bl_state(core, namespace=self.ns)
+        pending = (st or {}).get("pending")
+        if not pending or pending.get("early_checked"):
+            return False
+        post = self._window(self.store.bl_trials(core, namespace=self.ns),
+                            lambda v: v == int(pending["version"]))
+        return len(post) >= n
 
     # -- one batch --------------------------------------------------------
     def _state(self, core: str) -> Dict[str, Any]:
@@ -1095,9 +1179,12 @@ class BatchLoop:
 
     def run_batch(self, core: str, clock: int, run_id: str = "",
                   trial_id: Optional[str] = None,
-                  user_id: Optional[str] = None) -> Dict[str, Any]:
+                  user_id: Optional[str] = None,
+                  early: bool = False) -> Dict[str, Any]:
         """Evaluate a pending change, then maybe apply one new change.
-        Returns the ``batch`` event fields."""
+        Returns the ``batch`` event fields. ``early``: only the early
+        stop check of the pending change (no proposal; an event only
+        when it rolls the change back)."""
         cfg = self.cfg
         st = self._state(core)
         st["batch_index"] = int(st.get("batch_index", 0)) + 1
@@ -1133,18 +1220,30 @@ class BatchLoop:
         if pending:
             post = self._window(
                 trials, lambda v: v == int(pending["version"]))
-            if len(post) < cfg.guard_window:
+            need = cfg.early_stop_trials if early else cfg.guard_window
+            if len(post) < need:
                 status = "waiting"
             else:
-                post = post[: cfg.guard_window]
+                post = post[: need]
                 ref = self._window(
                     trials, lambda v: vhash(v) in pending["from_hashes"],
                     max_clock=int(pending["applied_clock"]))
                 ref = ref[-cfg.ref_window:]
-                guard = guardrail(
-                    [t["reward"] for t in ref], [t["reward"] for t in post],
-                    cfg, _seed(cfg.seed, "guard", core, pending["id"]),
-                    require_gain=bool(pending.get("require_gain")))
+                if early:
+                    # Severe harm only: margin early_stop_margin, no
+                    # gain requirement, no anchor.
+                    guard = guardrail(
+                        [t["reward"] for t in ref],
+                        [t["reward"] for t in post], cfg,
+                        _seed(cfg.seed, "early", core, pending["id"]),
+                        epsilon=cfg.early_stop_margin)
+                    guard["early"] = True
+                else:
+                    guard = guardrail(
+                        [t["reward"] for t in ref],
+                        [t["reward"] for t in post], cfg,
+                        _seed(cfg.seed, "guard", core, pending["id"]),
+                        require_gain=bool(pending.get("require_gain")))
                 guard["proposal_id"] = pending["id"]
                 # Estimated vs realized token change (block tokens per
                 # trial, post window minus reference window).
@@ -1162,7 +1261,9 @@ class BatchLoop:
                 # settings so far, so a run of small accepted losses
                 # cannot ratchet quality down.
                 guard["reference_accept"] = guard["accept"]
-                if cfg.anchor and cfg.anchor_update == "fixed":
+                if early:
+                    pass
+                elif cfg.anchor and cfg.anchor_update == "fixed":
                     a_hashes = st.get("anchor_hashes") or []
                     a_win = self._window(
                         trials, lambda v: vhash(v) in a_hashes,
@@ -1206,7 +1307,14 @@ class BatchLoop:
                     guard["accept"] = bool(guard["accept"]
                                            and g_anchor["accept"])
                 param = tuple(pending["parameter"])
-                if guard["accept"]:
+                if early and guard["accept"]:
+                    # Not severe: the change runs on to its normal
+                    # decision; nothing is recorded but the check.
+                    pending["early_checked"] = True
+                    st["pending"] = pending
+                    guard = None
+                    status = "early_ok"
+                elif guard["accept"]:
                     if cfg.anchor and cfg.anchor_update != "fixed" and (
                             guard["anchor"]["lower_bound"] > 0
                             if cfg.anchor_update == "significant"
@@ -1231,7 +1339,8 @@ class BatchLoop:
                         "version": int(st["version"]), "guardrail": guard,
                         "core_clock": clock, "batch_index": bidx})
                 else:
-                    status = "rolled_back"
+                    status = ("rolled_back_early" if early
+                              else "rolled_back")
                     new_version = int(st["version"]) + 1
                     restore = pending["old_value"]
                     init = self.settings.init_value(*param)
@@ -1256,13 +1365,21 @@ class BatchLoop:
                         "value": restore, "from_value": pending["new_value"],
                         "version": new_version, "guardrail": guard,
                         "core_clock": clock, "batch_index": bidx})
-                st["pending"] = None
-                pending = None
+                if status != "early_ok":
+                    st["pending"] = None
+                    pending = None
 
         proposals_out: List[Dict[str, Any]] = []
         applied_id = None
         auto_accepted: List[str] = []
-        if pending is None:
+        if early:
+            if status != "rolled_back_early":
+                # Nothing to report: keep the state, emit no event.
+                st["batch_index"] = bidx - 1
+                self.store.bl_apply(core, st, settings={}, versions={},
+                                    history=[], namespace=self.ns)
+                return {"status": status}
+        elif pending is None:
             est = GateEstimates(self.store, core, self.fl, cfg,
                                 namespace=self.ns)
             current = {p: cur_keys[param_key(p)] for p in parameters(core)}
