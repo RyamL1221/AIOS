@@ -739,6 +739,17 @@ Reading:
 - No variant changes false rollbacks: the neutral proposer's moves
   carry no removal share and never trip the 1.0 margin.
 
+**Known limitation: a harmful move just under `removal_share`.** The
+removal guard looks only at tightenings that drop more than
+`removal_share` (0.5) of a type's injected items. A move that drops
+less (in the study, one always-used seed's single harmful change, 40
+trials before rollback) is not checked, and if its harm is below the
+early-stop margin (1.0) it runs the full guardrail window. Repeated
+sub-threshold steps on the same type could add up the same way; the
+fixed anchor (margin 0.35) bounds the cumulative loss but not each
+window's. Not fixed by any variant studied; a candidate is to scale
+the required saving by the share removed (no hard 0.5 cut).
+
 **Second pilot, for reference (pre-registered verdicts as recorded).**
 Must: PASS (L3 - T -0.006 [-0.135, +0.124]; block tokens 194 vs T
 1263). Target: FAIL (L3 - C -0.404). 60 of L3's 240 trials (25%; 57
