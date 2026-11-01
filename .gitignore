@@ -225,3 +225,6 @@ Cerebrum/*
 
 # mem0
 /.mem0
+# Self-improving run artifacts
+kernel.log.*
+aios/config/config.yaml.presharedbaseline_*
