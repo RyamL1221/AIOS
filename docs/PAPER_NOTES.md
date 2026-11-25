@@ -621,7 +621,10 @@ answers were guesses.**
   the foreign value in the block. Reading an accuracy within a model,
   paired, and against the model's accuracy without memory is proposed,
   not fixed (`FULL_GRID.md`, "Readings of the records so far, proposed
-  for Subtask 23's rules"; open decision 8). Without memory Qwen scores
+  for Subtask 23's rules"). Decided since (2026-11-25, open decision
+  8): one `no_memory` cell per model in the grid, and each decision
+  accuracy also with the correct letters evened out. Without memory
+  Qwen scores
   0.18, not 0.25, and the answer key of `pilot_v2`, the users of every
   functional check and smoke, is uneven (L.11).
 
@@ -1733,8 +1736,11 @@ the pilot's answer key is uneven.**
   archived with the run's records (Amendment 10).
 - Caveat: the user's rule (2026-11-20): "in the grid a decision accuracy
   is reported with its model's letter distribution beside it"
-  (`FULL_GRID.md`). How it is met is proposed there, not fixed (open
-  decision 8). "Notes for the paper" 5: reading an accuracy against the
+  (`FULL_GRID.md`). How it is met was proposed there, not fixed; on
+  2026-11-25 two parts were decided (open decision 8): one `no_memory`
+  cell per model in the grid, and each decision accuracy also with the
+  correct letters evened out. "Notes for the paper" 5: reading an
+  accuracy against the
   model's accuracy without memory, and comparing accuracies within a
   model, paired, "are proposed there". Two earlier sentences were
   narrowed: "paired comparisons are unaffected" holds only between cells
@@ -2213,8 +2219,9 @@ latency that grows is the model's.**
   extraction: 6,982,522 tokens in, 55,668 out, 888 calls). "In all about
   $50.34." Per judgment: the primary judge 1,037 tokens in and 215 out,
   the second 1,711 and 415.
-- Proposed, not run: a GPT-4o `no_memory` decision cell over 150 users,
-  "about $1.30 at Qwen's token counts" (open decision 8).
+- Not run: a GPT-4o `no_memory` decision cell over 150 users, "about
+  $1.30 at Qwen's token counts"; decided for the grid on 2026-11-25
+  (open decision 8).
 - Run: reliability, re-judge, `d20m`.
 - Caveat: the budgets: the user set $200 for the project and $30 for
   this subtask on the second judge; the Azure spend had no budget set,
@@ -2251,7 +2258,7 @@ benchmark v1 result (`FULL_GRID.md`).
 
 | Basis | Entries | What the grid does |
 |---|---|---|
-| 150 users per cell | L.13 (the re-validation: generated users, three models, pre-registered); L.11 (the no-memory decision check: Qwen) | nothing for L.13; per-model `no_memory` cells are proposed (open decision 8) |
+| 150 users per cell | L.13 (the re-validation: generated users, three models, pre-registered); L.11 (the no-memory decision check: Qwen) | nothing for L.13; per-model `no_memory` cells are decided (2026-11-25, open decision 8), none run yet |
 | 30 users, pre-registered (the pilot, `pv1`) | C1.4, C1.6, C2.1, C3.1, C3.2 (3 users per variant and role), C3.3 (the pilot's part), L.1 | not stated |
 | 30 trials, the Subtask 8 locus smoke (the re-validation's pre-registered cell rule, reused with the kernel cell as the reference; "A smoke, not a verdict" in its provenance) | C1.3 (a) | not stated |
 | 30 users, benchmark v1, no rule | C1.2, C1.3 (b), C1.5, C1.11 (v1), C2.2, C2.3, K.1 (`p9d`), K.2, K.3 (the v1 costs), L.20 | not stated |
@@ -2321,9 +2328,9 @@ here.
 7. **Each model's `no_memory` decision cell** (open decision 8).
    Options: (a) one `no_memory` cell per model over the grid's users;
    (b) no new cell, each cell's own letters and the evened-out accuracy;
-   (c) both (the document recommends (c)). Open too: whether Amendment
-   10's readings of the no-memory check apply to each model's cell.
-   Bears on C1.10, L.11, L.12.
+   (c) both (the document recommends (c)). **Resolved 2026-11-25: (c).**
+   Still open: whether Amendment 10's readings of the no-memory check
+   apply to each model's cell. Bears on C1.10, L.11, L.12.
 8. **The grid's cell list** (`FULL_GRID.md`, open): loci, backends,
    models, H, the stress levels, the users per cell, the run order, the
    cost, and the switch of each confirmatory ablation; whether any
