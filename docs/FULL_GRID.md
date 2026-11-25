@@ -9,6 +9,13 @@ sections marked open.
 
 Started 2026-11-16 (Subtask 18 housekeeping).
 
+**No grid cell has started, and none starts yet** (the user,
+2026-11-25). Two things come first:
+- the grid's size and budget, which are not decided ("Size and cost"
+  below is an estimate for that decision);
+- Subtask 20b, the guarantee fixes (`GUARANTEES.md`): no grid cell runs
+  on a kernel whose claimed properties are false.
+
 ## Cells decided so far
 
 - **Native k = 30 on Graphiti**, beside its k = 10 cell, to measure how
@@ -24,11 +31,16 @@ Started 2026-11-16 (Subtask 18 housekeeping).
   each get one confirmatory ablation in the grid; the formatting and
   budget rows (`block_format`, `block_order`, `budget`, `threshold`),
   which need the judge, are scored there.
+- **One `no_memory` cell per model** (the user, 2026-11-25; DEV_STATUS
+  open decision 8): for each model that answers the decision items in
+  the grid, a `no_memory` cell over the grid's users, judge-free, as
+  `decision_nomemory150_s20` ran Qwen's (kernel locus, in-house). With
+  it, each decision accuracy is also reported with the correct letters
+  evened out ("The decision items").
 
 Open: the full cell list (loci, backends, models, H, the stress
 levels), the users per cell, the run order and the cost; the switch of
-each confirmatory ablation; each model's `no_memory` cell ("The
-decision items").
+each confirmatory ablation.
 
 ## The judge window
 
@@ -89,7 +101,8 @@ retries), the concurrency, and the cell order's seed.
 
 An estimate, for the decision on what Subtask 23 runs. It fixes no
 cell: the cell list, the rules and the analyses are Subtask 23's to
-write. Where the documents leave a choice open, the choice sized here
+write. The size and the budget are not decided (the user, 2026-11-25),
+and no grid cell starts before they are. Where the documents leave a choice open, the choice sized here
 is named and listed under "Open decisions" below. Computed 2026-11-20
 from the stored runs' own records (Cerebrum `results/<run>/` and the
 logs in `repo-artifacts/Cerebrum/`); no run was made for it.
@@ -699,9 +712,12 @@ What that would need, from the code as it stands:
 6. **The native k = 30 cell.** One cell (Qwen, H = 0: 7.4 hours, $64)
    or one a model (GPT-4o's by R2: 5.6 hours, $67).
 7. **Each model's `no_memory` cell** (DEV_STATUS open decision 8).
-   Qwen's exists (78 minutes; kept, or run again at the grid's commit);
-   GPT-4o's is one draw (31 minutes and $1.28 by R2); Llama's only if
-   Llama runs v2; and whether its integration answer is judged.
+   Decided 2026-11-25: one per model that answers the decision items
+   in the grid. Still open: whether Qwen's existing run is kept (78
+   minutes) or run again at the grid's commit; Llama's, which exists
+   only if Llama runs v2 (decision 1); and whether the cell's
+   integration answer is judged. GPT-4o's is one draw (31 minutes and
+   $1.28 by R2).
 8. **Measuring before the list is fixed.** The rows without a cell
    could be measured first, at R1's and R2's sizes: a 30-user GPT-4o
    v2 cell on each backend, 2.2 hours and $30 in all; a 30-user Llama
@@ -788,7 +804,12 @@ Definitions are in `METRICS.md` ("Decision probe").
 
 **Decided** (by the user, 2026-11-20): in the grid a decision accuracy
 is reported with its model's letter distribution beside it, so that a
-letter bias does not hide in a result. How that is met is proposed
+letter bias does not hide in a result.
+
+**Decided** (by the user, 2026-11-25; DEV_STATUS open decision 8,
+option (c), both): the grid has one `no_memory` cell per model, and a
+decision accuracy is also reported with the correct letters evened out
+(items 1 and 2 below). The rest of how the rule is met is proposed
 below, and fixed by Subtask 23 with the cell list.
 
 **Why.** Two things let the letters move an accuracy:
@@ -821,8 +842,9 @@ the same report, its letters picked beside its items' correct letters,
 for each item and pooled (the v2 analysis's "Picks by option kind and
 letter"). Nothing per model, and nothing for a part of a cell's users.
 
-**Proposed for Subtask 23** (not fixed here: the cell list, the rules
-and the analyses are its to write):
+**For Subtask 23.** Items 1 and 2 are decided (2026-11-25, above);
+items 3 and 4 are proposed, not fixed here. The cell list, the rules
+and the analyses are Subtask 23's to write:
 1. Per model, a `no_memory` cell over the grid's users, where every
    pick is a guess: its accuracy (the model's accuracy without
    memory), its picks by option kind and its letters picked. Qwen's,
@@ -899,8 +921,9 @@ chi-square, and not valid in a row of 10 items); and, if the stress or
 ablation report comes to print a decision accuracy (neither reads a
 decision item now), its letters beside it.
 
-Open: each model's `no_memory` cell over the grid's users (DEV_STATUS
-open decision 8). Qwen's answers without memory have repeated on every
+Decided 2026-11-25: each model's `no_memory` cell over the grid's users
+(DEV_STATUS open decision 8); none has run for the grid yet. Qwen's
+answers without memory have repeated on every
 run so far (users 0 to 4: the functional check's six `no_memory`
 cells, in-house and Mem0, and the 150-user run), so its cell needs one
 run; GPT-4o's answers vary from run to run, so its cell is one draw.

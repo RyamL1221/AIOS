@@ -3952,11 +3952,14 @@ metrics in one module (`METRICS.md`, `BENCHMARK_V2.md` Amendment 10,
 - **The grid's letter rule** (decided by the user, 2026-11-20;
   `FULL_GRID.md`, "The decision items"): in the grid a decision
   accuracy is reported with its model's letter distribution beside it.
-  The section fixes that and no more. How it is met is proposed there
-  for Subtask 23 (open decision 8): each model's `no_memory` cell, the
-  accuracy by correct letter with the correct letters evened out, the
-  letters of the items an accuracy is computed over, and the share of
-  a `no_memory` cell's picks that are the shortest statement. Readings
+  The section fixed that and no more at Subtask 20's close. How it is
+  met was proposed there for Subtask 23 (open decision 8): each
+  model's `no_memory` cell, the accuracy by correct letter with the
+  correct letters evened out, the letters of the items an accuracy is
+  computed over, and the share of a `no_memory` cell's picks that are
+  the shortest statement. The first two were decided on 2026-11-25
+  (open decision 8, resolved); the other two are still proposed.
+  Readings
   added for it, from `users_v2` and the no-memory record (checks added
   in reading; `METRICS.md`, "The items without memory"; Amendment 10,
   "The letters' size"; the script is archived with the run's records):
@@ -4119,8 +4122,9 @@ metrics in one module (`METRICS.md`, `BENCHMARK_V2.md` Amendment 10,
   answered at once. A keyless request gets 401 either way, so the
   check is one authenticated call and the owner of the address the
   traffic leaves from.
-- **Open**: each model's `no_memory` cell in the grid (open decision
-  8).
+- **Resolved 2026-11-25** (open decision 8): the grid has one
+  `no_memory` cell per model, and a decision accuracy is also reported
+  with the correct letters evened out. No grid cell has run.
 
 ## Notes for the paper
 
@@ -4157,9 +4161,12 @@ notes stay where they were written, listed here):
    items"). Without memory Qwen scores 0.18, not 0.25; one letter
    throughout scores 0.22 to 0.28 on the 150 users and 0.13 to 0.37 on
    the pilot's 30; the shortest statement throughout scores 0.38.
-   Reading an accuracy against the model's accuracy without memory, and
-   comparing accuracies within a model, paired, are proposed there (open
-   decision 8). And an error is a recency, deletion or identity failure
+   Decided 2026-11-25 (open decision 8): the grid has one `no_memory`
+   cell per model, and each decision accuracy is also reported with
+   the correct letters evened out. Reading an accuracy against the
+   model's accuracy without memory, and comparing accuracies within a
+   model, paired, are still proposed there for Subtask 23. And an error
+   is a recency, deletion or identity failure
    only with its value in the block: native Mem0's blocks held the
    correct value on none of its 20 items in the functional check, so its
    answers there were guesses.
@@ -4238,7 +4245,15 @@ notes stay where they were written, listed here):
    cell: each cell's
    own letters and the accuracy with the correct letters evened out,
    which Subtask 23 would add to the report; (c) both. Recommended:
-   (c).
+   (c). **Resolved 2026-11-25: (c).** One `no_memory` cell per model in
+   the grid, and the accuracy with the correct letters evened out
+   beside each decision accuracy (`FULL_GRID.md`, "Cells decided so
+   far" and "The decision items", items 1 and 2). Subtask 23 adds the
+   report's rows. Still open there: whether Qwen's existing 150-user
+   run is kept or run again at the grid's commit, whether Llama has
+   such a cell (only if it runs v2), and whether Amendment 10's
+   readings of the no-memory check apply to each model's cell. No grid
+   cell has run: the grid's size and budget are not decided.
 
 ## Spend to date
 
