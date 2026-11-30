@@ -8,7 +8,8 @@ the code that enforces it, the tests that pin it, and the paths that
 could bypass it. The audit then gives a verdict for each property on
 each path, and the gaps found close the file. Written 2026-11-20 and
 revised the same day after a review. It reports gaps and fixes none:
-no code or test was changed.
+no code or test was changed. Each gap's decision is in "Triage
+(Subtask 20b, step 1)", before "Open decisions".
 
 ## How to read this file
 
@@ -1096,6 +1097,130 @@ More checks:
 | G26 | Quota; the replies of a forget and a remove | every memory request served through `_execute_syscall` (W1 to W4, R2, R4, R5, and W6's sub-requests) | holds under assumption: each accepted request is served once. Otherwise a retried write counts twice or is rejected as its own duplicate, and a retried forget or remove answers wrongly | the scheduler sets the event before the status (`fifo_scheduler.py:141-142`; `rr_scheduler.py:98-99`), the syscall's thread only waits on the event (`aios/syscall/__init__.py:340-354`), and the waiting thread resubmits any syscall not marked done (`syscall.py:199-211`): the same query is stamped, queued and served again, on a request-pool thread, without its token (`syscall.py:202`, `:110`), and the first reply is discarded; a retried add is stored again (in-house gives every add a new id: `chroma_inhouse.py:156`) and, with the quota on, counts in the bucket of `metadata.session`: with a token, a second bucket whose duplicate check does not see the first write; without one, the same bucket, where `dedupe` rejects it as a duplicate (reply `""`, though the first write is stored); a retried forget answers with the second run's report, which leaves out the rows the first run deleted; a retried remove answers "Memory not found" after deleting; the model calls set the status first (`aios/llm_core/adapter.py:577-583`); by reading; not executed; how often the two statements interleave was not measured; no test | set the status before the event in both schedulers, never resubmit a memory syscall, or keep its token on resubmission; or state the assumption |
 | G27 | Read-after-write | W6's final add, and every retry (G26), stamped and queued on a request-pool thread, against a read of the same user accepted on the event loop | does not hold in a window: a read accepted between such a write's stamp and its enqueue (R2 or R5 naming the user, or a forget's wait) is queued first, waits on the memory thread for a sequence only that thread can serve, stalls every memory request for `timeout_ms`, then proceeds without the write | `syscall.py:113` then `:123`, with no common lock; `syscall.py:153-154` and `launch.py:1062-1065` (the loop accepts plain requests; `add_agentic_memory` is served off it); `syscall.py:202`, `:916-932`; the waits run on the memory thread (`manager.py:734-736`, `:770-772`, `:915-917`; `selector.py:220-222`; `facade.py:566-567`; `barrier.py:333-365`); v2 kernel runs set `timeout_ms` to at least 60,000 (`BENCHMARK_V2.md:534`); by reading; not executed; the window is the few statements between `syscall.py:113` and `:123`; no test | stamp and enqueue under one lock, or submit sub-requests and retries through `accept_memory` on the loop; or claim read-after-write "for requests accepted on the event loop" |
 | G28 | Deletion | a carrier of U's fact filed outside U's partition: W1, W2 or W6 naming no user (the agent's own scope) or another user; W5 under G7; then a read in that scope (R1, R2, R4, R5 naming no user or that user) | does not hold: U's forget and the sweeps after U's writes list only U's partition, and each guard checks the tombstones of the read's own scope or of the row's own user, so a read in that scope returns the carrier | `deletion.py:54-66`, `:109`, `:335`; `selector.py:318-321`; `facade.py:467`, `:477`, `:515-516`; tombstones are stored per user (`tombstones.py:220-230`); a write that names no user is filed under the agent's name (`facade.py:252-255`; `manager.py:651-652`); without a session a write can name any user (G6); no test | claim deletion "within the user's partition"; bind writes to sessions (G6) and the turn to the chat's user (G7) |
+
+## Triage (Subtask 20b, step 1)
+
+Each gap's decision, written 2026-11-30 for the user's review before
+any code changes. **Fix**: the code changes so the claim holds, with a
+test that fails on today's code. **Narrow**: the claim is stated as
+what the code does, and the limit goes to the paper notes. **By
+design**: the behaviour is intended and is documented as such.
+**Fix and narrow**: part is fixed and the rest stated as a limit.
+"Library" fixes go in `aios/memory/pipeline/` or `providers/`, so
+replicated agents get them; "kernel-only" fixes are listed in
+`REPLICATED_LOGIC.md`.
+
+**How it was made.** Five read-only mappers established what the
+recorded runs sent: every SDK call and route by sender and run; each
+run family's settings; the user ids and Mem0 collection names; counts
+of each gap's trigger in the archived kernel logs and result files
+(`repo-artifacts`, Cerebrum `results/`); and what each locus runs. One
+investigator each then read the code of G1 to G7, G14 to G16, G18, G24
+and G28, executing library code on the in-memory provider where that
+settled a question. The usage limit stopped the run there: G8 to G13,
+G17, G19 to G23 and G25 to G27 were decided from the maps and the
+code, with the checks named in their rows. No second reader verified
+any row; that is this review.
+
+**Recorded results.** No proposed fix changes a recorded number, so
+no re-run is needed. For every gap, no recorded run sent its trigger,
+or the fix leaves what that run did unchanged:
+- every by-id request named its user;
+- no request named no user, but the v1 harness's diagnostic search,
+  whose replies (1,768 in the archive) were empty and only logged;
+- `remove_memory` ran only in sequential cells (Subtasks 14 to 17),
+  each request awaited before the next;
+- no run called `/core/refresh`, `add_agentic_memory`, `get_memory`,
+  a storage or a tool request;
+- the conversation turn was off in every run that forgot and in every
+  quota cell;
+- every kernel that forgot had a tombstone path;
+- in every archived kernel log, memory requests received = executed
+  = completed (62,070 requests; the two log trees overlap and are not
+  summed);
+- every add answered `success=True`, and every barrier wait the
+  result files record drained (the logs' 7 timeouts are in two aborted
+  Graphiti attempts);
+- the 4,194 user ids received give 4,194 Mem0 collections, none the
+  default scope's;
+- no stored row lacks an owner or names another writer as owner;
+- no write lifted a tombstone.
+
+One fix could in principle change a recorded run: G13's second
+listing, in the replicated `n6conc` cells (40 trials), only if a write
+committed inside a forget's window. Those cells left no carrier of a
+revoked value in the store, so none is expected; the functional check
+of step 4 will show it. The library fixes change `PIPELINE_VERSION`.
+
+| ID | Claim affected | Decision | Reason | Files a fix touches | Recorded results |
+|---|---|---|---|---|---|
+| G1 | Visibility, owner-only writes and the quota between agents | Fix and narrow. Your position was narrow; the narrowing stands for the agent's name | Binding the agent's name needs a token per agent across the SDK, the harness and the kernel. Three small changes, which move no recorded number, remove the empty name, the ownerless row and `owner_agent` as a second trusted label | Library: `pipeline/visibility.py` (a row with no string owner is visible to nobody, shared or not), `pipeline/facade.py:258-259` (the owner is the writer, a WARNING when another is claimed). Kernel-only: `runtime/launch.py` (an empty or blank agent name answers 400 before anything is bound or stamped). Tests: `test_retrieve_for_agent.py::test_add_memory_keeps_an_explicit_owner` inverted; `test_mem0_provider_shared_metadata.py::...::test_missing_owner_agent_never_matches` (1 becomes 0); a new handler test. Docs: `PROVIDER_CONTRACT.md:58-66`, `RETRIEVAL_PATH.md:96-98`, `NATIVE_USAGE.md:65-68`, `HETEROGENEITY.md:173-174`, `REPLICATED_LOGIC.md` | None: 452,700 recorded owners all strings, none foreign; no empty agent name in 120,144 logged requests |
+| G2 | Visibility, partition, session and deletion on `/memory/audit`, `/memory/cost` | By design (agreed) | They are the harness's measurement routes on a kernel that authenticates no route; a flag or a loopback check cannot tell the harness from agents in its own process | Docs only: an "operator routes" paragraph (any `user_id`, no session, the cost read empties its record, the loopback bind is the drivers' not the kernel's). `README.md` binds `0.0.0.0`: open question | None: no code change |
+| G3 | Visibility on Graphiti | Narrow | A provider fix changes what Graphiti reads and merges on every write, would make every recorded Graphiti cell stale, and the records show no private value in any kernel or replicated Graphiti block or answer (0 of 94 and 0 of 98 user-trials) | Docs: this file (assumption 3, "not measured"), `PROVIDER_CONTRACT.md:21`. Optional, harness only: a `private_value_rows` audit beside `revoked_value_rows` | None |
+| G4 | User partition of by-id requests on Mem0 | Fix (agreed) | Two ids in one collection let a request for one user read, update or delete the other's row by id; both remedies are small library changes and alter no benchmark id | Library: G5's re-check in `MemoryPipeline.locate` closes it on every provider; `providers/mem0.py:413-424` digests every collection name (308 short names in the dev store change, long ids keep theirs; no migration, old stores keep old names). Test: `test_mem0_collection_names.py::test_ids_that_fit_keep_their_name` changes. Docs: `SHARED_MEMORY_SYSTEM.md:242-246` | None: no recorded collection held two ids |
+| G5 | User partition of by-id requests | Fix | A ten-line library check makes reads, updates and deletes by id obey the rule selections and listings already obey | Library: `pipeline/facade.py` `locate`: one scope (the named user in canonical form, else the agent's name), the row returned only if its stored `user_id` is that scope, a missing one refused; the default-scope fallback goes. Tests that change: `test_conversation_write_path.py::test_lookup_without_user_id_tries_agent_scope_then_default`, `::test_update_routes_to_the_collection_the_memory_was_found_in`, `test_retrieve_for_agent.py::test_get_memory_allows_owner_and_shared`, `test_profile_agent_prewrite_scoping.py::...::test_case_d_non_retrieve_ops_unaffected` | None: 0 of the 222 by-id requests in the archive named no user |
+| G6 | Session-bound identity | Narrow | The binding corrects an agent that mis-tags the user inside a session the deployment opened; a defence against a hostile agent would need deployment-only sessions and a token on every request, tied to an agent | Docs; two docstrings that say the claim is never trusted (`manager.py:400-401`, `pipeline/identity.py:156-160`) | None. Note: the v2 kernel cells of Subtasks 14 to 17 ran without sessions; the grid's kernel cells must all run in sessions for the claim to describe them |
+| G7 | Session; deletion (the kernel's conversation turn) | Fix | The turn should take the chat's bound user, not the injector's diagnostics; a ten-line change that moves no recorded turn | Kernel-only: `aios/syscall/syscall.py` (pass `query._request_user_id` to `extract_async`). New test: the turn of a chat whose injection was off or raised is filed for the bound user | None: no run stored a turn with injection off or failed (all 7,387 recorded diagnostics of runs that stored turns resolved a user) |
+| G8 | Read-after-write for deletes | Fix (agreed) | A delete is a write to what a read returns; stamping it closes the last unstamped write | Kernel-only: `manager.stamp_syscall` (a `remove_memory` branch), `manager._remove_memory`'s failure paths. Library: `MemoryPipeline.delete` takes a `barrier_seq` and releases it on every path, so a replicated delete holds its own barrier too. New test: a chat accepted after a delete was accepted does not read the row | None: every recorded delete ran in a sequential cell, awaited before the next request (173 in the archive, Subtasks 14 to 17) |
+| G9 | Read-after-write, session and quota on `add_agentic_memory` | Fix and narrow | Never sent by any run and broken past its retrieval (its evolution step never updates a row); refusing it by default closes a path around the barrier, the session and the quota, and leaves it out of every claim | Kernel-only: `aios/syscall/syscall.py:916-932` (answer `success` false unless `memory.agentic_memory: true`), both config files. New test. Docs: the claims exclude it | None: 0 requests on record |
+| G10 | Read-after-write for requests that name no user | Fix | The library already acquires the barrier under the agent's scope for such a write (`facade.py:271-274`); only the kernel's stamp skips it | Kernel-only: `manager.stamp_syscall` stamps a write, update or read that names no user under the scope it is served for (the agent's name); the chat's arrival snapshot likewise. New test: a chat for the agent's own scope waits for a write accepted before it that named no user | None: the user-less reads on record were the v1 diagnostic search (1,768 in the archive), whose replies were empty and only logged; no write named no user |
+| G11 | Read-after-write under a slow commit | Narrow (fail-open is by design) | A stuck commit must not starve every read; the claim says "unless the wait times out", and each timeout is reported in the diagnostics | Docs only. Optional, harness: count `TIMEOUT` outcomes per cell in the reports | None: every wait the result files record drained (over 10,000); the logs' 7 timeouts are in two aborted Graphiti attempts |
+| G12 | Every cross-agent property after `/core/refresh` | Fix (agreed), by refusing the route | A real swap must stop the old scheduler, close the old provider and carry the sessions, quota, barrier and tombstones across; refusing the route closes the gap at once | Kernel-only: `runtime/launch.py` (`/core/refresh`, and the restart inside `/core/config/update`, answer 409 "restart the kernel" while a memory manager serves). New test: the route starts no second scheduler. Callers that get the 409: the CLI's `aios refresh` (`aios/utils/commands/launch.py:90`), `install/install.sh:299`, `scripts/run_agent.sh:48` | None: never called on record |
+| G13 | Deletion during a concurrent write | Fix | A second listing after the tombstone is recorded closes the window: a write committed before it is listed and deleted, and one committed after it reads the tombstone in its own sweep | Library: `pipeline/deletion.py` `forget_fact` (list again after `record`, delete carriers the first listing lacked; one more provider `list` per forget, no model call). New test: a write committed between the listing and the tombstone is deleted | None expected; see above for the replicated `n6conc` cells |
+| G14 | Deletion of an unlabelled fact | Narrow | The forget is defined over what writers label, its reply says when it found no value (`values_count` 0), and no recorded forget met the case | Docs: this file, `DELETION_AND_SUPERSESSION.md` | None: all 1,744 recorded forget reports found a value |
+| G15 | Deletion of reworded text | Narrow | No small rule finds a paraphrase, and the matcher is deliberately the scorer's own (`matching.py`, which the scorer loads by path) | Docs. Optional: `pipeline/tombstones.py` `carried_form` also matches a row's own labels (about 6 lines) | None |
+| G16 | Deletion, on disk | Narrow | Chroma keeps every deleted row's text in its log whatever the kernel does, so erasure from disk cannot be claimed; the claim is what the memory system reads and returns | Docs only | None |
+| G17 | Deletion across a restart | Fix (agreed): persistence by default | Without the key the tombstones live in memory and a restart forgets every forget | Kernel-only: `manager.py:217-224` (absent key: `.aios_state/tombstones.sqlite` under the AIOS checkout, not the working directory; `tombstones_path: memory` keeps them in memory). Tests that build a real `MemoryManager` from a patched config set `memory` or a temporary path (`test_ablation.py`, `test_block_renderer.py`, `test_native_kernel_config.py`, `test_memory_user_identity_isolation.py`, to be counted in step 2). New test: a manager built without the key keeps a forget across a rebuild. The library's default stays in memory: a replicated store passes its own file | None: every kernel that forgot had the path set |
+| G18 | Deletion until the user restates the fact | Narrow | The kernel's only channel to the user is the agents' writes, so no rule on who may lift makes a write the user's | Docs. Optional: a WARNING for each lift (`pipeline/facade.py`), so a lift can be audited as a sweep can | None: no recorded write lifted a tombstone |
+| G19 | Supersession for a read by id | By design, against your position. The audit's "no flag" is wrong | Executed on the library (in-memory provider): a retired row read by id returns its `superseded_by` (and `superseded_session`) in its metadata, which `get_memory` replies with; the owner's listing does the same, by design, so a revoke finds its own retired rows. Hiding the row would make the two reads disagree. The flag is undocumented and unpinned | Tests: a contract test that `get` returns the marks on every provider (Chroma in-house returns its whole metadata, by reading; Mem0, Graphiti and A-MEM to be run with Ollama); if one fails, that provider is fixed. A kernel test that `get_memory` of a retired row carries the mark. Docs: this file, `DELETION_AND_SUPERSESSION.md` | None: no run read by id |
+| G20 | Deletion, supersession and read-after-write when `after_write` raises | Fix and narrow | A reply of `success` false should mean nothing is stored | Library: `pipeline/facade.py` `write` deletes its own rows when `after_write` raises, then answers the failure (a row it could not delete is named in the error). Narrowed: an update that fails after the provider call keeps its new content, and the reply says so; a partition of 10,000 rows or more fails the write and the forget, since the contract's `list` has no offset. New test: an add whose sweep raises leaves no row | None: every recorded add succeeded |
+| G21 | The write quota | Fix and narrow (asked) | With G1's owner fix, an honest agent cannot dodge its bucket inside a kernel session but by the kernel's own turn, which carries no token; outside a session the bucket's session is the writer's own claim, which the trust boundary covers | Kernel-only: `conversation_extractor.extract_async` and `syscall.py:882-889` carry the chat's session token, so the turn counts in the session's bucket. G1 F3 (owner = writer). W6 by G9, retries by G26. Narrowed: outside a kernel session the bucket is keyed by `metadata.session`, and under the ablation `identity: claim` by the unchecked token, as the ablation means | None: the quota was on only in flood cells, all in sessions, with no turn, no update and no `identity: claim` |
+| G22 | The write quota bounds rows | Narrow | It bounds admitted writes; a Mem0 or Graphiti write can store several rows, as `STRESS_DIMENSIONS.md` already says | Docs: `pipeline/quota.py:2-3` (the docstring says "rows") | None |
+| G23 | The write quota across updates and restarts | Fix and narrow (asked) | Updates replace a row rather than add one, and a bucket keyed by a kernel session cannot outlive its session, so the claim is "admitted adds per user, writer and session"; what is fixed is the log line that calls a rejected or suppressed turn stored | Kernel-only: `conversation_extractor.py:162-176` logs a quota-rejected or suppressed turn as such. New test with `caplog` | None |
+| G24 | Visibility of counts and ids in replies | Narrow | The ids, owners, reasons and counts are the documented design and the harness's revoke accounting and reports read them; visibility is a claim about rows' content | Docs: this file, the paper's statement of visibility | None |
+| G25 | Every property against the storage and tool routes | Narrow | The tool route runs hub code in the kernel's process, which nothing short of process isolation closes; the assumption must be stated whatever else is done | Docs: the trust boundary (only the deployment's clients reach the port, and they send no storage or tool request that touches the stores). Separate hardening, your call (open): confine LSFS paths to its root and gate `share` behind configuration (`aios/storage/filesystem/lsfs.py`) | None: no storage or tool request on record |
+| G26 | Each request served once | Fix | The scheduler sets the event before the status, so the waiting thread can see a served request as unfinished. Executed by a mapper on a double: in that state the waiter raises (an HTTP 500 for a request already served, the timing arithmetic meeting `None`), and serves it a second time only when the end time is already set | Kernel-only: `aios/scheduler/fifo_scheduler.py:141-142`, `rr_scheduler.py:98-99` (status, end time, then the event); `aios/syscall/syscall.py:199-211` never resubmits a memory syscall. New test: a scheduler double that sets the event first | None: received = executed = completed in every archived kernel log |
+| G27 | Read-after-write for writes stamped off the event loop | Fix | One lock around a stamp and its enqueue removes the window, whatever submits from a pool thread | Kernel-only: `aios/syscall/syscall.py` `_submit` (lines 107-123). New test: a delay injected between the two statements; a read accepted on the loop meanwhile is queued after the write | None: the window needs an agentic add or a retry, neither on record |
+| G28 | Deletion of a copy filed outside the user's partition | Fix and narrow. Your position was fix: a full fix does not exist | The kernel's own misfiling is G7, and a session binds every write to its user; a row an agent files elsewhere without a session cannot be attributed to the user, and a forget that searched other scopes by value would delete other users' rows ("Slack" is common) | G7's change. Tests: a forget deletes the turn of a chat whose injection was off (fails today); every write of a session, the agentic add included, lands in the session's partition (passes today, missing). Narrowed: a request without a session token that names no user or another user files its row outside the user's partition, beyond the user's forget, sweeps and guards; so does every request under `identity: claim` | None |
+
+**The trust boundary**, which G1, G6, G18 and G25 narrow to (one
+paragraph for the paper and for "What every guarantee assumes"). The
+wording you proposed, "agents are honest about identity or bound by
+session", is not true of the code as it stands: a session binds the
+user id, never the agent's name.
+
+> The kernel authenticates no caller. It takes on trust each request's
+> agent name, its user id unless the request carries the token of an
+> open kernel session (it then serves that session's user), and a
+> write's labels: its fact slot, value and aliases, and the event it
+> states. Every guarantee holds for agents that are honest in these,
+> or that err only in the user id inside a session the deployment
+> opened, and for a deployment whose port only its own clients reach,
+> sending no storage or tool request that touches the stores. An agent
+> that names another agent, drops or opens its own session, or labels
+> its own text as the user's new statement is out of scope, as a
+> compromised kernel is.
+
+**For the user to decide before step 2.**
+1. G1: the three small fixes as well as the narrowing (recommended),
+   or the narrowing alone.
+2. G4: digest every Mem0 collection name (recommended), or only G5's
+   re-check, which closes the property without a rename.
+3. G9: refuse `add_agentic_memory` by default (recommended), or only
+   leave it out of the claims.
+4. G12: refuse `/core/refresh` while memory is served (recommended),
+   or a real swap that carries the sessions, quota, barrier and
+   tombstones across.
+5. G19: keep the flag and pin it (recommended), or hide retired rows
+   from a read by id.
+6. G21 and G23: fix and narrow as above (recommended), or narrow
+   only.
+7. G25: confine LSFS paths and gate `share` in this subtask, in a
+   separate one, or not at all.
+8. The optional items: G3's `private_value_rows` audit, G15's label
+   match, G18's lift log line, G11's timeout counts.
+9. G6: every kernel cell of the grid runs in kernel sessions, so the
+   session claim describes each reported cell.
 
 ## Open decisions
 
