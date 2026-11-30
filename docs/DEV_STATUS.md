@@ -54,6 +54,7 @@ do not describe this branch.
 | 18 | Agent count, concurrency and faulty-agent stress dimensions; event-driven scheduler | Done |
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
+| 20b | Guarantee fixes (`GUARANTEES.md`, "Triage") | Step 1 (triage) done; awaiting review |
 
 ### Subtask 1
 
@@ -4125,6 +4126,38 @@ metrics in one module (`METRICS.md`, `BENCHMARK_V2.md` Amendment 10,
 - **Resolved 2026-11-25** (open decision 8): the grid has one
   `no_memory` cell per model, and a decision accuracy is also reported
   with the correct letters evened out. No grid cell has run.
+
+### Subtask 20b
+
+Guarantee fixes: every guarantee the paper claims either holds in code,
+with a test that fails without it, or is narrowed in writing to what
+does hold. No grid cell runs on a kernel whose claimed properties are
+false.
+
+- **Before it** (2026-11-25, the user's answers): the seven spec
+  branches pushed and merged with merge commits (AIOS
+  `spec/guarantees`, `paper-notes`, `related-work-notes`,
+  `full-grid-size`, `external-benchmark`, `second-runtime`; Cerebrum
+  `spec/human-rating-kit`), key-scanned first, and both branches
+  pushed. Open decision 8 resolved (AIOS `9a73e19`). The human-rating
+  kit's unit tests ran for the first time (32 passed) and its page was
+  opened in Chrome: three faults fixed, with tests (34 passed), and
+  `HUMAN_RATING.md` corrected (Cerebrum `effe5bf`).
+- **Step 1, triage** (2026-11-30): a decision for each of the 28 gaps
+  in `GUARANTEES.md`, "Triage (Subtask 20b, step 1)": 10 fix, 10
+  narrow, 2 by design (G2, G19), and 6 fix and narrow. Against the
+  user's starting positions: G1 fix and narrow (three small library
+  and handler fixes besides the narrowing); G19 by design (a retired
+  row read by id already carries `superseded_by`, executed on the
+  library; it needs pinning, not hiding); G28 fix and narrow (no full
+  fix exists outside a session). G21 and G23: fix and narrow,
+  recommended. No proposed fix changes a recorded number: no recorded
+  run sent a fixed gap's trigger. Five read-only mappers and five
+  investigators ran; the usage limit stopped the other eight
+  investigators and every verifier, so G8 to G13, G17, G19 to G23 and
+  G25 to G27 were decided from the maps and the code, and no row had a
+  second reader. Nine choices for the user close the section.
+- **Open**: steps 2 to 4 wait on the review.
 
 ## Notes for the paper
 
