@@ -622,15 +622,14 @@ class TestPrivacyBoundaryEdgeCases:
                 # owner_agent intentionally missing
             },
         }
-        # owner_agent="" != "assistant_agent" → not own
-        # mem_policy == "shared" → passes privacy invariant
-        # mem_user == "alex" → matches
+        # A row with no owner is no agent's own and is visible to
+        # nobody, shared or not (Subtask 20b, G1). It used to pass here
+        # because its policy is shared and its user matches.
         results = _apply_sharing_filter(
             [candidate], "assistant_agent",
             "alex", "shared", _extract_filter_metadata,
         )
-        # Should pass because policy is shared and user matches
-        assert len(results) == 1
+        assert len(results) == 0
 
     def test_empty_string_user_id_does_not_match_real_user(self):
         """Empty string user_id must not match a real user_id."""

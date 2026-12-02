@@ -253,10 +253,17 @@ class MemoryPipeline:
             metadata["user_id"] = user_id or agent_name
         # Stored under the resolver's canonical id (HETEROGENEITY.md).
         metadata["user_id"] = self.resolver.canonical(metadata["user_id"])
-        # The visibility rule keys on owner_agent, so a write without
-        # one would be invisible even to its author.
-        if not metadata.get("owner_agent"):
-            metadata["owner_agent"] = agent_name
+        # A write is owned by the agent that wrote it, whatever owner it
+        # names: the visibility rule and the quota key on owner_agent,
+        # and an agent may not file its text as another's (Subtask 20b,
+        # G1).
+        claimed = metadata.get("owner_agent")
+        if claimed and claimed != agent_name:
+            logger.warning(
+                "write: agent %s claimed owner %r; stored as its own",
+                agent_name, claimed,
+            )
+        metadata["owner_agent"] = agent_name
         # The rest of the required metadata (PROVIDER_CONTRACT.md).
         metadata.setdefault("memory_type", "")
         if not metadata.get("sharing_policy"):
