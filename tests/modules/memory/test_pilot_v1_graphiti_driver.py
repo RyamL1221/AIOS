@@ -27,6 +27,9 @@ AMEM_DRIVER = DRIVER.parent / "run_pilot_v1_amem.sh"
 # set_memory_mode.py, records its arguments; as archive_artifacts.py,
 # runs the real script.
 RECORDING = """#!/bin/bash
+case "$1" in  # the conflict-copy pre-flight (Subtask 20b): no copies
+    */check_conflict_copies.py) exit 0 ;;
+esac
 if [ "$1" = "scripts/archive_artifacts.py" ]; then
     shift; exec "$SIM_PYTHON" "$SIM_ARCHIVE" "$@"
 fi

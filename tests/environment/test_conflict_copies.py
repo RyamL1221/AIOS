@@ -1,0 +1,90 @@
+"""No benchmark run starts while an iCloud conflict copy exists under
+the checkouts (Subtask 20b): ``scripts/check_conflict_copies.py`` finds
+them, and every driver runs it before anything else and stops on one."""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from scripts.check_conflict_copies import (  # noqa: E402
+    conflict_copies,
+    main,
+)
+
+DRIVERS = sorted(
+    path for path in (ROOT / "scripts").glob("run_*.sh")
+    if re.search(r"run_evaluation|uvicorn", path.read_text())
+)
+
+
+@pytest.mark.parametrize("name", [
+    "launch 2.py", "config.yaml 2.example", "index 3", "requirements 2.txt",
+    "3db207b8bc6be212 2", "notes 12.md",
+])
+def test_a_copy_is_found(tmp_path, name):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / name).write_text("x")
+    assert [p.name for p in conflict_copies(tmp_path)] == [name]
+    assert main([str(tmp_path)]) == 1
+
+
+def test_a_copied_directory_is_reported_once(tmp_path):
+    copy = tmp_path / ".venv" / "chromadb 2"
+    (copy / "sub").mkdir(parents=True)
+    (copy / "sub" / "a.py").write_text("x")
+    assert conflict_copies(tmp_path) == [copy]
+
+
+@pytest.mark.parametrize("name", [
+    "launch.py", "python3.11", "test_v2.py", "chroma 1.py", "a b.py",
+    "pg16b", "s15b2",
+])
+def test_ordinary_names_are_not_copies(tmp_path, name):
+    (tmp_path / name).write_text("x")
+    assert conflict_copies(tmp_path) == []
+    assert main([str(tmp_path)]) == 0
+
+
+def test_a_missing_root_is_an_error(tmp_path):
+    assert main([str(tmp_path / "nope")]) == 2
+
+
+def test_there_are_drivers():
+    assert len(DRIVERS) >= 10
+
+
+@pytest.mark.parametrize("driver", DRIVERS, ids=lambda p: p.name)
+def test_every_driver_checks_first_and_stops_on_a_copy(driver):
+    lines = driver.read_text().splitlines()
+    (check,) = [n for n, line in enumerate(lines)
+                if "scripts/check_conflict_copies.py" in line]
+    assert lines[check].rstrip().endswith("|| exit 1")
+    first_run = next(n for n, line in enumerate(lines)
+                     if not line.lstrip().startswith("#")
+                     and re.search(r"run_evaluation|uvicorn|pip install",
+                                   line))
+    assert check < first_run
+
+
+def test_the_driver_stops_before_starting_anything(tmp_path):
+    """The check's exit status stops the shell: run the driver's lines
+    up to the check, with a copy present, under bash."""
+    driver = (ROOT / "scripts" / "run_bench_v2.sh").read_text().splitlines()
+    (check,) = [n for n, line in enumerate(driver)
+                if "check_conflict_copies.py" in line]
+    script = tmp_path / "head.sh"
+    copy_root = tmp_path / "tree"
+    (copy_root / "x").mkdir(parents=True)
+    (copy_root / "x" / "a 2.py").write_text("x")
+    script.write_text(
+        f'AIOS="{ROOT}"\n'
+        f'"$AIOS/.venv/bin/python" "$AIOS/scripts/check_conflict_copies.py"'
+        f' "{copy_root}" || exit 1\necho reached\n')
+    run = subprocess.run(["bash", str(script)], capture_output=True,
+                         text=True)
+    assert run.returncode == 1 and "reached" not in run.stdout
