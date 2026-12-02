@@ -669,7 +669,9 @@ def bind_chat_request(request, query):
     if user_id:
         query._request_user_id = user_id
     if manager is not None:
-        query._barrier_snapshot = manager.arrival_snapshot(user_id)
+        query._barrier_snapshot = manager.arrival_snapshot(
+            user_id, agent_name=request.agent_name
+        )
 
 
 @app.get("/memory/audit")

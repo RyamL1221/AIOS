@@ -365,22 +365,33 @@ class MemoryManager:
         # Canonical ids before stamping, so the barrier keys of a write
         # and a read for the same user agree.
         self.canonicalize_request(query)
+        # A request that names no user is served in the agent's own
+        # scope, and is stamped there (Subtask 20b, G10): a write under
+        # the scope the library files it in, a read under the scope the
+        # selector and the listing wait on. The two are the agent's name
+        # for every agent whose name the identity rules leave alone.
+        agent = memory_syscall.agent_name
+        own_scope = self.canonical_user_id(agent) or agent
         if operation in ("add_memory", "add_agentic_memory"):
-            user_id = query.params.get("metadata", {}).get("user_id")
+            user_id = (query.params.get("metadata") or {}).get(
+                "user_id") or own_scope
             if user_id:
                 memory_syscall.barrier_seq = self.barrier.acquire(user_id)
-        elif operation == "update_memory":
-            user_id = self._update_user_id(query)
+        elif operation in ("update_memory", "remove_memory"):
+            # A delete is a write to what a read returns: stamped like
+            # one, so a read accepted after it waits for it (G8).
+            user_id = self._update_user_id(query) or own_scope
             if user_id:
                 memory_syscall.barrier_seq = self.barrier.acquire(user_id)
         elif operation == "forget_memory":
+            # A forget without a user is refused, so it is not stamped.
             user_id = query.params.get("user_id")
             if user_id:
                 memory_syscall.barrier_seq = self.barrier.acquire(user_id)
         elif operation in (
             "retrieve_memory", "retrieve_memory_raw", "list_memory",
         ):
-            user_id = query.params.get("user_id")
+            user_id = query.params.get("user_id") or agent
             if user_id:
                 memory_syscall.barrier_snapshot = self.barrier.snapshot(
                     user_id
@@ -455,13 +466,17 @@ class MemoryManager:
             return bound, {"claimed": claimed, "bound": bound}
         return bound, None
 
-    def arrival_snapshot(self, user_id: Optional[str]) -> Optional[int]:
+    def arrival_snapshot(
+        self, user_id: Optional[str], agent_name: Optional[str] = None,
+    ) -> Optional[int]:
         """The barrier sequence a chat request arriving now must wait
         for (Subtask 18): taken when the kernel accepts it, so a write
         accepted after it never delays it and one accepted before it is
-        always covered. None (take one at injection) without a user, a
-        barrier, or with a provider that commits synchronously."""
-        uid = self.canonical_user_id(user_id)
+        always covered. A chat naming no user is served in the agent's
+        own scope and snapshots it (Subtask 20b, G10). None (take one at
+        injection) without a user or an agent, a barrier, or with a
+        provider that commits synchronously."""
+        uid = self.canonical_user_id(user_id) or agent_name
         barrier = getattr(self, "barrier", None)
         if not uid or barrier is None:
             return None
@@ -627,7 +642,8 @@ class MemoryManager:
                 # barrier's timeout.
                 self._release_stamp(
                     memory_syscall,
-                    (query.params.get("metadata") or {}).get("user_id"),
+                    (query.params.get("metadata") or {}).get("user_id")
+                    or self._own_scope(memory_syscall),
                 )
                 return self._failure("add_memory", memory_syscall, e)
             metadata = memory_note.metadata or {}
@@ -815,7 +831,9 @@ class MemoryManager:
         if not params.get("memory_id"):
             # Refused before the library runs, which would release the
             # sequence stamped at acceptance: release it here.
-            self._release_stamp(memory_syscall, user_id)
+            self._release_stamp(
+                memory_syscall, user_id or self._own_scope(memory_syscall)
+            )
             return MemoryResponse(
                 success=False, error="update_memory needs params.memory_id"
             )
@@ -851,6 +869,12 @@ class MemoryManager:
             or (params.get("metadata") or {}).get("user_id")
         )
 
+    def _own_scope(self, memory_syscall) -> str:
+        """The scope a request that names no user is stamped and served
+        in: the agent's own name, in canonical form."""
+        agent = memory_syscall.agent_name
+        return self.canonical_user_id(agent) or agent
+
     def _release_stamp(self, memory_syscall, user_id: Optional[str]) -> None:
         """Release the barrier sequence stamped on a write syscall that
         failed before reaching the library (which releases its own)."""
@@ -884,10 +908,13 @@ class MemoryManager:
         query = memory_syscall.query
         memory_id = (query.params or {}).get("memory_id")
         try:
+            # Held against the barrier from acceptance (Subtask 20b, G8);
+            # the library releases the sequence on every path.
             deleted = self.memory_pipeline().delete(
                 memory_syscall.agent_name,
                 self._caller_user_id(query),
                 memory_id,
+                barrier_seq=getattr(memory_syscall, "barrier_seq", 0),
             )
         except Exception as e:
             return self._failure("remove_memory", memory_syscall, e)

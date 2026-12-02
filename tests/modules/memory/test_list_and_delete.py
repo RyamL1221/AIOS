@@ -447,12 +447,14 @@ def test_list_memory_is_stamped_like_a_retrieval():
     # Canonical, so the wait keys on the user the write was stamped for.
     assert listing.query.params["user_id"] == "alice"
     assert listing.barrier_snapshot == pending
-    # Without a user, nothing to wait for: the sentinel, as for search.
+    # Without a user it is served in the agent's own scope and waits
+    # for the writes stamped there (Subtask 20b, G10); it used to take
+    # no snapshot at all.
     unscoped = MemorySyscall(WRITER, MemoryQuery(
         operation_type="list_memory", params={},
     ))
     manager.stamp_syscall(unscoped)
-    assert getattr(unscoped, "barrier_snapshot", 0) == 0
+    assert unscoped.barrier_snapshot == manager.barrier.snapshot(WRITER)
     manager.barrier.release("alice", pending, success=True)
 
 
