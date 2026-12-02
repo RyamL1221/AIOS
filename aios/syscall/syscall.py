@@ -52,6 +52,9 @@ class SyscallExecutor:
         """Initialize the SyscallExecutor."""
         self.id = 0
         self.id_lock = threading.Lock()
+        # Held from a memory syscall's stamp to its enqueue, so requests
+        # are queued in the order they were stamped (Subtask 20b, G27).
+        self.accept_lock = threading.Lock()
         self.context_injector = None
         self.conversation_extractor = None
         # Optional reference to the kernel's MemoryManager. Wired
@@ -109,21 +112,36 @@ class SyscallExecutor:
             # quota counts per session (Subtask 18).
             syscall.session_token = session_token
             mm = self._memory_manager()
-            if mm is not None:
-                mm.stamp_syscall(syscall)
-
-        if isinstance(syscall, LLMSyscall):
+            # Stamped and queued under one lock: a request stamped after
+            # another is never queued before it, whichever thread
+            # submits it (Subtask 20b, G27). A read stamped after a
+            # write waits on the memory thread for that write, so it
+            # must not be served first.
+            with self._accept_lock():
+                if mm is not None:
+                    mm.stamp_syscall(syscall)
+                global_memory_req_queue_add_message(syscall)
+        elif isinstance(syscall, LLMSyscall):
             global_llm_req_queue_add_message(syscall)
             print(f"Syscall {syscall.agent_name} added to LLM queue")
         elif isinstance(syscall, StorageSyscall):
             global_storage_req_queue_add_message(syscall)
         elif isinstance(syscall, ToolSyscall):
             global_tool_req_queue_add_message(syscall)
-        elif isinstance(syscall, MemorySyscall):
-            global_memory_req_queue_add_message(syscall)
 
         syscall.start()
         return syscall
+
+    def _accept_lock(self):
+        """The lock held from a memory syscall's stamp to its enqueue
+        (made on first use for an executor built without __init__)."""
+        lock = getattr(self, "accept_lock", None)
+        if lock is None:
+            with self.id_lock:
+                lock = getattr(self, "accept_lock", None)
+                if lock is None:
+                    lock = self.accept_lock = threading.Lock()
+        return lock
 
     def _memory_manager(self):
         return self.memory_manager or (
@@ -208,6 +226,18 @@ class SyscallExecutor:
             completed_response = syscall.get_response()
             
             if syscall.get_status() == "done":
+                break
+
+            # A memory request is never submitted a second time: it was
+            # stamped and served once, and a second service would store a
+            # write twice, count it twice against the quota, or answer a
+            # delete or a forget from the second run (Subtask 20b, G26).
+            from aios.syscall.memory import MemorySyscall
+            if isinstance(syscall, MemorySyscall):
+                logger.warning(
+                    "memory syscall of %s ended with status %r; not "
+                    "resubmitted", agent_name, syscall.get_status(),
+                )
                 break
             
             # breakpoint()

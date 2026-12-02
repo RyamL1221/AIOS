@@ -138,9 +138,12 @@ class FIFOScheduler(BaseScheduler):
             response = executor(syscall)
             syscall.set_response(response)
 
-            syscall.event.set()
+            # Done before the waiting thread is woken: woken first, it
+            # could find the syscall unfinished and submit it again
+            # (Subtask 20b, G26).
             syscall.set_status("done")
             syscall.set_end_time(time.time())
+            syscall.event.set()
 
             self.logger.log(
                 f"Completed {syscall_type} syscall for {syscall.agent_name}. "
