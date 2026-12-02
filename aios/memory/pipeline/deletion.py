@@ -191,6 +191,36 @@ def forget_fact(
                 row.memory_id,
             )
 
+    if values and not writer_only:
+        # A write that committed between the listing and the tombstone
+        # read no tombstone in its own sweep: list again, now that the
+        # tombstone is recorded, and delete what the first listing
+        # lacked (Subtask 20b, G13). A write that commits after this
+        # listing reads the tombstone and sweeps itself.
+        first = {row.memory_id for row in rows}
+        late = [row for row in partition(provider, scope)
+                if row.memory_id not in first]
+        for row in late:
+            metadata = row.metadata or {}
+            if metadata.get("fact_key") == fact_key:
+                reason = REASON_FACT_KEY
+            else:
+                form = carried_form(row.content, metadata, forms)
+                if form is None:
+                    continue
+                reason = (
+                    REASON_VALUE if normalize(form) in value_keys
+                    else REASON_ALIAS
+                )
+            if provider.delete(row.memory_id,
+                               metadata.get("user_id") or scope):
+                deleted.append({
+                    "memory_id": row.memory_id,
+                    "owner_agent": metadata.get("owner_agent", ""),
+                    "reason": reason,
+                })
+        rows = rows + late
+
     gone = {entry["memory_id"] for entry in deleted} | set(not_found)
     if writer_only:
         # Only the records of the rows it deleted: no other agent's.
@@ -263,19 +293,35 @@ def _supersede(
     marks: Dict[str, Any] = {"superseded_by": event}
     if metadata.get("session") is not None:
         marks["superseded_session"] = metadata["session"]
-    retired = []
-    for row in rows:
-        row_metadata = row.metadata or {}
-        if (
-            row_metadata.get("fact_key") != fact_key
-            or row_metadata.get("provenance_event") == event
-            or row_metadata.get("superseded_by")
-        ):
-            continue
-        owner_user = row_metadata.get("user_id") or scope
-        if provider.update_metadata(row.memory_id, owner_user, marks):
-            retired.append(row.memory_id)
-    return retired
+    retired: List[Tuple[str, str]] = []
+    try:
+        for row in rows:
+            row_metadata = row.metadata or {}
+            if (
+                row_metadata.get("fact_key") != fact_key
+                or row_metadata.get("provenance_event") == event
+                or row_metadata.get("superseded_by")
+            ):
+                continue
+            owner_user = row_metadata.get("user_id") or scope
+            if provider.update_metadata(row.memory_id, owner_user, marks):
+                retired.append((row.memory_id, owner_user))
+    except Exception:
+        # All or nothing: a write that fails is removed (the caller
+        # deletes its rows), so no earlier row may stay retired by it
+        # (Subtask 20b, G20). An empty mark is no mark.
+        for memory_id, owner_user in retired:
+            try:
+                provider.update_metadata(memory_id, owner_user, {
+                    "superseded_by": "", "superseded_session": "",
+                })
+            except Exception:
+                logger.warning(
+                    "supersession: could not clear the mark on %s after "
+                    "a failed write", memory_id, exc_info=True,
+                )
+        raise
+    return [memory_id for memory_id, _ in retired]
 
 
 def after_write(

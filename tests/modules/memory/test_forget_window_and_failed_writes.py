@@ -1,0 +1,149 @@
+"""A forget and a write that overlap, and a write whose follow-up fails
+(Subtask 20b, gaps G13 and G20; docs/GUARANTEES.md, "Triage").
+
+- G13: a write that commits between a forget's listing and its
+  tombstone is deleted by the forget: the forget lists the partition
+  again once the tombstone is recorded. A write that commits after that
+  reads the tombstone in its own sweep.
+- G20: an add whose ``after_write`` (the lift, the sweep, supersession)
+  raises leaves no row of its own: the reply ``success`` false means
+  nothing is stored.
+"""
+import json
+
+import pytest
+
+from aios.memory.note import MemoryNote
+from aios.memory.pipeline.facade import MemoryPipeline
+from aios.memory.pipeline.settings import PipelineSettings
+from aios.memory.pipeline.tombstones import TombstoneStore
+from aios.memory.providers.in_house import InHouseProvider
+
+USER = "alice"
+WRITER = "profile_agent"
+OTHER = "task_agent"
+
+
+def statement_note(text, value, event, owner=WRITER, fact_key="lawyer"):
+    return MemoryNote(content=text, metadata={
+        "user_id": USER, "owner_agent": owner, "sharing_policy": "shared",
+        "fact_key": fact_key, "provenance_event": event,
+        "structured": json.dumps({"fact_key": fact_key, "value": value}),
+    })
+
+
+class WriteDuringListing(InHouseProvider):
+    """The store's first listing lets another agent's write commit just
+    after it, as a write off the forget's queue could: between the
+    forget's listing and its tombstone."""
+
+    def __init__(self):
+        super().__init__()
+        self.during_first_listing = None
+
+    def list(self, user_id, top_k):
+        rows = super().list(user_id, top_k)
+        if self.during_first_listing is not None:
+            commit, self.during_first_listing = (
+                self.during_first_listing, None)
+            commit()
+        return rows
+
+
+def test_a_write_committed_inside_the_forgets_window_is_deleted():
+    provider = WriteDuringListing()
+    provider.initialize({})
+    pipe = MemoryPipeline(provider, PipelineSettings(),
+                          tombstones=TombstoneStore())
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    # The echo commits with no sweep: the tombstone is not recorded yet.
+    provider.during_first_listing = lambda: provider.add(MemoryNote(
+        content="Remind me to call Greta Sandvik.", metadata={
+            "user_id": USER, "owner_agent": OTHER,
+            "sharing_policy": "shared"}))
+    report = pipe.forget(WRITER, USER, "lawyer")
+    assert [r.content for r in provider.list(USER, 100)] == []
+    assert len(report["deleted"]) == 2
+
+
+class FailingMark(InHouseProvider):
+    """A store whose metadata-only update (a supersession mark) fails."""
+
+    def update_metadata(self, memory_id, user_id, metadata):
+        raise RuntimeError("mark failed")
+
+
+def test_an_add_whose_after_write_raises_leaves_no_row():
+    provider = FailingMark()
+    provider.initialize({})
+    pipe = MemoryPipeline(
+        provider, PipelineSettings(supersession="exclude"),
+        tombstones=TombstoneStore())
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    with pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, statement_note(
+            "My lawyer is Ola Berg.", "Ola Berg", "e2"))
+    assert [r.content for r in provider.list(USER, 100)] == [
+        "My lawyer is Greta Sandvik."]
+
+
+class FailingTombstones(TombstoneStore):
+    def forms(self, user_id):
+        raise RuntimeError("tombstone store down")
+
+
+def test_an_add_whose_sweep_cannot_read_the_tombstones_leaves_no_row():
+    provider = InHouseProvider()
+    provider.initialize({})
+    pipe = MemoryPipeline(provider, PipelineSettings(),
+                          tombstones=FailingTombstones())
+    with pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, MemoryNote(content="hello", metadata={
+            "user_id": USER}))
+    assert provider.list(USER, 100) == []
+
+
+class SecondMarkFails(InHouseProvider):
+    """A store whose second supersession mark fails, after the first
+    was written."""
+
+    def __init__(self):
+        super().__init__()
+        self.marks = 0
+
+    def update_metadata(self, memory_id, user_id, metadata):
+        if metadata.get("superseded_by"):
+            self.marks += 1
+            if self.marks == 2:
+                raise RuntimeError("mark failed")
+        return super().update_metadata(memory_id, user_id, metadata)
+
+
+def test_a_write_that_fails_midway_through_its_marks_retires_nothing():
+    provider = SecondMarkFails()
+    provider.initialize({})
+    tombstones = TombstoneStore()
+    # Two earlier rows of the slot, both unmarked (written with
+    # supersession off), so the failing write has two marks to make.
+    earlier = MemoryPipeline(provider, PipelineSettings(),
+                             tombstones=tombstones)
+    earlier.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    earlier.write(OTHER, None, statement_note(
+        "The user's lawyer is Greta Sandvik.", "Greta Sandvik", "e1b",
+        owner=OTHER))
+    pipe = MemoryPipeline(
+        provider, PipelineSettings(supersession="exclude"),
+        tombstones=tombstones)
+    with pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, statement_note(
+            "My lawyer is Ola Berg.", "Ola Berg", "e2"))
+    rows = provider.list(USER, 100)
+    assert sorted(r.content for r in rows) == [
+        "My lawyer is Greta Sandvik.",
+        "The user's lawyer is Greta Sandvik."]
+    assert not any(r.metadata.get("superseded_by") for r in rows)
+    selected, _ = pipe.retrieve(WRITER, USER, "lawyer", k=10)
+    assert len(selected) == 2
