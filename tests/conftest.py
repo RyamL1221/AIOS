@@ -8,6 +8,23 @@ import os
 # itself (``_graphiti_script.load_env``: ``NEO4J_*`` only).
 os.environ["LITELLM_MODE"] = "PRODUCTION"
 
+# A kernel built without ``memory.tombstones_path`` keeps its tombstones
+# in ``$AIOS_STATE_DIR`` (Subtask 20b, G17): the suite's go to a
+# directory of its own, never the user's ``~/.aios_state``. Set here for
+# imports, and per test below, so no two tests share a tombstone file.
+import tempfile  # noqa: E402
+
+import pytest  # noqa: E402
+
+os.environ["AIOS_STATE_DIR"] = tempfile.mkdtemp(prefix="aios_state_test_")
+
+
+@pytest.fixture(autouse=True)
+def _state_dir_of_its_own(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv(
+        "AIOS_STATE_DIR", str(tmp_path_factory.mktemp("aios_state"))
+    )
+
 # Test reports carry no key value (Subtask 17, Decision 3): the hook
 # redacts every report before the terminal or a JUnit XML prints it.
 from aios.utils.pytest_redact import (  # noqa: F401,E402

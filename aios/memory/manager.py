@@ -73,6 +73,47 @@ class _KernelIdentity(IdentityResolver):
         )
 
 
+# Subtask 20b, G17: the kernel's tombstones persist by default, in a
+# directory of the user's own outside any synced folder.
+STATE_DIR_ENV = "AIOS_STATE_DIR"
+DEFAULT_STATE_DIR = "~/.aios_state"
+IN_MEMORY = "memory"
+
+
+def default_tombstones_path() -> str:
+    """The kernel's tombstone file when ``memory.tombstones_path`` is
+    absent: ``tombstones.sqlite`` in ``$AIOS_STATE_DIR``, else in
+    ``~/.aios_state``."""
+    root = os.environ.get(STATE_DIR_ENV) or DEFAULT_STATE_DIR
+    return os.path.abspath(
+        os.path.join(os.path.expanduser(root), "tombstones.sqlite")
+    )
+
+
+def kernel_tombstones_path(
+    memory_config: Dict[str, Any], provider_type: Optional[str],
+) -> Optional[str]:
+    """Where the kernel keeps its tombstones; None keeps them in memory.
+    The key ``tombstones_path``: absent, the default file (the in-memory
+    test provider, whose rows do not survive a restart either, keeps
+    them in memory); ``memory``, in memory; a path, that file (``~``
+    expanded, relative paths against the working directory)."""
+    path = memory_config.get("tombstones_path")
+    if path == IN_MEMORY:
+        return None
+    if not path:
+        if provider_type == "in-memory":
+            return None
+        return default_tombstones_path()
+    return os.path.abspath(os.path.expanduser(str(path)))
+
+
+def in_icloud_folder(path: str) -> bool:
+    """Whether ``path`` is in a folder iCloud syncs (macOS)."""
+    return ("/Mobile Documents/" in path
+            or "/Library/CloudStorage/" in path)
+
+
 class MemoryManager:
     """
     Memory manager using pluggable providers.
@@ -214,14 +255,25 @@ class MemoryManager:
         # pipeline setting: a replicated store keeps its own. Without a
         # path they live in memory and a restart loses them; the v2
         # pre-flight refuses that.
-        path = memory_config.get("tombstones_path")
-        self.tombstones_path = os.path.abspath(path) if path else None
+        self.tombstones_path = kernel_tombstones_path(
+            memory_config, self.provider_type
+        )
         self.tombstones = TombstoneStore(self.tombstones_path)
         if self.tombstones_path is None:
             logger.info(
-                "memory.tombstones_path is not set: tombstones are kept "
-                "in memory and a restart loses them"
+                "memory tombstones: kept in memory (tombstones_path: "
+                "memory, or the in-memory test provider); a restart "
+                "loses them"
             )
+        else:
+            logger.info("memory tombstones: %s", self.tombstones_path)
+            if in_icloud_folder(self.tombstones_path):
+                logger.warning(
+                    "memory tombstones: %s is in an iCloud-synced "
+                    "folder, which can copy or roll back the file; "
+                    "use a path outside it (default %s)",
+                    self.tombstones_path, default_tombstones_path(),
+                )
         # Whether the kernel injects and extracts memories: off for the
         # agent-managed (native) conditions (docs/NATIVE_USAGE.md).
         self.auto_inject = bool(memory_config.get("auto_inject", False))

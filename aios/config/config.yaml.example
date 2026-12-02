@@ -86,7 +86,10 @@ memory:
   block_recency: false         # add a relative age per bullet, e.g. "(3 days ago)"
   block_recency_unit: "time"   # "time" (wall clock) or "session" (benchmark v2)
   supersession: "off"          # "off" or "exclude": a later statement retires earlier rows of its slot (docs/DELETION_AND_SUPERSESSION.md)
-  tombstones_path: ".aios_state/tombstones.sqlite"  # the kernel's tombstones of forgotten facts
+  # The kernel's tombstones of forgotten facts. Absent: the same file.
+  # Outside the checkout, which iCloud syncs; "memory" keeps them in
+  # memory (a restart loses them). docs/GUARANTEES.md, G17.
+  tombstones_path: "~/.aios_state/tombstones.sqlite"
 
 
   # The one embedding model every memory backend uses
