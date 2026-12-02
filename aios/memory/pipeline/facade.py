@@ -318,11 +318,19 @@ class MemoryPipeline:
                     raise
                 committed_at = time.time()
                 success = True
-                report = after_write(
-                    self.provider, self.tombstones, self.settings, uid,
-                    note_metadata_of(note), memory_id=memory_id,
-                    note_id=note.id,
-                )
+                try:
+                    report = after_write(
+                        self.provider, self.tombstones, self.settings,
+                        uid, note_metadata_of(note), memory_id=memory_id,
+                        note_id=note.id,
+                    )
+                except Exception:
+                    # A write whose follow-up failed is not stored: a
+                    # reply of success false means nothing is (Subtask
+                    # 20b, G20). Its own rows are deleted, then the
+                    # failure is raised.
+                    self._remove_own_rows(uid, memory_id, note.id)
+                    raise
             kept_own = report.pop("kept_own")
             if outcome is not None:
                 outcome.update(report)
@@ -337,6 +345,33 @@ class MemoryPipeline:
             # Waiters are released even when the provider raised.
             if self.barrier:
                 self.barrier.release(uid, barrier_seq, success=success)
+
+    def _remove_own_rows(
+        self, uid: str, memory_id: Optional[str], note_id: Optional[str]
+    ) -> None:
+        """Delete the rows a failed write stored: the one the provider
+        named and any carrying its note's id (Mem0's extraction may
+        store several). A row it cannot delete is logged at ERROR with
+        its id, since it stays stored."""
+        own = {memory_id} if memory_id else set()
+        try:
+            own |= {
+                row.memory_id for row in self.provider.list(uid, LIST_TOP_K)
+                if note_id
+                and (row.metadata or {}).get("memory_note_id") == note_id
+            }
+        except Exception:
+            logger.warning("write: could not list the rows of a failed "
+                           "write for user_id=%s", uid, exc_info=True)
+        for row_id in own:
+            try:
+                self.provider.delete(row_id, uid)
+            except Exception:
+                logger.error(
+                    "write: row %s of a failed write for user_id=%s could "
+                    "not be deleted and stays stored", row_id, uid,
+                    exc_info=True,
+                )
 
     def locate(
         self, memory_id: str, user_id: Optional[str], agent_name: str

@@ -484,8 +484,9 @@ def test_a_retrieval_accepted_after_a_forget_waits_for_it():
     assert forget.result["response"].success
     found = retrieval.result["response"].search_results
     assert ids(found) == [seeded["city"]]
+    # The forget lists again after its tombstone (Subtask 20b, G13).
     assert [op for op, user in store.calls if user == USER] == [
-        "list", "delete", "delete", "delete", "search",
+        "list", "delete", "delete", "delete", "list", "search",
     ]
     assert ids(elsewhere.result["response"].search_results) == [
         seeded["bob"],
