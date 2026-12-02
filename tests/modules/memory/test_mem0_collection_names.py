@@ -24,11 +24,19 @@ def test_long_ids_sharing_a_prefix_get_different_collections():
     assert len(a) <= 63 and VALID.match(a) and VALID.match(b)
 
 
-def test_ids_that_fit_keep_their_name():
+def test_a_long_id_keeps_the_name_it_had():
+    """Subtask 20b, G4: every name now carries a digest. Ids too long
+    to fit had one already and keep their names (values computed with
+    the code before the change); ids that fit used to keep their bare
+    name, which two ids could share."""
     p = provider()
-    assert p._collection_name_for_user("alice") == "mem0_memories_alice"
-    uid = "jordan_mcallister_h10-kmem0-kernel_shared-h0_t0"  # 47 chars
-    assert p._collection_name_for_user(uid) == f"mem0_memories_{uid}"
+    assert p._collection_name_for_user(
+        "jordan_mcallister_pilot-qwen-kmem0-kernel_shared-h2_t10"
+        "__kernel_shared"
+    ) == "mem0_memories_jordan_mcallister_pilot-qwen-kmem0-ker_188f431b6f"
+    assert p._collection_name_for_user(
+        "u007_bench-v2-s17-kinh-kernel_shared-h0__kernel_shared"
+    ) == "mem0_memories_u007_bench-v2-s17-kinh-kernel_shared-h_fb71e8946c"
 
 
 def test_the_name_is_stable():
@@ -43,3 +51,25 @@ def test_a_long_prefix_still_gives_valid_distinct_names():
     a = p._collection_name_for_user("user_" + "a" * 40 + "1")
     b = p._collection_name_for_user("user_" + "a" * 40 + "2")
     assert a != b and VALID.match(a) and VALID.match(b)
+
+
+# --- Subtask 20b, G4: every name carries a digest of the raw id --------
+
+
+def test_ids_that_sanitize_alike_get_different_collections():
+    p = provider()
+    names = {p._collection_name_for_user(uid) for uid in (
+        "alice.smith", "alice_smith", "alice smith", "alice@smith")}
+    assert len(names) == 4 and all(VALID.match(n) for n in names)
+
+
+def test_ids_without_an_ascii_letter_or_digit_get_their_own_collections():
+    p = provider()
+    names = [p._collection_name_for_user(uid)
+             for uid in ("张三", "李四", "@@@", "---", "default")]
+    assert len(set(names)) == 5 and all(VALID.match(n) for n in names)
+
+
+def test_a_short_id_keeps_its_readable_part_beside_the_digest():
+    name = provider()._collection_name_for_user("alice")
+    assert re.fullmatch(r"mem0_memories_alice_[0-9a-f]{10}", name)

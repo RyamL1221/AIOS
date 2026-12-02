@@ -328,11 +328,14 @@ def test_missing_memory_gets_the_same_refusal():
     assert response.error == "Memory not found"
 
 
-def test_lookup_without_user_id_tries_agent_scope_then_default():
+def test_lookup_without_user_id_reads_the_agents_own_scope_only():
+    """Subtask 20b, G5: a request naming no user reads the agent's own
+    scope and nothing else; it used to fall back to the provider's
+    default scope."""
     manager = make_manager()
     manager.provider = MagicMock()
     manager.provider.get.side_effect = [
-        None, Candidate("m", "c", {"owner_agent": AGENT}),
+        Candidate("m", "c", {"owner_agent": AGENT, "user_id": AGENT}),
     ]
     query = MemoryQuery(
         operation_type="get_memory", params={"memory_id": "m"}
@@ -343,10 +346,13 @@ def test_lookup_without_user_id_tries_agent_scope_then_default():
         call.args[1]
         for call in manager.provider.get.call_args_list
     ]
-    assert scopes == [AGENT, None]
+    assert scopes == [AGENT]
 
 
-def test_update_routes_to_the_collection_the_memory_was_found_in():
+def test_an_update_naming_no_user_does_not_reach_a_users_row():
+    """Subtask 20b, G5: a by-id update naming no user is served in the
+    agent's own scope; a row stored for a user is not found there. It
+    used to follow the row to its user's collection."""
     manager = make_manager()
     manager.provider = MagicMock()
     manager.provider.get.return_value = Candidate(
@@ -356,6 +362,13 @@ def test_update_routes_to_the_collection_the_memory_was_found_in():
         operation_type="update_memory",
         params={"memory_id": "m", "content": "new"},
     )
-    manager.address_request(MemorySyscall(AGENT, query))
+    response = manager.address_request(MemorySyscall(AGENT, query))
+    assert response.error == "Memory not found"
+    manager.provider.update.assert_not_called()
+    named = MemoryQuery(
+        operation_type="update_memory",
+        params={"memory_id": "m", "content": "new", "user_id": USER},
+    )
+    assert manager.address_request(MemorySyscall(AGENT, named)).success
     memory_id, user_id, content, _ = manager.provider.update.call_args.args
     assert (memory_id, user_id, content) == ("m", USER, "new")

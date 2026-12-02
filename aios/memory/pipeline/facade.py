@@ -341,19 +341,30 @@ class MemoryPipeline:
     def locate(
         self, memory_id: str, user_id: Optional[str], agent_name: str
     ) -> Optional[Candidate]:
-        """Fetch a memory named by id, wherever it is stored.
+        """Fetch a memory named by id in the caller's partition.
 
-        Providers keep one collection per user, so an id alone cannot
-        find a row. Uses the caller's user_id when given; otherwise tries
-        the agent's own scope, then the provider's default.
+        The scope is the named user in canonical form, else the agent's
+        own name, as for a listing. The row is returned only if its
+        stored ``user_id`` is that scope: a row of another user (two
+        users sharing a backend collection) or with no ``user_id`` is
+        not found (Subtask 20b, G4 and G5). Before, the provider's
+        ``get`` was trusted, and a request naming no user fell back to
+        the provider's default scope.
         """
-        user_id = self.resolver.canonical(user_id)
-        scopes = [user_id] if user_id else [agent_name, None]
-        for scope in scopes:
-            found = self.provider.get(memory_id, scope)
-            if found is not None:
-                return found
-        return None
+        scope = self.resolver.canonical(user_id) or agent_name
+        if not scope:
+            return None
+        found = self.provider.get(memory_id, scope)
+        if found is None:
+            return None
+        stored = (found.metadata or {}).get("user_id")
+        if stored != scope:
+            logger.warning(
+                "locate: memory %s was found for scope %r but is stored "
+                "for user_id=%r; not returned", memory_id, scope, stored,
+            )
+            return None
+        return found
 
     def update(
         self, agent_name: str, user_id: Optional[str], memory_id: str,

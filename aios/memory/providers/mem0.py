@@ -410,18 +410,21 @@ class Mem0Provider(MemoryProvider):
             prefix = "mem0"
             max_user_len = 63 - len(prefix) - 1
 
-        if len(sanitized_user_id) > max_user_len:
-            # Too long: keep a prefix and a hash of the full id, so two
-            # ids sharing a long prefix never share a collection (known
-            # issue 31). Ids that fit keep their name unchanged.
-            digest = hashlib.sha256(
-                str(user_id).encode("utf-8")
-            ).hexdigest()[:10]
-            keep = max_user_len - len(digest) - 1
-            head = sanitized_user_id[:keep].strip("_-") if keep > 0 else ""
-            sanitized_user_id = (
-                f"{head}_{digest}" if head else digest[:max_user_len]
-            )
+        # Every name ends in a digest of the raw id, so two ids never
+        # share a collection: not ids that differ only in characters the
+        # sanitizer replaces (alice.smith, alice_smith), nor ids with no
+        # ASCII letter or digit, which all sanitize to "default" (Subtask
+        # 20b, G4), nor long ids sharing a prefix (known issue 31). The
+        # readable part is kept for inspection; a long id keeps the name
+        # it had before.
+        digest = hashlib.sha256(
+            str(user_id).encode("utf-8")
+        ).hexdigest()[:10]
+        keep = max_user_len - len(digest) - 1
+        head = sanitized_user_id[:keep].strip("_-") if keep > 0 else ""
+        sanitized_user_id = (
+            f"{head}_{digest}" if head else digest[:max_user_len]
+        )
 
         if not sanitized_user_id:
             sanitized_user_id = "default"
@@ -495,6 +498,12 @@ class Mem0Provider(MemoryProvider):
             # Build per-user config from template.
             collection_name = (
                 self._collection_name_for_user(user_id)
+            )
+            # The name holds a digest, so a store is inspected by this
+            # line: which collection holds which user's rows.
+            logger.info(
+                "Mem0 collection for user_id=%r: %s",
+                user_id, collection_name,
             )
 
             # Remove the unpicklable PersistentClient from the base
