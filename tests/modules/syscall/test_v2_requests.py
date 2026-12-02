@@ -127,6 +127,7 @@ def test_chat_passes_the_request_session_to_injection_and_extraction():
     assert extract.call_args.args == (AGENT, "where is the sync?", "Birch.")
     assert extract.call_args.kwargs == {
         "user_id": USER, "session": 7, "provenance_event": None,
+        "session_token": None,
     }
 
 
@@ -154,6 +155,7 @@ def test_chat_passes_the_request_provenance_event_to_extraction():
     assert extract.call_args.kwargs == {
         "user_id": USER, "session": 7,
         "provenance_event": "u004-p6-integration",
+        "session_token": None,
     }
     assert executor.context_injector.inject.call_args.kwargs == {
         "user_id": USER, "session": 7, "barrier_snapshot": None,

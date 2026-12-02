@@ -54,6 +54,7 @@ class ConversationExtractor:
         user_id: str | None = None,
         session: int | None = None,
         provenance_event: str | None = None,
+        session_token: str | None = None,
     ) -> None:
         """Store a conversation pair in a background daemon thread.
 
@@ -79,6 +80,9 @@ class ConversationExtractor:
                 stamped on the stored turn as
                 ``metadata.provenance_event``, as the replicated and
                 native assistants stamp theirs. None stamps nothing.
+            session_token: The chat's kernel session, if it had one:
+                the turn counts in that session's write quota bucket,
+                as the session's other writes do (Subtask 20b, G21).
         """
         if not self.enabled:
             return
@@ -89,6 +93,7 @@ class ConversationExtractor:
                 agent_name, user_message, assistant_message, user_id,
                 session, provenance_event,
             )
+            syscall.session_token = session_token
             # Stamp here, on the request thread, and not in the
             # background: the chat response must not return before the
             # write is pending, or a retrieval issued right after it
@@ -165,6 +170,24 @@ class ConversationExtractor:
                     "Conversation extraction failed for user_id=%s: %s",
                     metadata["user_id"],
                     response.error,
+                )
+                return
+            # A write the quota rejected, or whose rows a sweep removed,
+            # answers success with no id: logged as what it was, not as
+            # stored (Subtask 20b, G23).
+            outcome = response.metadata or {}
+            if not response.memory_id:
+                reason = (
+                    f"quota ({outcome['quota_rejected']})"
+                    if outcome.get("quota_rejected")
+                    else "suppressed (it carried a forgotten value)"
+                    if outcome.get("suppressed")
+                    else "no row stored"
+                )
+                logger.info(
+                    "Conversation turn not stored for user_id=%s "
+                    "(agent=%s): %s",
+                    metadata["user_id"], syscall.agent_name, reason,
                 )
                 return
             logger.info(
