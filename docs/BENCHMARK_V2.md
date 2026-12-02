@@ -1242,8 +1242,9 @@ this does not show").
   control needs no kernel of its own, and the check reads what each
   revoke did.
 - **The kernel's tombstone file** is `memory.tombstones_path`, one
-  file whichever provider the kernel runs. Without it tombstones are
-  kept in memory, and the pre-flight refuses a kernel that reports no
+  file whichever provider the kernel runs. Without the key it was kept
+  in memory; since Subtask 20b (G17) it is `~/.aios_state/
+  tombstones.sqlite`. The pre-flight refuses a kernel that reports no
   path.
 - **Barrier sequences.** A forget refused for a missing user or slot
   (inside the library's barrier hold), an update refused before the

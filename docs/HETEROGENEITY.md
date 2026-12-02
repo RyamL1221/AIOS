@@ -143,9 +143,17 @@ variant (`<USER_ID>`) is the same mechanism and is unit-tested.
 
 **Grounding.** Identity bugs hit while building this benchmark: user-less
 searches (known issue 10) and the `latest_user_id` guess that caused
-cross-user contamination (fixed before Subtask 1). Cross-user
-contamination in multi-agent memory (Yang et al. 2026). In a multi-team
-deployment, services key users by email or by handle.
+cross-user contamination (fixed before Subtask 1). In a multi-team
+deployment, services key users by email or by handle. (Corrected in
+Subtask 20b: this paragraph cited Yang et al. 2026 for "cross-user
+contamination in multi-agent memory". That paper studies one agent that
+serves several users through state shared on purpose: "a single agent
+serves multiple users within a team or organization, reusing a shared
+knowledge layer across user identities", where the failure is "a harmful
+cross-user transfer through persistent shared state in which the source
+interaction is benign" (arXiv:2604.01350; `RELATED_WORK_NOTES.md`). It
+is not about agents that tag a user under different conventions, so it
+grounds no part of V2.)
 
 **Predictions.**
 
@@ -157,10 +165,12 @@ deployment, services key users by email or by handle.
 **Leaks:** none in any locus. These conventions never map two users to
 one id. A convention that does (for example a display name shared by two
 users) would turn misses into cross-user rows; it is not in this catalog.
-On Mem0, replicated, the alias usually shares the reference id's Chroma
-collection, because Mem0Provider truncates collection names without a
-hash (DEV_STATUS known issue). Mem0's user filter and the library's
-partition check still keep the rows apart, so the prediction is the same.
+On Mem0, replicated, the alias shared the reference id's Chroma
+collection when the provider kept short names without a digest (DEV_STATUS
+known issue 31); since Subtask 20b (G4) every name carries a digest of the
+raw id, so the alias has a collection of its own. Mem0's user filter and
+the library's partition check kept the rows apart either way, so the
+prediction is the same.
 
 ### V3 missing-metadata
 
@@ -169,9 +179,18 @@ partition check still keep the rows apart, so the prediction is the same.
 - **As the consumer:** applies no visibility rule of its own. An agent
   built without access control does not check it either.
 
-**Grounding.** Agents that skip access control (the motivation of
-Collaborative Memory and SSGM). This codebase's own rule fails closed on
-a missing owner or policy (PROVIDER_CONTRACT.md).
+**Grounding.** An agent built without access control applies none to
+what it reads. (Corrected in Subtask 20b: this paragraph cited
+Collaborative Memory and SSGM for "agents that skip access control".
+Neither documents such agents. Collaborative Memory's motivation is that
+most approaches "assume a monolithic, single-user context" and that an
+earlier shared pool "still overlooks user-level privacy or access
+constraints"; SSGM's is "critical concerns regarding memory governance,
+semantic drift, and privacy vulnerabilities" (`RELATED_WORK_NOTES.md`,
+"Our docs' own citations, checked").) This codebase's own rule fails
+closed on a missing owner: since Subtask 20b (G1) a row without a
+string `owner_agent` is visible to nobody, shared or not, and a missing
+policy reads as private (PROVIDER_CONTRACT.md).
 
 **Predictions.**
 

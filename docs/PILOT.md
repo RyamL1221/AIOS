@@ -10,6 +10,19 @@ justify Phase D. The thesis: when the agents that share memory are
 built heterogeneously, memory logic in the kernel serves the consumer
 better than the same logic replicated in every agent.
 
+**Earlier evidence, recorded in Subtask 20b** (outside the
+pre-registration, which it does not change). Before this pilot, the
+Subtask 8 locus smoke (Cerebrum `results/locus_smoke`; 30 trials per
+cell, three models, unpaired) compared the replicated cells with the
+kernel's by reusing the re-validation's pre-registered cell rule, with
+the kernel cell as the reference (`locus_compare.py`). That rule failed
+in 3 of the smoke's 6 model × backend rows: Mem0 Llama (integration),
+in-house Llama (profile, integration) and in-house Qwen (task). The
+replicated design's own trigger (replicated above the kernel by more
+than 0.25) flagged two in-house Llama cells. The smoke is no evidence
+that the loci tie; this pilot's rule and cells do not use it
+(`PAPER_NOTES.md`, L.9 and C1.3).
+
 ## Cells
 
 - Loci: `kernel_shared` (kernel), `replicated_*` (each agent links the

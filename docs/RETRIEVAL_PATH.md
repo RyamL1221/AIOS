@@ -93,9 +93,11 @@ Also changed:
   with no id and did neither an update nor a create. Their
   `update_memory` calls now pass `metadata.user_id`, because without it
   Mem0 looks in the default user's collection.
-- **`owner_agent` stamped on write.** `address_request` defaults it to
-  the writing agent. Without this the visibility rule hides a memory
-  from its own author. Rows already stored without one stay hidden.
+- **`owner_agent` stamped on write.** The library sets it to the
+  writing agent (since Subtask 20b, G1, whatever owner the write names;
+  before, only when it named none). Without this the visibility rule
+  hides a memory from its own author. Rows stored without a string
+  owner stay hidden from every agent, shared or not (Subtask 20b, G1).
 - **Dedupe after visibility.** A shared row with the same text as
   another agent's private row used to be dropped as a duplicate, and
   then the private row was dropped too. The shared row now survives.
@@ -141,9 +143,11 @@ so a retrieval accepted after an update reads the new content.
 
 **By-id writes are owner-only.** `update_memory` and `remove_memory`
 first fetch the memory; anyone but its owner gets "Memory not found",
-also for a shared memory, which others can read. The fetch uses the
-caller's `user_id` when given, otherwise the agent's own scope, then the
-provider's default, because Mem0 cannot find a row from its id alone.
+also for a shared memory, which others can read. The fetch reads one
+scope, the caller's `user_id` when given, otherwise the agent's own, and
+returns the row only if its stored `user_id` is that scope (Subtask 20b,
+G5). Before, a request naming no user fell back to the provider's
+default scope, and the found row's `user_id` was not checked.
 
 A conversation memory is private to the agent that had the conversation,
 so that agent can see it on later turns and no other agent can. In a

@@ -239,13 +239,19 @@ The LLM then sees this context and personalizes its response accordingly.
 
 ### 5.1 Defense in Depth (Three Layers)
 
-The system uses three independent isolation mechanisms. Any single one is sufficient; all three run simultaneously:
+Corrected in Subtask 20b (`GUARANTEES.md`, gaps G4 and G5). This
+section used to say that each user's ChromaDB collection meant "a query
+against Alice's collection physically cannot return Bob's vectors" and
+that any one layer was sufficient. Until Subtask 20b, user ids that
+sanitized alike (`alice.smith`, `alice_smith`), and every id with no
+ASCII letter or digit, shared one Mem0 collection, and a read by id had
+only that layer. The layers as the code has them now:
 
 | Layer | Where | Mechanism |
 |-------|-------|-----------|
-| 1. Physical Collection Routing | `Mem0Provider._get_client_for_user()` | Each user_id maps to a separate ChromaDB collection. A query against Alice's collection physically cannot return Bob's vectors. |
-| 2. Hard Metadata Filter | `client.get_all(filters={"user_id": X})` | ChromaDB WHERE clause — only records with matching user_id in metadata are returned. |
-| 3. ContextInjector User-Partition Filter | `context_injector.py` line 360 | After all retrieval, any memory where `metadata["user_id"] != resolved_user_id` is excluded. Fail-closed on missing metadata. |
+| 1. Per-user collections | `Mem0Provider._collection_name_for_user()` (and the other providers' own scopes) | Each user id maps to its own collection, whose name ends in a digest of the raw id, so two ids never share one. A separation of stores, not a guarantee by itself. |
+| 2. Scoped provider calls | `Mem0Provider.search` / `list` / `get` | Each call names the user's scope; Mem0's search also filters by `user_id`. |
+| 3. The library's partition checks | `aios/memory/pipeline/selector.py` (selections), `facade.py` (`list_own_report`, and `locate` for every read, update and delete by id), `deletion.py` (`partition`) | A row whose stored `user_id` is not the request's scope is dropped, failing closed on a missing one. This is the layer the user partition rests on; the others reduce what reaches it. |
 
 ### 5.2 Access Matrix
 

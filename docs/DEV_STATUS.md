@@ -54,7 +54,7 @@ do not describe this branch.
 | 18 | Agent count, concurrency and faulty-agent stress dimensions; event-driven scheduler | Done |
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
-| 20b | Guarantee fixes (`GUARANTEES.md`, "Triage") | Step 1 (triage) done; awaiting review |
+| 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Fixes and documents done; verification (step 4) in progress |
 
 ### Subtask 1
 
@@ -4157,7 +4157,71 @@ false.
   investigators and every verifier, so G8 to G13, G17, G19 to G23 and
   G25 to G27 were decided from the maps and the code, and no row had a
   second reader. Nine choices for the user close the section.
-- **Open**: steps 2 to 4 wait on the review.
+- **Review** (the user, 2026-12-02): triage approved with changes. G1:
+  the three fixes and the narrowing. G4: digest every Mem0 name, plus
+  G5, and log the id-to-collection mapping. G9: refuse by default. G12:
+  refuse the refresh, and its three callers say "restart the kernel".
+  G19: keep the flag and pin it on every provider. G21, G23: fix and
+  narrow. G25: narrow only; LSFS hardening recorded as an upstream
+  issue (known issue 57). Optional items: G3's `private_value_rows`
+  audit required, G11's timeout counts and G18's lift log yes, G15's
+  label match no. G6: every kernel cell of the grid runs in kernel
+  sessions. Added: G17's default file outside iCloud; the iCloud
+  conflict copies removed and a driver pre-flight against them; the
+  trust boundary in `GUARANTEES.md` and `PAPER_NOTES.md`.
+- **The iCloud conflict copies** (before any fix): every copy named
+  `<name> <n>[.ext]` was compared with its original. The 24 source
+  copies in the two checkouts (`git status`) were byte-identical to
+  earlier committed versions of their files (one with a newer timestamp
+  only); the 4,907 in the two venvs and `.git` (old copies of the
+  installed Cerebrum package, `scipy`, `numpy`, `chromadb`, `.git/index
+  2` to `5`) were identical or older. None held anything its original
+  lacked; all were deleted, and both venvs still import. A Hypothesis
+  example copy appeared during this subtask's own test run (identical,
+  older; deleted). Every driver now refuses to start while one exists
+  (`scripts/check_conflict_copies.py`, AIOS `267d566`).
+- **Baseline** (before any fix, AIOS `23180d0`, Cerebrum `effe5bf`):
+  AIOS 907 passed, the 7 known errors; Cerebrum 1,512 passed, 4
+  skipped, the 19 known failures and 2 errors by name, and known issue
+  35's `test_kernel_shared_delta_is_zero`.
+- **Fixes** (step 2; one commit per gap or related group, each with a
+  test that fails on the commit before it, but G19's pinning tests,
+  which pass on it by design; `GUARANTEES.md`, "After Subtask 20b",
+  gives each gap's commit and test). AIOS: G1 `4ef81e6`; G4, G5
+  `632db8a`; G7, G28, G21, G23 `7e12019`; G8, G10 `a0e932f`; G13, G20
+  `7eb5f2d`; G26, G27 `421ad1f`; G9 `c99cef8`; G12 `18a47ae`; G17
+  `e4f3124`; G19 `bed307a`; G18 `be53029`; the conflict-copy pre-flight
+  `267d566`; G6 in the drivers `2baac89`. Cerebrum: G6 in the harness
+  `e0d044e`; G3's `private_value_rows` and G11's wait counts
+  `f847abf`. Tests that pinned the old behaviour were changed to pin
+  the new (named in each commit). Two test doubles changed: the kernel
+  double in `test_forget_kernel.py` served each syscall inside the
+  enqueue call, which G27's lock now holds (it serves each on a thread
+  of its own), and the AIOS suite's conftest gives each test a state
+  directory of its own (G17).
+- **`PIPELINE_VERSION` changes**: `c70076bc09f4e8e2` (every result on
+  record since it was introduced, `decision_functional_s20` the last) to
+  `475ab511022a4d6c`, from G1, G4, G5, G8, G13, G18 and G20 in the
+  library. Every earlier result is on the previous version, so the grid
+  re-runs every cell (`FULL_GRID.md`). No recorded run sent the trigger
+  of any fixed gap, so no recorded number is wrong
+  (`GUARANTEES.md`, "Triage", "Recorded results").
+- **Documents** (step 3): `GUARANTEES.md` ("After Subtask 20b": the
+  trust boundary, each property as it now holds, each gap's outcome);
+  `PAPER_NOTES.md` L.21 (the trust boundary and every narrowed claim
+  as a stated limit) and L.7; the four the audit found overstating
+  (`SHARED_MEMORY_SYSTEM.md` 5.1, `PROVIDER_CONTRACT.md`'s required
+  metadata, the stamping docstring in `manager.py`, `quota.py`'s
+  docstring) and those the triage found (`RETRIEVAL_PATH.md`,
+  `NATIVE_USAGE.md`, `HETEROGENEITY.md`, `DELETION_AND_SUPERSESSION.md`,
+  `BENCHMARK_V2.md`, `memory-providers.md`, the steering files);
+  `HETEROGENEITY.md`'s two citations now quote what Yang et al. 2026
+  and Collaborative Memory and SSGM say, and cite them for nothing they
+  do not; `PILOT.md` records that the Subtask 8 locus smoke reused a
+  rule that failed in 3 of its 6 rows; `REPLICATED_LOGIC.md` lists the
+  library and the kernel-only fixes; `FULL_GRID.md` the sessions, the
+  two measures and the pre-flight.
+- **Open**: step 4 (verification) and the tag.
 
 ## Notes for the paper
 
@@ -4691,9 +4755,10 @@ These fail on `workshop-postrun` too and are not caused by later work.
 30. Fixed in Subtask 10: `chromadb==1.5.9` is pinned in both repos.
 31. Fixed in Subtask 11 (AIOS `d3370f4`): an id longer than the limit
     keeps its head plus a 10-character SHA-256 digest. The sanitizer
-    still maps characters it drops to `_`, so ids differing only there
-    (`a.b`, `a_b`) share a collection. The user filter keeps them
-    apart, as before. Before: the kernel's Mem0 per-user collection names keep only the first 49
+    still mapped characters it drops to `_`, so ids differing only there
+    (`a.b`, `a_b`), and every id with no ASCII letter or digit, shared a
+    collection until Subtask 20b (G4, AIOS `632db8a`): every name now
+    ends in the digest, and a read by id re-checks the row's user (G5). Before: the kernel's Mem0 per-user collection names keep only the first 49
     characters of the user id (`_collection_name_for_user`, prefix
     `mem0_memories`), with no hash, so two long ids can share a
     collection. The user filter and the partition check keep their
@@ -4741,7 +4806,9 @@ These fail on `workshop-postrun` too and are not caused by later work.
 36. Nothing resets the memory stores between runs. The kernel keeps
     one set for every run and prefix: its Chroma stores
     (`.mem0/chroma`, `.aios_state/chroma_inhouse`), its tombstones
-    (`memory.tombstones_path`, `.aios_state/tombstones.sqlite`) and its
+    (`memory.tombstones_path`: `.aios_state/tombstones.sqlite` in the
+    checkout until Subtask 20b, `~/.aios_state/tombstones.sqlite` since,
+    which starts empty; G17) and its
     Mem0 history (`.mem0/history.db`). The native and replicated stores
     are one per run prefix (`.native_memory/<prefix>`,
     `.replicated_memory/<prefix>`, each replicated backend with its own
@@ -5131,6 +5198,19 @@ These fail on `workshop-postrun` too and are not caused by later work.
     its letters; on the 150 users the range is 0.22 to 0.28. Revision 4
     stands (Amendment 10, "The option shuffle" and "The letters'
     size").
+57. Upstream, not fixed in this project (the user, 2026-12-02;
+    `GUARANTEES.md`, G25): the kernel's file route (LSFS,
+    `aios/storage/filesystem/lsfs.py`) keeps an absolute path and joins
+    a relative one to its root, so `..` escapes it; with Redis answering
+    at startup, `share` uploads any readable file to
+    `https://transfer.sh/`; and a `call_tool` chat runs hub code in the
+    kernel's process. A storage request could empty the tombstone file
+    or upload the stores. No benchmark run sends a storage or tool
+    request, and the paper states the trust boundary instead.
+58. The replicated stores, each with its own `tombstones.sqlite`, live
+    under `.replicated_memory/<prefix>` in the Cerebrum checkout, which
+    iCloud syncs; the kernel's default tombstone file moved out of the
+    synced folder in Subtask 20b (G17), the replicated ones did not.
 
 ## Fixed
 

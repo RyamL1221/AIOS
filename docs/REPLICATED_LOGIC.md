@@ -87,6 +87,48 @@ come with where the code runs, and in nothing else.
    settings. Heterogeneity (Subtask 10) and the faulty agent (Subtask
    18) are the conditions where they diverge.
 
+## Guarantee fixes of Subtask 20b: library and kernel-only
+
+`GUARANTEES.md` ("Triage") fixed some gaps in the library, which the
+replicated agents run too, and some in the kernel only. The kernel-only
+ones are part of what the locus comparison measures: a replicated
+agent does not have them.
+
+In the library (`aios/memory/pipeline/`, `aios/memory/providers/`), so
+in both loci; `PIPELINE_VERSION` changes with them, the same in both:
+- G1: a row without a string `owner_agent` is visible to nobody; a
+  write is owned by its writer, whatever owner it names.
+- G4, G5: a read, update or delete by id returns a row only if its
+  stored `user_id` is the request's scope; every Mem0 collection name
+  carries a digest of the raw user id.
+- G8: `MemoryPipeline.delete` holds the barrier like a write. A
+  replicated agent's barrier is its own (difference 1), so this orders
+  only its own reads.
+- G13: a forget lists the partition again after its tombstone.
+- G18: every tombstone lift is logged.
+- G20: a write whose `after_write` fails deletes its own rows;
+  supersession marks are all or nothing.
+
+Kernel-only (`runtime/launch.py`, `aios/memory/manager.py`,
+`aios/syscall/`, `aios/scheduler/`, the conversation extractor):
+- G1: `/query` refuses an empty or blank agent name.
+- G6: requests carrying a kernel session token are bound to the
+  session's user (Subtask 18); every kernel cell of the grid runs in
+  kernel sessions (`FULL_GRID.md`). A replicated agent has no session.
+- G7, G21, G23: the kernel's own conversation turn is filed for the
+  chat's bound user, counted in its kernel session's quota bucket, and
+  logged as not stored when rejected or suppressed. The replicated
+  assistant writes its turn itself.
+- G8, G10: deletes, and requests that name no user, are stamped against
+  the one barrier at acceptance.
+- G9: `add_agentic_memory` is refused unless `memory.agentic_memory`.
+- G12: `/core/refresh` is refused while memory is served.
+- G17: the kernel's tombstones persist by default
+  (`~/.aios_state/tombstones.sqlite`); a replicated store keeps its own
+  file, `<store root>/tombstones.sqlite`, under the run's
+  `.replicated_memory/<prefix>`, in the Cerebrum checkout (iCloud).
+- G26, G27: each request is served once, in the order it was stamped.
+
 ## Differences that are not memory logic
 
 These are recorded so they are not mistaken for logic differences:

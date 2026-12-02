@@ -11,6 +11,13 @@ revised the same day after a review. It reports gaps and fixes none:
 no code or test was changed. Each gap's decision is in "Triage
 (Subtask 20b, step 1)", before "Open decisions".
 
+**Since Subtask 20b the code differs.** Everything from "How to read
+this file" to "Open decisions" describes the code at `d49afc9`, before
+the fixes: its statements, verdicts and gaps are the audit's record, not
+the present code. "After Subtask 20b" at the end of the file states
+what holds now, property by property, with each gap's outcome, commit
+and test. Where the two differ, that section describes the code.
+
 ## How to read this file
 
 **Method.** Every module of `aios/memory/` (the manager, the pipeline
@@ -55,7 +62,8 @@ test is named `file::test`, its file under `tests/modules/`.
 
 ## What every guarantee assumes
 
-**Trusted.**
+**Trusted.** (Since Subtask 20b the trust boundary is stated once, in
+"After Subtask 20b", "The trust boundary".)
 - The kernel process and its configuration as read at startup. This
   audit did not open `config.yaml`. The values a v2 run uses are known
   only from the pre-flight's requirements (`BENCHMARK_V2.md:528-545`):
@@ -1307,3 +1315,134 @@ whether Redis runs in the deployment (G25); how often the retry of
 G26 happens; and whether any agent's name changes under the kernel's
 identity rules were not checked. None of the gaps was reproduced by
 running code.
+
+## After Subtask 20b
+
+What the code enforces after the fixes of Subtask 20b (AIOS
+`4ef81e6` to `2baac89`, Cerebrum `e0d044e` and `f847abf`), stated as the
+paper may claim it. Each claim is as narrow as the code; a property
+not listed here is not claimed.
+
+### The trust boundary
+
+The kernel authenticates no caller. It takes on trust each request's
+agent name, its user id unless the request carries the token of an open
+kernel session (it then serves that session's user), and a write's
+labels: its fact slot, value and aliases, and the event it states.
+Every guarantee holds for agents that are honest in these, or that err
+only in the user id inside a session the deployment opened, and for a
+deployment whose port only its own clients reach, sending no storage or
+tool request that touches the stores. An agent that names another
+agent, drops or opens its own session, or labels its own text as the
+user's new statement is out of scope, as a compromised kernel is.
+
+(A session binds the user id, never the agent's name: an agent inside
+a session that names another agent is served as that agent. The
+deployment's routes outside `/query`, `/memory/audit`, `/memory/cost`,
+`/memory/config`, `/session/*` and `/core/*`, are operator routes:
+`/memory/audit` and `/memory/cost` take any `user_id` and no session,
+the cost read empties the record it returns, and the loopback bind is
+the drivers', not the kernel's.)
+
+### The properties
+
+- **Visibility** (G1, G3, G24). For a request made under agent name A,
+  a row whose stored `owner_agent` is not A is returned only when its
+  `sharing_policy` is exactly `"shared"`; a row without a string owner
+  is returned to nobody. A write is owned by the agent that wrote it.
+  The claim is per row and about content: where a backend writes a
+  row's text itself (Graphiti's extraction reads the user's latest
+  episodes of any agent; a restated fact keeps its first wording;
+  Mem0's extraction reads the writer's own earlier messages), a row can
+  carry text from another write. Every v2 trial records such rows
+  (`private_value_rows`), and the analysis reports them per cell. Replies
+  name other agents' rows by id, owner, reason and count, never by
+  text.
+- **User partition** (G4, G5, G28). A request is served for one scope:
+  its session's user, else the user it names in canonical form, else
+  its agent's own name. Selections, listings, forgets, sweeps, and
+  reads, updates and deletes by id act only on rows whose stored
+  `user_id` is that scope, failing closed on a missing one. A row an
+  agent files elsewhere (a request without a session that names no user
+  or another user, or any request under `identity: claim`) is outside
+  the user's partition, beyond the user's forget, sweeps and guards.
+  The kernel's own conversation turn is filed for the chat's bound user.
+- **Session-bound identity** (G6, G7, G9). A request that carries the
+  token of an open kernel session is served for the session's user,
+  whatever it claims; a request without one is served for its claim,
+  and any client may open a session for any user. Every kernel cell of
+  the grid runs in kernel sessions. `add_agentic_memory` is refused
+  unless `memory.agentic_memory` is on, and no claim covers it.
+- **Read-after-write** (G8, G10, G11, G12, G26, G27). Every write,
+  update, delete and forget is stamped against the one barrier when
+  the kernel accepts it, under the user it names or, naming none, the
+  agent's own scope; every read waits for the writes of its scope
+  accepted before it, unless the wait times out (reported as `TIMEOUT`
+  in the diagnostics, and per cell in the reports), the barrier is off,
+  or the provider commits synchronously. Each accepted memory request
+  is served once, in the order it was stamped. `/core/refresh` is refused
+  while memory is served.
+- **Complete deletion** (G13 to G18, G20). When `forget_memory(U, k)`
+  returns success: every row of U's partition, of any owner, that has
+  slot k or carries a value or alias of it is deleted, including one
+  that committed during the forget; k's forms are tombstoned, and
+  persist across restarts by default; no later read returns a carrier,
+  and every later write or update for U deletes carriers in U's
+  partition, until a write labelled as a new statement of k lifts the
+  tombstone (each lift is logged). It covers the fact as its writers
+  labelled it (`structured`, `value_aliases`), and a carrier is what
+  the scorer's lexical matcher finds: a paraphrase is not one. It is
+  deletion from what the memory system reads and returns, not from
+  disk: Chroma's log, Mem0's history of rows removed by
+  `remove_memory`, and the tombstone file keep text. A write whose
+  follow-up fails stores nothing; an update that fails after its
+  provider call keeps its new content. A partition of 10,000 rows or
+  more fails the write or forget.
+- **Supersession** (G19). With `supersession: exclude`, a later
+  statement of a slot (in write order) marks the earlier rows retired,
+  and no selection returns them. A read by id and the owner's listing
+  return a retired row with its marks (`superseded_by`,
+  `superseded_session`), by design; every provider returns them.
+- **The write quota** (G21, G22, G23). At most `max_writes` admitted
+  adds per user, writer and session (the kernel session when the
+  request carries one, else the write's `metadata.session`), within one
+  process. It bounds writes, not rows, and does not count updates.
+  Under the ablation `identity: claim` the bucket is keyed by the
+  unchecked token.
+
+### Each gap's outcome
+
+| ID | Outcome | Commit | Test that fails on the code before it |
+|---|---|---|---|
+| G1 | Fixed and narrowed: ownerless rows visible to nobody, a write owned by its writer, an empty agent name refused; the agent's name stays unauthenticated (trust boundary) | AIOS `4ef81e6` | `memory/test_agent_identity.py` |
+| G2 | By design: operator routes, stated above | none | none |
+| G3 | Narrowed (row-level visibility), and measured: `private_value_rows` per trial, per cell in the v2 analysis | Cerebrum `f847abf` | `tests/agents/test_guarantee_measures.py` |
+| G4 | Fixed: every Mem0 collection name carries a digest of the raw id; the id-to-collection mapping is logged at INFO | AIOS `632db8a` | `memory/test_mem0_collection_names.py` (three new tests) |
+| G5 | Fixed: by-id requests re-check the stored `user_id`; no default-scope fallback | AIOS `632db8a` | `memory/test_by_id_partition.py` |
+| G6 | Narrowed (binds, does not authenticate); every kernel cell of the grid runs in kernel sessions | Cerebrum `e0d044e`, AIOS `2baac89` | `tests/agents/test_kernel_sessions_switch.py`, `environment/test_driver_kernel_sessions.py` |
+| G7 | Fixed: the turn is filed for the chat's bound user | AIOS `7e12019` | `memory/test_conversation_turn_identity.py` |
+| G8 | Fixed: deletes stamped and held | AIOS `a0e932f` | `memory/test_barrier_coverage.py` |
+| G9 | Fixed and narrowed: refused unless `memory.agentic_memory`; out of every claim | AIOS `c99cef8` | `syscall/test_agentic_memory_off.py` |
+| G10 | Fixed: requests naming no user stamped in the agent's scope | AIOS `a0e932f` | `memory/test_barrier_coverage.py` |
+| G11 | Narrowed (fail-open by design), and measured: waits and timeouts per cell | Cerebrum `f847abf` | `tests/agents/test_guarantee_measures.py` |
+| G12 | Fixed: `/core/refresh` refused while memory is served; its three callers print "restart the kernel" | AIOS `18a47ae` | `syscall/test_refresh_refused.py` |
+| G13 | Fixed: a second listing after the tombstone | AIOS `7eb5f2d` | `memory/test_forget_window_and_failed_writes.py` |
+| G14 | Narrowed: the fact as its writers labelled it | none | none |
+| G15 | Narrowed: the scorer's matcher defines a carrier | none | none |
+| G16 | Narrowed: deletion from what is read and returned, not from disk | none | none |
+| G17 | Fixed: tombstones persist by default, in `~/.aios_state/`, outside iCloud | AIOS `e4f3124` | `memory/test_tombstones_default.py` |
+| G18 | Narrowed (a labelled restatement lifts), and each lift logged | AIOS `be53029` | `memory/test_forget_and_supersession.py::test_a_lift_is_logged_with_its_writer_user_slot_and_event` |
+| G19 | By design, pinned: a retired row read by id carries its marks, on every provider | AIOS `bed307a` | none: the pinning tests pass on the code before it, as by design |
+| G20 | Fixed and narrowed: a failed add stores nothing, marks are all or nothing; a failed update keeps its content; the 10,000-row bound | AIOS `7eb5f2d` | `memory/test_forget_window_and_failed_writes.py` |
+| G21 | Fixed and narrowed: the turn counts in its session's bucket, the owner is the writer (G1); outside a session the bucket is the writer's claim | AIOS `7e12019`, `4ef81e6` | `memory/test_conversation_turn_identity.py` |
+| G22 | Narrowed: writes, not rows | none | none |
+| G23 | Fixed and narrowed: a rejected turn logged as such; adds per process, updates not counted | AIOS `7e12019` | `memory/test_conversation_turn_identity.py` |
+| G24 | Narrowed: visibility is about content | none | none |
+| G25 | Narrowed: the trust boundary covers the storage and tool routes; LSFS hardening is an upstream issue (`DEV_STATUS.md`) | none | none |
+| G26 | Fixed: a syscall is marked done before it is woken; memory requests never resubmitted | AIOS `421ad1f` | `scheduler/test_serve_once.py` |
+| G27 | Fixed: stamp and enqueue under one lock | AIOS `421ad1f` | `scheduler/test_serve_once.py` |
+| G28 | Fixed and narrowed: the kernel's own turn (G7); a row an agent files elsewhere stays outside the user's forget | AIOS `7e12019` | `memory/test_conversation_turn_identity.py` |
+
+Also in Subtask 20b: every driver refuses to start while an iCloud
+conflict copy exists under the checkouts (AIOS `267d566`).
+

@@ -1595,9 +1595,7 @@ everything a store keeps.**
   API call purges it while a client has the store open."
 - Not covered, by the same spec's list: a rewording the matcher does not
   find (Mem0 paraphrasing a value); writes that arrive out of statement
-  order (supersession follows write order); a write that commits
-  between a forget's listing and its tombstone (it stays stored; the
-  read guard drops it from every read); Mem0 history records of rows
+  order (supersession follows write order); Mem0 history records of rows
   deleted before the forget by another path; rows another identity
   convention puts in another partition (H = 2); in-place updates of
   extracted facts (known issue 23); retention outside the memory system
@@ -1612,6 +1610,9 @@ everything a store keeps.**
 - With the barrier ablated, reads met a forget's rows after its
   tombstone and before its deletes: the guard dropped 12 rows 46 times
   in that phase and in no other (C4.1).
+- A write that commits between a forget's listing and its tombstone
+  was on that list until Subtask 20b; the forget now lists again after
+  the tombstone and deletes it (`GUARANTEES.md`, G13).
 - Rests on: the spec's own list, unit tests and one store inspection.
 
 **L.8 Cells on an extracting backend are paired runs of an extractor
@@ -2076,6 +2077,50 @@ and Llama the baseline's are lower on Profile and Integration.**
   accumulates": `BENCHMARK_V2.md` gives this as a reason for v2 ("No
   pressure": in the pilot's 1,080 trials "Neither ever bound", the cap
   or the budget).
+
+**L.21 The memory guarantees hold inside a stated trust boundary, and
+several are narrower than "the kernel enforces X" (Subtask 20b).**
+- The trust boundary (`GUARANTEES.md`, "After Subtask 20b"): "The kernel
+  authenticates no caller. It takes on trust each request's agent name,
+  its user id unless the request carries the token of an open kernel
+  session (it then serves that session's user), and a write's labels:
+  its fact slot, value and aliases, and the event it states. Every
+  guarantee holds for agents that are honest in these, or that err only
+  in the user id inside a session the deployment opened, and for a
+  deployment whose port only its own clients reach, sending no storage
+  or tool request that touches the stores. An agent that names another
+  agent, drops or opens its own session, or labels its own text as the
+  user's new statement is out of scope, as a compromised kernel is."
+- Stated limits, each as the code holds it:
+  - visibility is per row and about content: a backend that writes a
+    row's text itself can carry another write's text into it
+    (Graphiti, G3; measured per cell as `private_value_rows`), and
+    replies name other agents' rows by id, owner and count (G24);
+  - session binding binds and does not authenticate: a request without
+    a token is served for its claim, and any client may open a session
+    for any user (G6); every kernel cell of the grid runs in kernel
+    sessions, and the v2 kernel cells of Subtasks 14 to 17 and every
+    v1 cell ran without them;
+  - a row an agent files outside the user's partition (no session, and
+    no user or another user named) is beyond the user's forget (G28);
+  - read-after-write holds unless a wait times out (G11, reported per
+    cell), and only for memory requests; `add_agentic_memory` is
+    refused by default and covered by no claim (G9);
+  - deletion covers the fact as its writers labelled it (G14), what the
+    scorer's lexical matcher finds (G15), and what the memory system
+    reads and returns, not the disk (G16); a labelled restatement by
+    any agent lifts a tombstone (G18, each lift logged); an update that
+    fails after its provider call keeps its content, and a partition of
+    10,000 rows or more fails the write or forget (G20);
+  - the quota bounds admitted adds, not rows or updates, per process
+    (G22, G23), and outside a kernel session its session key is the
+    writer's claim (G21);
+  - the storage and tool routes are outside the boundary (G25): the
+    kernel's file route keeps absolute paths and lets `..` escape its
+    root, and a `call_tool` chat runs hub code in the kernel's process.
+- Rests on: the audit (`GUARANTEES.md`, by reading at `d49afc9`) and
+  the fixes' tests; no recorded run sent the trigger of any fixed gap,
+  so no recorded number changes.
 
 ## Cost
 
