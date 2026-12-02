@@ -613,11 +613,13 @@ class ProfileAgentPreWriteScopingPreservationTests(
         # that's the expected mock behavior, not a test failure
         self.assertIsNotNone(get_resp)
 
-        # By-id writes are owner-only, so these need a stored memory.
+        # By-id writes are owner-only, so these need a stored memory,
+        # in the agent's own scope: a request naming no user reads only
+        # there (Subtask 20b, G5).
         provider.get_memory = lambda memory_id: MemoryResponse(
             success=True,
             content="stored",
-            metadata={"owner_agent": agent_name},
+            metadata={"owner_agent": agent_name, "user_id": agent_name},
         )
 
         # --- update_memory: verify it processes normally ---

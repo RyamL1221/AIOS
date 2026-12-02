@@ -388,16 +388,18 @@ def test_add_memory_is_owned_by_its_writer_whatever_it_names():
 
 
 def stored_memory(owner, policy):
-    """Build a provider get result."""
+    """Build a provider get result, stored for ``USER``."""
     return Candidate(
-        "m", "body", {"owner_agent": owner, "sharing_policy": policy}
+        "m", "body",
+        {"owner_agent": owner, "sharing_policy": policy, "user_id": USER},
     )
 
 
 def sdk_get(manager, agent):
     """Run a get_memory syscall as the SDK sends it."""
     query = MemoryQuery(
-        operation_type="get_memory", params={"memory_id": "m"}
+        operation_type="get_memory",
+        params={"memory_id": "m", "user_id": USER},
     )
     return manager.address_request(MemorySyscall(agent, query))
 
@@ -427,5 +429,7 @@ def test_get_memory_allows_owner_and_shared():
 
 def test_get_memory_fails_closed_without_an_owner():
     manager = make_manager([])
-    manager.provider.get.return_value = Candidate("m", "body", {})
+    manager.provider.get.return_value = Candidate(
+        "m", "body", {"user_id": USER, "sharing_policy": "shared"}
+    )
     assert not sdk_get(manager, "agent_b").success
