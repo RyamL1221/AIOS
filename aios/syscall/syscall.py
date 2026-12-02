@@ -949,6 +949,16 @@ class SyscallExecutor:
             return self.execute_tool_syscall(agent_name, query)
         elif isinstance(query, MemoryQuery):
             if query.operation_type == "add_agentic_memory":
+                manager = self._memory_manager()
+                if not getattr(manager, "agentic_memory", False):
+                    # Off unless the deployment turns it on (Subtask
+                    # 20b, G9): refused before any model call or memory
+                    # syscall.
+                    return {"response": MemoryResponse(
+                        success=False,
+                        error="add_agentic_memory is off "
+                              "(memory.agentic_memory: false)",
+                    )}
                 metadata = self.execute_memory_content_analyze(agent_name, query)
                 query.params.update(metadata)
                 # retrieve the related memory and evolve the memory.
