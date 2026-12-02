@@ -372,7 +372,9 @@ def test_sdk_search_applies_threshold_on_a_scored_provider():
     assert [r["content"] for r in response.search_results] == ["high"]
 
 
-def test_add_memory_keeps_an_explicit_owner():
+def test_add_memory_is_owned_by_its_writer_whatever_it_names():
+    """Subtask 20b, G1: a write naming another owner is stored as its
+    writer's (it used to keep the owner it named)."""
     manager = make_manager([])
     manager._known_user_ids = {}
     manager.provider.add.return_value = "m"
@@ -382,7 +384,7 @@ def test_add_memory_keeps_an_explicit_owner():
     )
     manager.address_request(MemorySyscall(AGENT, query))
     note = manager.provider.add.call_args.args[0]
-    assert note.metadata["owner_agent"] == "other"
+    assert note.metadata["owner_agent"] == AGENT
 
 
 def stored_memory(owner, policy):

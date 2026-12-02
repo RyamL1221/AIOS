@@ -955,6 +955,13 @@ async def cleanup_components():
 @app.post("/query")
 async def handle_query(request: QueryRequest):
     try:
+        # Every rule keys on the agent's name: a request without one is
+        # no agent's (Subtask 20b, G1). Refused before anything is
+        # bound, stamped or queued.
+        if not (request.agent_name or "").strip():
+            raise HTTPException(
+                status_code=400, detail="agent_name must not be empty"
+            )
         if request.query_type == "llm":
             query_required_llms = request.query_data.llms
             if query_required_llms is None:

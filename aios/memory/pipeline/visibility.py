@@ -24,7 +24,8 @@ def apply_sharing_filter(
 
     Safe defaults:
     - Missing ``sharing_policy`` in metadata → treated as ``"private"``
-    - Missing ``owner_agent`` in metadata → never matches any agent
+    - A missing, empty or non-string ``owner_agent`` → no agent's own,
+      and not returned to anyone, shared or not (Subtask 20b, G1)
 
     Privacy invariant: a memory whose ``owner_agent`` differs from
     *agent_name* is **never** returned unless its metadata
@@ -47,6 +48,8 @@ def apply_sharing_filter(
     for candidate in candidates:
         meta = get_metadata(candidate)
         mem_owner = meta.get("owner_agent", "")
+        if not owned(meta):
+            continue
         mem_user = meta.get("user_id", "")
         mem_policy = meta.get("sharing_policy", "") or "private"
 
@@ -108,6 +111,14 @@ def apply_sharing_filter(
     return result
 
 
+def owned(metadata: Optional[dict]) -> bool:
+    """Whether a memory has an owner: a non-empty string
+    ``owner_agent``. A memory without one is visible to nobody and
+    writable by nobody, shared or not (Subtask 20b, G1)."""
+    owner = (metadata or {}).get("owner_agent")
+    return isinstance(owner, str) and bool(owner)
+
+
 class Visibility:
     """Who may see or change one memory."""
 
@@ -116,9 +127,9 @@ class Visibility:
     @staticmethod
     def can_read(agent_name: str, metadata: Optional[dict]) -> bool:
         """Apply the visibility rule to one memory read by id. Fails
-        closed: a memory with no owner is not readable."""
+        closed: a memory with no owner is not readable, shared or not."""
         metadata = metadata or {}
-        return (
+        return owned(metadata) and (
             metadata.get("owner_agent") == agent_name
             or metadata.get("sharing_policy") == "shared"
         )
@@ -127,4 +138,6 @@ class Visibility:
     def can_write(agent_name: str, metadata: Optional[dict]) -> bool:
         """Only the owner may update or delete a memory, shared or not.
         Fails closed: a memory with no owner is not writable."""
-        return (metadata or {}).get("owner_agent") == agent_name
+        return owned(metadata) and (
+            (metadata or {}).get("owner_agent") == agent_name
+        )
