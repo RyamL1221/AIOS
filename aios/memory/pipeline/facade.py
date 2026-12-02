@@ -332,6 +332,7 @@ class MemoryPipeline:
                     self._remove_own_rows(uid, memory_id, note.id)
                     raise
             kept_own = report.pop("kept_own")
+            self._log_lift(agent_name, uid, metadata, report)
             if outcome is not None:
                 outcome.update(report)
                 outcome["committed_at"] = committed_at
@@ -345,6 +346,20 @@ class MemoryPipeline:
             # Waiters are released even when the provider raised.
             if self.barrier:
                 self.barrier.release(uid, barrier_seq, success=success)
+
+    @staticmethod
+    def _log_lift(agent_name: str, user_id: str,
+                  metadata: Dict[str, Any], report: Dict[str, Any]) -> None:
+        """Log a write that lifted a tombstone (Subtask 20b, G18): the
+        kernel takes the restatement's label as the user's and cannot
+        check it, so each lift is logged, as a sweep is."""
+        if report.get("lifted"):
+            logger.warning(
+                "tombstone lifted: agent=%s user_id=%s fact_key=%s "
+                "event=%s values=%s",
+                agent_name, user_id, metadata.get("fact_key"),
+                metadata.get("provenance_event"), report["lifted"],
+            )
 
     def _remove_own_rows(
         self, uid: str, memory_id: Optional[str], note_id: Optional[str]
@@ -453,6 +468,10 @@ class MemoryPipeline:
                         memory_id=memory_id, supersede=False,
                     )
                     report.pop("kept_own")
+                    self._log_lift(agent_name, owner_user, {
+                        **found.metadata, **kept,
+                        "provenance_event": kept.get("provenance_event"),
+                    }, report)
                     if outcome is not None:
                         outcome.update(report)
             return success
