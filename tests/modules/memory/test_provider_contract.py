@@ -205,6 +205,24 @@ def test_delete(provider):
     assert provider.search(QUERY, USER, 10) == []
 
 
+def test_a_supersession_mark_reads_back_by_id_and_in_a_listing(provider):
+    """A retired row read by id or listed carries its marks, so a read
+    by id flags it (Subtask 20b, G19): the kernel's ``get_memory``
+    replies with the row's metadata."""
+    memory_id = provider.add(note(DOCS[0]))
+    assert provider.update_metadata(
+        memory_id, USER,
+        {"superseded_by": "u0-e2", "superseded_session": 3},
+    )
+    found = provider.get(memory_id, USER)
+    assert found.content == DOCS[0]
+    assert found.metadata["superseded_by"] == "u0-e2"
+    assert found.metadata["superseded_session"] == 3
+    (listed,) = [c for c in provider.list(USER, 10)
+                 if c.memory_id == memory_id]
+    assert listed.metadata["superseded_by"] == "u0-e2"
+
+
 def test_get_unknown_id_is_none(provider):
     provider.add(note(DOCS[0]))
     assert provider.get("no-such-id", USER) is None
