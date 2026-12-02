@@ -88,3 +88,25 @@ def test_the_driver_stops_before_starting_anything(tmp_path):
     run = subprocess.run(["bash", str(script)], capture_output=True,
                          text=True)
     assert run.returncode == 1 and "reached" not in run.stdout
+
+
+def test_remove_deletes_identical_and_older_copies_only(tmp_path):
+    import os
+
+    (tmp_path / "a.py").write_text("new")
+    (tmp_path / "a 2.py").write_text("old")
+    os.utime(tmp_path / "a 2.py", (1, 1))              # older: removed
+    (tmp_path / "b.py").write_text("same")
+    (tmp_path / "b 2.py").write_text("same")           # identical: removed
+    (tmp_path / "c.py").write_text("old")
+    os.utime(tmp_path / "c.py", (1, 1))
+    (tmp_path / "c 2.py").write_text("newer work")     # newer: kept
+    (tmp_path / "d 2.py").write_text("no original")    # kept
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "m.py").write_text("x")
+    (tmp_path / "pkg 2").mkdir()
+    (tmp_path / "pkg 2" / "m.py").write_text("x")       # identical dir
+    assert main(["--remove", str(tmp_path)]) == 1
+    assert sorted(p.name for p in conflict_copies(tmp_path)) == [
+        "c 2.py", "d 2.py"]
+    assert (tmp_path / "a.py").read_text() == "new"
