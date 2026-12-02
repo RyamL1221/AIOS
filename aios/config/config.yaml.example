@@ -74,6 +74,9 @@ memory:
   # auto_inject: retrieves relevant memories and prepends them before each chat LLM call
   auto_extract: false
   auto_inject: false
+  # add_agentic_memory (LLM tagging and evolution): off unless turned on;
+  # no memory guarantee covers it (docs/GUARANTEES.md, G9)
+  agentic_memory: false
   # 0.0 ranks scored candidates and drops none, so kernel_shared selects
   # as before scored search; the Subtask 19 ablation varies it.
   relevance_threshold: 0.0     # Minimum similarity score for memory injection

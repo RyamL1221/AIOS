@@ -226,6 +226,13 @@ class MemoryManager:
         # agent-managed (native) conditions (docs/NATIVE_USAGE.md).
         self.auto_inject = bool(memory_config.get("auto_inject", False))
         self.auto_extract = bool(memory_config.get("auto_extract", False))
+        # add_agentic_memory is served only when the deployment turns it
+        # on (Subtask 20b, G9): it stamps its write after two model
+        # calls, retrieves without waiting, sends its sub-requests
+        # without the session token, and no guarantee covers it.
+        self.agentic_memory = bool(
+            memory_config.get("agentic_memory", False)
+        )
         # The internal LLM pinned for agent-managed backends (Mem0's
         # extraction in native_mem0); reported, not used by the kernel.
         self.backend_llm = dict(memory_config.get("backend_llm") or {})
@@ -351,8 +358,11 @@ class MemoryManager:
         observed as accepted: a write records itself before it is
         enqueued, so any retrieval accepted later sees it pending; a
         retrieval records the high-water mark at acceptance, so later
-        writes never delay it. ``add_agentic_memory`` is included
-        because this can run before ``execute_request`` rewrites it. An
+        writes never delay it. ``add_agentic_memory`` is not stamped over
+        ``/query``: it is served through ``execute_request``, which
+        stamps only its final ``add_memory``, as a sub-request, and it
+        is off unless ``memory.agentic_memory`` is on (Subtask 20b, G9);
+        its branch here covers a direct caller. An
         update is stamped like a write, so a retrieval accepted after it
         reads the new content. A listing is stamped like a retrieval, so
         it includes a conversation turn still being written. A forget is
