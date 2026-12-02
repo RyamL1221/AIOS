@@ -497,7 +497,18 @@ async def get_mcp_server():
 
 @app.post("/core/refresh")
 async def refresh_configuration():
-    """Refresh all component configurations"""
+    """Refresh all component configurations.
+
+    Refused (409) while a memory manager is served (Subtask 20b, G12):
+    a refresh built a second set of components while the routes kept
+    the first, so two memory threads served one queue under two
+    barriers and two quotas. Restart the kernel instead."""
+    if (active_components or {}).get("memory") is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="refresh is refused while memory is served: restart "
+                   "the kernel to apply a new configuration",
+        )
     try:
         logger.info("Received refresh request")
         config.refresh()
@@ -1120,11 +1131,22 @@ async def update_config(request: Request):
         try:
             await refresh_configuration()
             return {"status": "success", "message": "Configuration updated and services restarted"}
+        except HTTPException as e:
+            if e.status_code != 409:
+                raise
+            # Saved, not applied: memory is served (Subtask 20b, G12).
+            raise HTTPException(
+                status_code=409,
+                detail="configuration saved; restart the kernel to "
+                       "apply it",
+            )
         except Exception as e:
             # If restart fails, roll back the configuration
             config.refresh()  # Reload the original configuration
             raise Exception(f"Failed to restart services with new configuration: {str(e)}")
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Config update failed: {str(e)}")
         raise HTTPException(

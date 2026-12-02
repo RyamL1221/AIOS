@@ -45,7 +45,11 @@ curl -X POST http://localhost:8000/agents/submit \
 
 # curl -X GET http://localhost:8000/agents/225269/status
 
-curl -X POST http://localhost:8000/core/refresh
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8000/core/refresh)
+if [ "$STATUS" = "409" ]; then
+    # A kernel serving memory refuses a refresh (Subtask 20b, G12).
+    echo "The kernel does not refresh while it serves memory: restart the kernel to apply the configuration."
+fi
 
 # curl -X POST http://localhost:8000/core/cleanup
 
