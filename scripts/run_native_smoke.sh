@@ -11,6 +11,9 @@ set -u
 : "${METHOD:?set METHOD to native_* or replicated_*}"
 AIOS="$(pwd)"
 CEREBRUM="$AIOS/../Cerebrum"
+# No run while an iCloud conflict copy exists under the checkouts: it is
+# an old version of a file beside the current one (Subtask 20b).
+"$AIOS/.venv/bin/python" "$AIOS/scripts/check_conflict_copies.py" || exit 1
 OUT="${OUT:-results/native_smoke/$METHOD}"
 LOGS="$CEREBRUM/$OUT/logs"
 TRIALS="${TRIALS:-30}"

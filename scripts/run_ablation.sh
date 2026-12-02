@@ -42,6 +42,9 @@
 set -u
 AIOS="$(pwd)"
 CEREBRUM="$AIOS/../Cerebrum"
+# No run while an iCloud conflict copy exists under the checkouts: it is
+# an old version of a file beside the current one (Subtask 20b).
+"$AIOS/.venv/bin/python" "$AIOS/scripts/check_conflict_copies.py" || exit 1
 CONFIG="aios/config/config.yaml"
 MODE="${MODE:-functional}"
 ALL_SWITCHES="barrier identity visibility supersession forget_scope quota block_format block_order budget threshold consumer_config"
