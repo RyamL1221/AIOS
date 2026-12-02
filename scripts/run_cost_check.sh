@@ -12,6 +12,10 @@ CEREBRUM="$AIOS/../Cerebrum"
 # No run while an iCloud conflict copy exists under the checkouts: it is
 # an old version of a file beside the current one (Subtask 20b).
 "$AIOS/.venv/bin/python" "$AIOS/scripts/check_conflict_copies.py" || exit 1
+# Every kernel trial runs in a kernel session (Subtask 20b, G6);
+# KERNEL_SESSIONS=off only for the check that sessions move no
+# number.
+KERNEL_SESSIONS="${KERNEL_SESSIONS:-on}"
 OUT="results/cost_check"
 LOGS="$CEREBRUM/$OUT/logs"
 TRIALS="${TRIALS:-10}"
@@ -40,6 +44,7 @@ echo "$(date) start $METHOD"
  export CEREBRUM_NATIVE_MEMORY_DIR="$CEREBRUM/.native_memory/$RUN_PREFIX"
  cd "$CEREBRUM" && .venv/bin/python \
     -m benchmarks.shared_memory.run_evaluation \
+    --kernel-sessions "$KERNEL_SESSIONS" \
     --trials "$TRIALS" --method "$METHOD" \
     --assistant-model gpt-4o:azure --judge-model "$JUDGE" \
     --run-id "$RUN_PREFIX" --output "$cell" \

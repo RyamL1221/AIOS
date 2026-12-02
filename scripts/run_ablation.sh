@@ -45,6 +45,10 @@ CEREBRUM="$AIOS/../Cerebrum"
 # No run while an iCloud conflict copy exists under the checkouts: it is
 # an old version of a file beside the current one (Subtask 20b).
 "$AIOS/.venv/bin/python" "$AIOS/scripts/check_conflict_copies.py" || exit 1
+# Every kernel trial runs in a kernel session (Subtask 20b, G6);
+# KERNEL_SESSIONS=off only for the check that sessions move no
+# number.
+KERNEL_SESSIONS="${KERNEL_SESSIONS:-on}"
 CONFIG="aios/config/config.yaml"
 MODE="${MODE:-functional}"
 ALL_SWITCHES="barrier identity visibility supersession forget_scope quota block_format block_order budget threshold consumer_config"
@@ -186,6 +190,7 @@ run_cell() {  # $1 = phase, $2 = method, $3 = condition, $4 = ablation
      # shellcheck disable=SC2046
      cd "$CEREBRUM" && .venv/bin/python \
         -m benchmarks.shared_memory.run_evaluation \
+        --kernel-sessions "$KERNEL_SESSIONS" \
         --dataset "$DATASET" --trials "$TRIALS" --method "$method" \
         ${extra[@]+"${extra[@]}"} --assistant-model "$(assistant_of "$MODEL")" \
         --no-judge $(condition_args "$cond") \
