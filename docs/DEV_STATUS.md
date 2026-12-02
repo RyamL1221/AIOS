@@ -15,6 +15,12 @@ do not describe this branch.
 4. After any edit to `../Cerebrum`, run
    `.venv/bin/python -m pip install ../Cerebrum --no-deps --force-reinstall`.
    The venv is shared across branches, so reinstall after switching too.
+   The venv is in the iCloud-synced checkout, and a reinstall leaves
+   conflict copies of the files it replaced (205 in Subtask 20b), which
+   the drivers' pre-flight refuses: run
+   `.venv/bin/python scripts/check_conflict_copies.py --remove` after
+   it (it deletes copies identical to or older than their originals and
+   reports any other).
 5. Never run the Cerebrum suite while a kernel listens on port 8000.
 6. From Subtask 15 on, at most two review passes per subtask: one
    adversarial review of the code and the write-up, then one

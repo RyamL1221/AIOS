@@ -10,13 +10,23 @@ while one exists records a tree whose state nobody can tell from the
 commit. Every benchmark driver runs this first and stops when it finds
 one (Subtask 20b).
 
-    python scripts/check_conflict_copies.py [ROOT ...]
+    python scripts/check_conflict_copies.py [--remove] [ROOT ...]
 
 With no ROOT: this checkout and the sibling ``../Cerebrum``. Exit
-status: 0 none found, 1 found (each printed), 2 a root is missing.
+status: 0 none found (or all removed), 1 found (each printed), 2 a root
+is missing.
+
+``--remove`` deletes each copy whose every file is identical to, or
+older than, the same file of its original, and keeps (and reports) any
+other: a copy newer than its original, or with a file the original
+lacks, may hold work. A reinstall of the Cerebrum checkout into a venv
+in a synced folder (DEV_STATUS rule 4) leaves such copies of the files
+it replaced.
 """
+import filecmp
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -43,9 +53,36 @@ def conflict_copies(root: Path):
     return sorted(found)
 
 
+def original_of(copy: Path) -> Path:
+    """The file or directory a copy was made of."""
+    match = re.match(r"^(.+) [0-9]+(\.[^/ ]+)?$", copy.name)
+    return copy.with_name(match.group(1) + (match.group(2) or ""))
+
+
+def safe_to_remove(copy: Path) -> bool:
+    """Every file of the copy is identical to, or older than, the same
+    file of its original."""
+    original = original_of(copy)
+    if not original.exists():
+        return False
+    files = ([copy] if copy.is_file() else
+             [p for p in copy.rglob("*") if p.is_file()])
+    for path in files:
+        twin = original / path.relative_to(copy) if copy.is_dir() \
+            else original
+        if not twin.is_file():
+            return False
+        if not filecmp.cmp(path, twin, shallow=False) and \
+                path.stat().st_mtime > twin.stat().st_mtime:
+            return False
+    return True
+
+
 def main(argv=None) -> int:
-    roots = [Path(arg) for arg in (argv if argv is not None
-                                   else sys.argv[1:])] or list(ROOTS)
+    args = list(argv if argv is not None else sys.argv[1:])
+    remove = "--remove" in args
+    args = [arg for arg in args if arg != "--remove"]
+    roots = [Path(arg) for arg in args] or list(ROOTS)
     missing = [root for root in roots if not root.is_dir()]
     if missing:
         for root in missing:
@@ -53,6 +90,17 @@ def main(argv=None) -> int:
                   file=sys.stderr)
         return 2
     copies = [copy for root in roots for copy in conflict_copies(root)]
+    if remove:
+        kept = []
+        for copy in copies:
+            if safe_to_remove(copy):
+                shutil.rmtree(copy) if copy.is_dir() else copy.unlink()
+            else:
+                kept.append(copy)
+        print(f"conflict copies: removed {len(copies) - len(kept)} "
+              "(identical to or older than their originals)",
+              file=sys.stderr)
+        copies = kept
     for copy in copies:
         print(f"conflict copy: {copy}", file=sys.stderr)
     if copies:
