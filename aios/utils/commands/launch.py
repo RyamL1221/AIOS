@@ -93,6 +93,13 @@ def handle_refresh_command():
             if response.status_code == 200:
                 result = response.json()
                 print(f"\n✅ Kernel configuration refreshed: {result['message']}")
+            elif response.status_code == 409:
+                # A kernel serving memory refuses a refresh (Subtask
+                # 20b, G12): the configuration is read again only by a
+                # restart.
+                print("\nℹ️ The kernel does not refresh while it serves "
+                      "memory. Restart the kernel to apply the "
+                      "configuration.")
             else:
                 print(f"\n❌ Failed to refresh kernel configuration: {response.text}")
         except requests.exceptions.ConnectionError:

@@ -296,7 +296,15 @@ case "$1" in
             # Get server configuration from the configuration file
             HOST=$(python -c "from aios.config.config_manager import config; print(config.config.get('server', {}).get('host', 'localhost'))")
             PORT=$(python -c "from aios.config.config_manager import config; print(config.config.get('server', {}).get('port', 8000))")
-            curl -X POST "http://${HOST}:${PORT}/core/refresh"
+            STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://${HOST}:${PORT}/core/refresh")
+            if [ "$STATUS" = "409" ]; then
+                # A kernel serving memory refuses a refresh (Subtask 20b, G12).
+                echo "The kernel does not refresh while it serves memory: restart the kernel to apply the configuration (aios restart)."
+            elif [ "$STATUS" != "200" ]; then
+                echo "Refresh failed (HTTP $STATUS)."
+            else
+                echo "Configuration refreshed."
+            fi
         else
             echo "Server is not running. Please start the server first."
             echo "Run: aios start"
