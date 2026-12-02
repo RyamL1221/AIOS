@@ -662,6 +662,10 @@ def bind_chat_request(request, query):
             user_id, session_token
         )
         query._identity_overridden = overridden
+        # The chat's conversation turn counts in this session's write
+        # quota bucket, as the session's other writes do (Subtask 20b,
+        # G21).
+        query._request_session_token = session_token
     if user_id:
         query._request_user_id = user_id
     if manager is not None:

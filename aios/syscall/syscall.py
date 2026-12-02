@@ -869,23 +869,28 @@ class SyscallExecutor:
                     if hasattr(assistant_msg, "response_message"):
                         assistant_msg = assistant_msg.response_message
                     if user_msg and assistant_msg:
-                        # Propagate the real user_id resolved
-                        # during injection so the conversation
-                        # memory lands in the correct Mem0 scope.
-                        resolved_uid = (
-                            injection_diag.get(
-                                "resolved_user_id"
-                            )
-                            if self.context_injector
-                            else None
-                        )
+                        # The turn is the chat's: filed for the user the
+                        # request was bound to (its session's, or the one
+                        # it named), whether or not injection ran or
+                        # raised, and counted in the write quota's
+                        # bucket of the chat's kernel session (Subtask
+                        # 20b, G7, G21). It used to take the injector's
+                        # resolved user, None when injection was off or
+                        # raised, which filed the user's words under the
+                        # agent's name, beyond the user's forget (G28).
+                        bound_uid = (
+                            getattr(query, "_request_user_id", None) or ""
+                        ).strip() or None
                         self.conversation_extractor.extract_async(
                             agent_name,
                             user_msg,
                             str(assistant_msg),
-                            user_id=resolved_uid,
+                            user_id=bound_uid,
                             session=request_session,
                             provenance_event=request_provenance_event,
+                            session_token=getattr(
+                                query, "_request_session_token", None
+                            ),
                         )
 
                 return llm_response
