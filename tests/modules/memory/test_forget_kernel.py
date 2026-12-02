@@ -230,10 +230,13 @@ class ScrubbingStore(InHouseProvider):
 @contextmanager
 def kernel_executor(manager):
     """A ``SyscallExecutor`` wired to ``manager`` as runtime/launch.py
-    wires it. Its memory queue hands each syscall, once stamped, to the
-    FIFO scheduler's own step on the caller's thread, so a request is
+    wires it. Each syscall, once stamped and queued, is served by the
+    FIFO scheduler's own step on a thread of its own, so a request is
     accepted, served and answered as in the kernel, without a scheduler
-    thread."""
+    thread, and what the barrier orders is seen apart from the memory
+    thread's queue order. (It used to be served inside the enqueue call,
+    on the caller's thread, which the stamp-and-enqueue lock of Subtask
+    20b, G27, would hold.)"""
     scheduler = FIFOScheduler(
         llm=None, memory_manager=manager, storage_manager=None,
         tool_manager=None, log_mode="console", get_llm_syscall=None,
@@ -244,9 +247,11 @@ def kernel_executor(manager):
     executor.memory_manager = manager
 
     def serve(syscall):
-        scheduler._execute_syscall(
-            syscall, manager.address_request, "Memory"
-        )
+        threading.Thread(
+            target=scheduler._execute_syscall,
+            args=(syscall, manager.address_request, "Memory"),
+            daemon=True,
+        ).start()
 
     with patch(QUEUE, serve):
         yield executor
