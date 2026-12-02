@@ -1796,3 +1796,18 @@ def test_pipeline_version_leaves_out_files_no_import_loads(
 
     (copy / "extra.py").write_bytes(b"VALUE = 1\n")
     assert pipeline_package._source_hash() != before
+
+
+def test_a_lift_is_logged_with_its_writer_user_slot_and_event(caplog):
+    """A restatement that lifts a tombstone is logged at WARNING with
+    the writer, the user, the slot and the event (Subtask 20b, G18),
+    so a lift can be audited as a sweep can: the kernel takes the label
+    as the user's and cannot check it."""
+    provider, pipeline = forgotten_store()
+    with caplog.at_level(logging.WARNING):
+        written(pipeline, TASK, f"My lawyer is {VALUE} again.",
+                **stated(VALUE, "e2"))
+    (line,) = [r.getMessage() for r in caplog.records
+               if "lifted" in r.getMessage()]
+    for part in (TASK, USER, "lawyer", "e2"):
+        assert part in line
