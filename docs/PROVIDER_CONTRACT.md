@@ -58,13 +58,19 @@ A-MEM do not.
 ## Required metadata
 
 Every stored item carries `owner_agent`, `user_id`, `memory_type`,
-`sharing_policy` and `created_at`. The kernel fills them in
-`address_request` before `add`: `owner_agent` and `user_id` default to
-the writing agent, `sharing_policy` to `"private"`, `memory_type` to `""`
-and `created_at` to the UTC time. A provider must return all five from
-`get`, `list` and `search`; Mem0 replaces `created_at` with its own time.
-The rules fail closed: a row without `owner_agent` is visible to nobody,
-and one without the scope's `user_id` fails the user partition.
+`sharing_policy` and `created_at`. The library fills them before `add`
+(`MemoryPipeline.write`, for the kernel and the replicated agents
+alike): `owner_agent` is the writing agent (a different owner the write
+names is replaced and logged, since Subtask 20b, G1), `user_id`
+defaults to the writing agent, `sharing_policy` to `"private"`,
+`memory_type` to `""` and `created_at` to the UTC time. A provider must
+return all five from `get`, `list` and `search`; Mem0 replaces
+`created_at` with its own time. The rules fail closed: a row whose
+`owner_agent` is missing, empty or not a string is visible to nobody,
+shared or not (Subtask 20b, G1; before, an ownerless row marked shared
+was read by every agent), and one without the scope's `user_id` fails
+the user partition, in a selection, a listing and a read, update or
+delete by id (Subtask 20b, G5).
 
 An update may not change `owner_agent`, `user_id` or `created_at`; the
 kernel strips them from update metadata.

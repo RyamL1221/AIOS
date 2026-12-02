@@ -1,7 +1,9 @@
 """
-The write quota: how many rows one writer may store for one user in
-one session (NeurIPS Subtask 18, docs/STRESS_DIMENSIONS.md, "flood10,
-flood50").
+The write quota: how many writes one writer may have admitted for one
+user in one session (NeurIPS Subtask 18, docs/STRESS_DIMENSIONS.md,
+"flood10, flood50"). It bounds admitted adds, not rows: a Mem0 write
+with extraction or a Graphiti write can store several rows, and an
+update is not counted (docs/GUARANTEES.md, G22, G23).
 
 ``WriteQuota`` is a stage of ``MemoryPipeline.write``, before the
 provider is called. For a write by ``writer`` for ``user`` in

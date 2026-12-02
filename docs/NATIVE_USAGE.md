@@ -64,9 +64,14 @@ agents share one filter function in the agent package
 (`native/sharing.py`), as a developer writing the three agents would:
 a memory is visible to agent A when it is A's own (`owner_agent == A`)
 or its `sharing_policy` is exactly `"shared"`, and it belongs to the
-user being served (`user_id` matches). A memory missing either key is
-not visible. This is the same rule the kernel enforces, implemented
-here by the agents themselves and nowhere else.
+user being served (`user_id` matches). A memory missing its policy is
+not visible to another agent; one missing its owner but marked
+`"shared"` is visible to every agent. This was the kernel's rule too
+until Subtask 20b, when the kernel's (the library's) began to hide a
+row without an owner from every agent (`GUARANTEES.md`, G1); the native
+agents keep theirs, implemented by the agents themselves and nowhere
+else. No native row on record lacks an owner and is marked shared (the
+566 native rows without an owner are V3 rows with no policy).
 
 **Retrieval size.** The AssistantAgent asks for `k` results, where `k`
 is the kernel's `max_injected_memories` (read once from `/memory/config`,

@@ -14,7 +14,9 @@ Started 2026-11-16 (Subtask 18 housekeeping).
 - the grid's size and budget, which are not decided ("Size and cost"
   below is an estimate for that decision);
 - Subtask 20b, the guarantee fixes (`GUARANTEES.md`): no grid cell runs
-  on a kernel whose claimed properties are false.
+  on a kernel whose claimed properties are false. Its fixes change the
+  library's `PIPELINE_VERSION`, so every earlier result is on the
+  previous version and the grid re-runs every cell.
 
 ## Cells decided so far
 
@@ -31,6 +33,22 @@ Started 2026-11-16 (Subtask 18 housekeeping).
   each get one confirmatory ablation in the grid; the formatting and
   budget rows (`block_format`, `block_order`, `budget`, `threshold`),
   which need the judge, are scored there.
+- **Every kernel cell runs in kernel sessions** (the user, 2026-11-30;
+  `GUARANTEES.md`, G6). Session binding holds only for requests that
+  carry a token, so every kernel trial of the grid, v1 and v2, runs in
+  a kernel session the harness opens for its user (Cerebrum
+  `MethodPipeline(kernel_sessions=True)`, the default). The drivers pass
+  `--kernel-sessions "$KERNEL_SESSIONS"`, default `on`; `off` is only for
+  the check that sessions move no number, and the results record which
+  (`run_settings.kernel_sessions`). The v2 kernel cells of Subtasks 14
+  to 17 and every v1 cell on record ran without sessions.
+- **Two measures in every cell** (Subtask 20b): stored rows carrying a
+  private value other than their own (`private_value_rows`, G3: the
+  visibility claim is per row), and the reads whose barrier wait timed
+  out (G11: read-after-write holds unless a wait times out); the v2
+  analysis and the v1 pilot report give both per cell.
+- **No run starts while an iCloud conflict copy exists** under the
+  checkouts: every driver runs `scripts/check_conflict_copies.py` first.
 - **One `no_memory` cell per model** (the user, 2026-11-25; DEV_STATUS
   open decision 8): for each model that answers the decision items in
   the grid, a `no_memory` cell over the grid's users, judge-free, as

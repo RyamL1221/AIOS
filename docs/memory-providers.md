@@ -123,15 +123,17 @@ memory:
 
 Design, what it stores and what deleting leaves: `docs/AMEM_BACKEND.md`.
 
-## Switching Providers at Runtime
+## Switching Providers
 
-You can switch providers without restarting AIOS:
+Restart the kernel to switch providers:
 
 1. Edit `config.yaml` to change `memory.provider`
-2. Call the refresh endpoint:
-```bash
-curl -X POST http://localhost:8000/core/refresh
-```
+2. Restart the kernel.
+
+`/core/refresh` used to switch them without a restart, but it built a
+second set of components beside the first (two memory threads, two
+barriers, two quotas); since NeurIPS Subtask 20b it answers 409 while
+memory is served (`GUARANTEES.md`, G12).
 
 ## Testing Memory via API
 

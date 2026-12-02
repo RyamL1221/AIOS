@@ -206,7 +206,9 @@ not a missing row: its Chroma adapter reports a missing id with
 
 **Where tombstones live.** A SQLite file, read on every check. The
 kernel's is the file `memory.tombstones_path` names
-(`.aios_state/tombstones.sqlite` in the shipped config), whichever
+(`~/.aios_state/tombstones.sqlite` in the shipped config, and when the
+key is absent, since Subtask 20b: outside the iCloud-synced checkout,
+where `.aios_state/tombstones.sqlite` used to put it), whichever
 provider the kernel runs: its Mem0 and in-house stores share it, and
 resetting a store does not clear it. A replicated store keeps its own,
 `<store root>/tombstones.sqlite`. Tombstones are keyed by user, and v2
@@ -215,10 +217,12 @@ per-request pipelines and a replicated cell's four agents see the same
 tombstones. The same file keeps each slot's forgotten statements (their
 `provenance_event`s) apart from its tombstones, and a lift never
 removes them. The path is not a pipeline setting: a replicated store
-must not inherit the kernel's. Without a path, tombstones live in
-memory, as in library-only use and the unit tests; a kernel restart
-then loses them, so the v2 pre-flight refuses a kernel that reports no
-path.
+must not inherit the kernel's. Tombstones live in memory in
+library-only use, in the unit tests, and in a kernel whose
+`tombstones_path` is `memory` or whose provider is the in-memory test
+provider; a restart then loses them. Since Subtask 20b (G17) a kernel
+without the key keeps them in the default file, and the v2 pre-flight
+still refuses a kernel that reports no path.
 
 **After the forget.**
 - **A re-write is suppressed.** After any write or update for a user
@@ -646,8 +650,10 @@ Each mechanism gets a test that fails without it:
 - Writes that arrive out of statement order, or replays of an earlier
   statement: supersession follows write order.
 - Concurrent writers during a forget: v2 runs sessions one at a time.
-  A write that commits between a forget's listing and its tombstone
-  stays stored (the read guard drops it from every read).
+  Since Subtask 20b (G13) a write that commits between a forget's
+  listing and its tombstone is deleted too: the forget lists again
+  after recording the tombstone. Before, it stayed stored and the read
+  guard dropped it from every read.
 - Mem0 history records of rows deleted before the forget by another
   path (an owner's delete) keep their text: the scrub clears the
   records of the rows it deletes and of the user's rows still stored.
