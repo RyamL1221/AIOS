@@ -382,10 +382,13 @@ class MemoryPipeline:
         that carries its own ``provenance_event`` is a new statement
         that can lift a tombstone: the stored row's event is not."""
         user_id = self.resolver.canonical(user_id)
+        # Held under the scope the update is served in: the named user,
+        # else the agent's own (Subtask 20b, G10).
+        scope = user_id or self.resolver.canonical(agent_name) or agent_name
         if barrier_seq is None:
             barrier_seq = (
-                self.barrier.acquire(user_id)
-                if self.barrier and user_id else 0
+                self.barrier.acquire(scope)
+                if self.barrier and scope else 0
             )
         success = False
         try:
@@ -419,24 +422,45 @@ class MemoryPipeline:
                         outcome.update(report)
             return success
         finally:
-            if self.barrier and user_id:
-                self.barrier.release(user_id, barrier_seq, success=success)
+            if self.barrier and scope:
+                self.barrier.release(scope, barrier_seq, success=success)
 
     def delete(
-        self, agent_name: str, user_id: Optional[str], memory_id: str
+        self, agent_name: str, user_id: Optional[str], memory_id: str,
+        *, barrier_seq: Optional[int] = None,
     ) -> bool:
         """Owner-only delete; False when the memory is missing or not
         the agent's (shared or not: only the owner may delete). Deletes
         from the scope the memory was found in. Raises
-        ``ProviderError``."""
-        found = self.locate(memory_id, user_id, agent_name)
-        if found is None or not Visibility.can_write(
-            agent_name, found.metadata
-        ):
-            return False
-        owner_user = found.metadata.get("user_id") or None
-        with self.usage_tag(owner_user or agent_name):
-            return bool(self.provider.delete(memory_id, owner_user))
+        ``ProviderError``.
+
+        Held against the write barrier like a write, so a retrieval
+        accepted after the delete does not read the row (Subtask 20b,
+        G8); released on every path. ``barrier_seq`` is a sequence the
+        kernel stamped at acceptance (``0``: none); without it the
+        delete acquires its own, under the named user, else the agent's
+        own scope."""
+        scope = (self.resolver.canonical(user_id)
+                 or self.resolver.canonical(agent_name) or agent_name)
+        if barrier_seq is None:
+            barrier_seq = (
+                self.barrier.acquire(scope)
+                if self.barrier and scope else 0
+            )
+        success = False
+        try:
+            found = self.locate(memory_id, user_id, agent_name)
+            if found is None or not Visibility.can_write(
+                agent_name, found.metadata
+            ):
+                return False
+            owner_user = found.metadata.get("user_id") or None
+            with self.usage_tag(owner_user or agent_name):
+                success = bool(self.provider.delete(memory_id, owner_user))
+            return success
+        finally:
+            if self.barrier and scope:
+                self.barrier.release(scope, barrier_seq, success=success)
 
     # -- reads ---------------------------------------------------------
 
