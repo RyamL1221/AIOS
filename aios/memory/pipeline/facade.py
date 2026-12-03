@@ -272,7 +272,7 @@ class MemoryPipeline:
             "created_at", datetime.now(timezone.utc).isoformat()
         )
         uid = metadata["user_id"]
-        if uid != agent_name:
+        if uid not in (agent_name, self.own_scope(agent_name)):
             self.resolver.register(uid)
 
         if barrier_seq is None:
