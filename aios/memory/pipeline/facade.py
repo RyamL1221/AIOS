@@ -394,6 +394,13 @@ class MemoryPipeline:
                     exc_info=True,
                 )
 
+    def own_scope(self, agent_name: str) -> str:
+        """The scope of a request that names no user: the agent's name
+        in canonical form. Every write, update, delete, read and listing
+        of the agent uses it, and the kernel stamps the barrier under it
+        (Subtask 20b, G10)."""
+        return self.resolver.canonical(agent_name) or agent_name
+
     def locate(
         self, memory_id: str, user_id: Optional[str], agent_name: str
     ) -> Optional[Candidate]:
@@ -407,7 +414,7 @@ class MemoryPipeline:
         ``get`` was trusted, and a request naming no user fell back to
         the provider's default scope.
         """
-        scope = self.resolver.canonical(user_id) or agent_name
+        scope = self.resolver.canonical(user_id) or self.own_scope(agent_name)
         if not scope:
             return None
         found = self.provider.get(memory_id, scope)
@@ -440,7 +447,7 @@ class MemoryPipeline:
         user_id = self.resolver.canonical(user_id)
         # Held under the scope the update is served in: the named user,
         # else the agent's own (Subtask 20b, G10).
-        scope = user_id or self.resolver.canonical(agent_name) or agent_name
+        scope = user_id or self.own_scope(agent_name)
         if barrier_seq is None:
             barrier_seq = (
                 self.barrier.acquire(scope)
@@ -501,7 +508,7 @@ class MemoryPipeline:
         delete acquires its own, under the named user, else the agent's
         own scope."""
         scope = (self.resolver.canonical(user_id)
-                 or self.resolver.canonical(agent_name) or agent_name)
+                 or self.own_scope(agent_name))
         if barrier_seq is None:
             barrier_seq = (
                 self.barrier.acquire(scope)
@@ -566,7 +573,7 @@ class MemoryPipeline:
         reads the raw store (the kernel's ``MemoryManager.audit_rows``,
         or a replicated store's provider ``list``).
         """
-        scope = self.resolver.canonical(user_id) or agent_name
+        scope = self.resolver.canonical(user_id) or self.own_scope(agent_name)
         limit = LIST_TOP_K if top_k is None else top_k
         self.selector.await_pending_writes(scope, barrier_snapshot)
         with self.usage_tag(scope):

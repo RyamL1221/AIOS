@@ -430,10 +430,10 @@ class MemoryManager:
         # A request that names no user is served in the agent's own
         # scope, and is stamped there (Subtask 20b, G10): a write under
         # the scope the library files it in, a read under the scope the
-        # selector and the listing wait on. The two are the agent's name
-        # for every agent whose name the identity rules leave alone.
+        # selector and the listing wait on: the agent's name in
+        # canonical form, the same for both.
         agent = memory_syscall.agent_name
-        own_scope = self.canonical_user_id(agent) or agent
+        own_scope = self._own_scope(memory_syscall)
         if operation in ("add_memory", "add_agentic_memory"):
             user_id = (query.params.get("metadata") or {}).get(
                 "user_id") or own_scope
@@ -453,7 +453,7 @@ class MemoryManager:
         elif operation in (
             "retrieve_memory", "retrieve_memory_raw", "list_memory",
         ):
-            user_id = query.params.get("user_id") or agent
+            user_id = query.params.get("user_id") or own_scope
             if user_id:
                 memory_syscall.barrier_snapshot = self.barrier.snapshot(
                     user_id
@@ -538,7 +538,8 @@ class MemoryManager:
         own scope and snapshots it (Subtask 20b, G10). None (take one at
         injection) without a user or an agent, a barrier, or with a
         provider that commits synchronously."""
-        uid = self.canonical_user_id(user_id) or agent_name
+        uid = (self.canonical_user_id(user_id)
+               or self.canonical_user_id(agent_name) or agent_name)
         barrier = getattr(self, "barrier", None)
         if not uid or barrier is None:
             return None
@@ -933,7 +934,8 @@ class MemoryManager:
 
     def _own_scope(self, memory_syscall) -> str:
         """The scope a request that names no user is stamped and served
-        in: the agent's own name, in canonical form."""
+        in: the agent's own name, in canonical form, as the library
+        files and reads it (``MemoryPipeline.own_scope``)."""
         agent = memory_syscall.agent_name
         return self.canonical_user_id(agent) or agent
 
