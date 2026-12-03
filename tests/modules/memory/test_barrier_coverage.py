@@ -131,3 +131,128 @@ def test_a_renamed_agents_own_writes_register_no_user():
     pipe.write("ProfileAgent", None, MemoryNote(
         content="hello", metadata={"user_id": "Alice"}))
     assert list(resolver.registry) == ["alice"]
+
+
+class SeesTheBarrier:
+    """Mixed into a provider: records which scopes the pipeline's
+    barrier holds while an update or a delete is served."""
+
+    held = None
+
+    def update(self, memory_id, user_id, content, metadata):
+        self.held.append(dict(self.barrier.stats()["pending_by_user"]))
+        return super().update(memory_id, user_id, content, metadata)
+
+    def delete(self, memory_id, user_id):
+        self.held.append(dict(self.barrier.stats()["pending_by_user"]))
+        return super().delete(memory_id, user_id)
+
+
+def renamed_agents_pipeline():
+    from aios.memory.pipeline.facade import MemoryPipeline
+    from aios.memory.pipeline.identity import IdentityResolver, IdentityRules
+    from aios.memory.pipeline.settings import PipelineSettings
+    from aios.memory.providers.in_house import InHouseProvider
+
+    class Store(SeesTheBarrier, InHouseProvider):
+        pass
+
+    provider = Store()
+    provider.initialize({})
+    provider.held = []
+    pipe = MemoryPipeline(provider, PipelineSettings(), resolver=(
+        IdentityResolver(rules=IdentityRules(casefold=True))))
+    provider.barrier = pipe.barrier
+    return pipe, provider
+
+
+def test_a_library_update_or_delete_naming_no_user_holds_the_own_scope():
+    """Served through the library alone (a replicated agent), an update
+    or a delete naming no user acquires the barrier in the agent's own
+    scope, its canonical name, and releases it (G8, G10)."""
+    from aios.memory.note import MemoryNote
+
+    pipe, provider = renamed_agents_pipeline()
+    memory_id = pipe.write("ProfileAgent", None,
+                           MemoryNote(content="note to self"))
+    assert pipe.update("ProfileAgent", None, memory_id, "note, revised")
+    assert pipe.delete("ProfileAgent", None, memory_id)
+    assert provider.held == [{"profileagent": 1}, {"profileagent": 1}]
+    assert pipe.barrier.stats()["total_pending"] == 0
+
+
+def test_a_kernel_stamped_update_or_delete_is_released_in_the_own_scope():
+    """The kernel stamps a request naming no user in the agent's
+    canonical scope; the library releases it there."""
+    from aios.memory.note import MemoryNote
+
+    pipe, provider = renamed_agents_pipeline()
+    memory_id = pipe.write("ProfileAgent", None,
+                           MemoryNote(content="note to self"))
+    for serve in (
+        lambda seq: pipe.update("ProfileAgent", None, memory_id, "revised",
+                                barrier_seq=seq),
+        lambda seq: pipe.delete("ProfileAgent", None, memory_id,
+                                barrier_seq=seq),
+    ):
+        assert serve(pipe.barrier.acquire("profileagent"))
+        assert pipe.barrier.stats()["total_pending"] == 0
+
+
+def test_a_kernel_update_or_delete_naming_no_user_is_stamped_in_its_scope():
+    manager = kernel(SHORT)
+    memory_id = manager.address_request(accepted(
+        manager, "add_memory", content="note to self")).memory_id
+    for operation, params in (
+        ("update_memory", {"memory_id": memory_id, "content": "revised"}),
+        ("remove_memory", {"memory_id": memory_id}),
+    ):
+        syscall = accepted(manager, operation, **params)
+        assert syscall.barrier_seq
+        assert manager.barrier.stats()["pending_by_user"] == {AGENT: 1}
+        assert manager.address_request(syscall).success
+        assert manager.barrier.stats()["total_pending"] == 0
+
+
+def test_a_refused_request_naming_no_user_releases_its_stamp():
+    """Refused before the library runs (an add whose note cannot be
+    built, an update without a memory id), its own-scope sequence is
+    released here, or every later read of the scope waits it out."""
+    from unittest.mock import patch
+
+    manager = kernel(SHORT)
+    add = accepted(manager, "add_memory", content="x")
+    with patch.object(type(manager), "_analyze_query_to_memory",
+                      side_effect=ValueError("bad note")):
+        assert not manager.address_request(add).success
+    update = accepted(manager, "update_memory", content="y")
+    assert update.barrier_seq
+    assert not manager.address_request(update).success
+    assert manager.barrier.stats()["total_pending"] == 0
+
+
+def test_a_chat_naming_no_user_snapshots_the_barrier_on_arrival():
+    """Its snapshot is taken when the kernel accepts it, as a chat
+    naming a user's is, so a write accepted after it never delays it."""
+    import asyncio
+
+    from tests.modules.syscall.test_v2_requests import launch_handler
+
+    manager = kernel(SHORT)
+    manager.provider = GatedStore()
+    seen = []
+
+    def execute_request(agent_name, query):
+        seen.append(query)
+        return {"response": "ok"}
+
+    QueryRequest, handle_query = launch_handler(execute_request,
+                                                manager=manager)
+    manager.barrier.acquire(AGENT)
+    asyncio.run(handle_query(QueryRequest(
+        agent_name=AGENT, query_type="llm",
+        query_data={"messages": [{"role": "user", "content": "hi"}],
+                    "action_type": "chat"},
+    )))
+    (query,) = seen
+    assert query._barrier_snapshot == manager.barrier.snapshot(AGENT) > 0
