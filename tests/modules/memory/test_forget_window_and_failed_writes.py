@@ -342,3 +342,22 @@ def test_an_update_that_lifts_a_tombstone_logs_the_lift(caplog):
     assert tombstones.forms(USER) == []
     assert any(r.getMessage().startswith("tombstone lifted:")
                and "event=e3" in r.getMessage() for r in caplog.records)
+
+
+def test_a_late_row_of_the_slot_stating_a_new_value_is_deleted():
+    """A statement of the slot that commits inside the forget's window
+    is deleted by the second listing, though it carries none of the
+    forgotten forms; its own value is not tombstoned (G13)."""
+    provider = WriteDuringListing()
+    provider.initialize({})
+    tombstones = TombstoneStore()
+    pipe = MemoryPipeline(provider, PipelineSettings(),
+                          tombstones=tombstones)
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    provider.during_first_listing = lambda: provider.add(statement_note(
+        "My lawyer is Ola Berg.", "Ola Berg", "e2", owner=OTHER))
+    report = pipe.forget(WRITER, USER, "lawyer")
+    assert provider.list(USER, 100) == []
+    assert len(report["deleted"]) == 2
+    assert tombstones.forms(USER) == ["Greta Sandvik"]
