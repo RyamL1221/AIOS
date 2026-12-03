@@ -106,3 +106,27 @@ def test_the_shell_callers_handle_409():
         assert "core/refresh" in text
         assert "409" in text and "restart the kernel" in text.lower(), (
             script)
+
+
+def status_branch(text):
+    """The ``if [ "$STATUS" = ... ]`` block of a shell caller, to its
+    ``fi`` at the same indentation."""
+    import re
+
+    match = re.search(r'(?m)^( *)if \[ "\$STATUS" = .*?^\1fi$', text,
+                      re.S)
+    assert match, "no STATUS branch"
+    return match.group(0)
+
+
+@pytest.mark.parametrize("script",
+                         ["install/install.sh", "scripts/run_agent.sh"])
+def test_a_shell_caller_says_restart_on_409_only(script):
+    import subprocess
+
+    branch = status_branch((LAUNCH.parent.parent / script).read_text())
+    for status, restart in (("409", True), ("200", False)):
+        out = subprocess.run(["bash", "-c", f"STATUS={status}\n{branch}"],
+                             capture_output=True, text=True, check=True)
+        assert ("restart the kernel" in out.stdout.lower()) is restart, (
+            script, status, out.stdout)
