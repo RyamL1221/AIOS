@@ -10,6 +10,8 @@ deleted by id, unguarded.
 """
 from typing import Dict, List, Optional
 
+import pytest
+
 from aios.memory.note import MemoryNote
 from aios.memory.pipeline.facade import MemoryPipeline
 from aios.memory.pipeline.settings import PipelineSettings
@@ -69,11 +71,15 @@ def test_a_request_naming_no_user_reads_the_agents_own_scope_only():
     assert not pipe.delete(AGENT, None, users)
 
 
-def test_a_row_without_a_user_id_is_never_found_by_id():
-    pipe = pipeline(InHouseProvider())
+@pytest.mark.parametrize("store", [InHouseProvider, SharedCollection])
+def test_a_row_without_a_user_id_is_never_found_by_id(store):
+    # With a provider whose get ignores the scope, the row is returned
+    # and only the missing stored user_id keeps it out (fail closed).
+    pipe = pipeline(store())
     memory_id = pipe.provider.add(MemoryNote(content="orphan", metadata={
         "owner_agent": AGENT, "sharing_policy": "shared",
     }))
     for user in (None, "alice", AGENT, ""):
         assert pipe.read(AGENT, user, memory_id) is None
+        assert not pipe.update(AGENT, user, memory_id, "changed")
         assert not pipe.delete(AGENT, user, memory_id)
