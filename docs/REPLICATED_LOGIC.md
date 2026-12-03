@@ -104,10 +104,15 @@ in both loci; `PIPELINE_VERSION` changes with them, the same in both:
 - G8: `MemoryPipeline.delete` holds the barrier like a write. A
   replicated agent's barrier is its own (difference 1), so this orders
   only its own reads.
-- G13: a forget lists the partition again after its tombstone.
-- G18: every tombstone lift is logged.
-- G20: a write whose `after_write` fails deletes its own rows;
-  supersession marks are all or nothing.
+- G13: a forget that records a tombstone lists the partition again
+  after it.
+- G18: every tombstone lift is logged; a write whose follow-up fails
+  restores the tombstones it lifted.
+- G20: a write whose `after_write` fails deletes its own rows and is
+  refunded its quota slot; supersession marks are all or nothing.
+- G10 (the library's half): a request that names no user is filed and
+  read in the agent's own scope, its name in canonical form
+  (`MemoryPipeline.own_scope`).
 
 Kernel-only (`runtime/launch.py`, `aios/memory/manager.py`,
 `aios/syscall/`, `aios/scheduler/`, the conversation extractor):
@@ -127,7 +132,8 @@ Kernel-only (`runtime/launch.py`, `aios/memory/manager.py`,
   (`~/.aios_state/tombstones.sqlite`); a replicated store keeps its own
   file, `<store root>/tombstones.sqlite`, under the run's
   `.replicated_memory/<prefix>`, in the Cerebrum checkout (iCloud).
-- G26, G27: each request is served once, in the order it was stamped.
+- G26, G27: each queued request is served once, in the order it was
+  stamped (the conversation turn is written off the queue).
 
 ## Differences that are not memory logic
 

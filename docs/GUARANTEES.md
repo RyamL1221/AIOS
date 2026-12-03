@@ -1376,39 +1376,51 @@ the drivers', not the kernel's.)
 - **Read-after-write** (G8, G10, G11, G12, G26, G27). Every write,
   update, delete and forget is stamped against the one barrier when
   the kernel accepts it, under the user it names or, naming none, the
-  agent's own scope; every read waits for the writes of its scope
-  accepted before it, unless the wait times out (reported as `TIMEOUT`
-  in the diagnostics, and per cell in the reports), the barrier is off,
-  or the provider commits synchronously. Each accepted memory request
-  is served once, in the order it was stamped. `/core/refresh` is refused
-  while memory is served.
+  agent's own scope (its name in canonical form, for writes and reads
+  alike); every read waits for the writes of its scope accepted before
+  it, unless the wait times out (reported as `TIMEOUT` in the
+  diagnostics, and per cell in the reports: every v2 probe and decision
+  turn, every v1 chat), the barrier is off, or the provider commits
+  synchronously. Each queued memory request is served once, in the
+  order it was stamped; the kernel's own conversation turn is stamped
+  but written on a thread of its own, so a write stamped after it may
+  commit first. `/core/refresh` is refused while memory is served.
 - **Complete deletion** (G13 to G18, G20). When `forget_memory(U, k)`
   returns success: every row of U's partition, of any owner, that has
-  slot k or carries a value or alias of it is deleted, including one
-  that committed during the forget; k's forms are tombstoned, and
+  slot k or carries a value or alias of it is deleted, including, when
+  the slot's rows label a value (so a tombstone is recorded), one that
+  committed during the forget (a late row stating a new value is
+  deleted, but that value is not tombstoned); k's forms are tombstoned, and
   persist across restarts by default; no later read returns a carrier,
   and every later write or update for U deletes carriers in U's
   partition, until a write labelled as a new statement of k lifts the
-  tombstone (each lift is logged). It covers the fact as its writers
+  tombstone (each lift is logged; a write whose follow-up fails lifts
+  nothing). It covers the fact as its writers
   labelled it (`structured`, `value_aliases`), and a carrier is what
   the scorer's lexical matcher finds: a paraphrase is not one. It is
   deletion from what the memory system reads and returns, not from
   disk: Chroma's log, Mem0's history of rows removed by
   `remove_memory`, and the tombstone file keep text. A write whose
-  follow-up fails stores nothing; an update that fails after its
-  provider call keeps its new content. A partition of 10,000 rows or
-  more fails the write or forget.
+  follow-up fails stores nothing, lifts nothing and is refunded its
+  quota slot; an update that fails after its provider call keeps its
+  new content. In a partition of 10,000 rows or more, a forget fails,
+  and so does a write that must sweep or mark (the user has tombstoned
+  forms, or the write retires rows under `supersession: exclude`);
+  other writes are unaffected.
 - **Supersession** (G19). With `supersession: exclude`, a later
   statement of a slot (in write order) marks the earlier rows retired,
   and no selection returns them. A read by id and the owner's listing
   return a retired row with its marks (`superseded_by`,
-  `superseded_session`), by design; every provider returns them.
+  `superseded_session`), by design; every provider returns them. Marks
+  are all or nothing: a write that fails midway clears the marks it
+  made to `""`, which every reader (the selector, the harness's
+  `retired_rows` reading) takes as unmarked.
 - **The write quota** (G21, G22, G23). At most `max_writes` admitted
   adds per user, writer and session (the kernel session when the
   request carries one, else the write's `metadata.session`), within one
   process. It bounds writes, not rows, and does not count updates.
   Under the ablation `identity: claim` the bucket is keyed by the
-  unchecked token.
+  unchecked token, for agents' writes and the kernel's own turn alike.
 
 ### Each gap's outcome
 
@@ -1423,18 +1435,18 @@ the drivers', not the kernel's.)
 | G7 | Fixed: the turn is filed for the chat's bound user | AIOS `7e12019` | `memory/test_conversation_turn_identity.py` |
 | G8 | Fixed: deletes stamped and held | AIOS `a0e932f` | `memory/test_barrier_coverage.py` |
 | G9 | Fixed and narrowed: refused unless `memory.agentic_memory`; out of every claim | AIOS `c99cef8` | `syscall/test_agentic_memory_off.py` |
-| G10 | Fixed: requests naming no user stamped in the agent's scope | AIOS `a0e932f` | `memory/test_barrier_coverage.py` |
-| G11 | Narrowed (fail-open by design), and measured: waits and timeouts per cell | Cerebrum `f847abf` | `tests/agents/test_guarantee_measures.py` |
+| G10 | Fixed: requests naming no user stamped in the agent's scope, its canonical name for reads as for writes (review) | AIOS `a0e932f`, `1b7e6e6` | `memory/test_barrier_coverage.py` |
+| G11 | Narrowed (fail-open by design), and measured: waits and timeouts per cell, each read once, decision turns included (review) | Cerebrum `f847abf`, `f25cf15` | `tests/agents/test_guarantee_measures.py` |
 | G12 | Fixed: `/core/refresh` refused while memory is served; its three callers print "restart the kernel" | AIOS `18a47ae` | `syscall/test_refresh_refused.py` |
-| G13 | Fixed: a second listing after the tombstone | AIOS `7eb5f2d` | `memory/test_forget_window_and_failed_writes.py` |
+| G13 | Fixed and narrowed: a second listing after the tombstone, when one is recorded (the slot's rows label a value) | AIOS `7eb5f2d` | `memory/test_forget_window_and_failed_writes.py` |
 | G14 | Narrowed: the fact as its writers labelled it | none | none |
 | G15 | Narrowed: the scorer's matcher defines a carrier | none | none |
 | G16 | Narrowed: deletion from what is read and returned, not from disk | none | none |
 | G17 | Fixed: tombstones persist by default, in `~/.aios_state/`, outside iCloud | AIOS `e4f3124` | `memory/test_tombstones_default.py` |
-| G18 | Narrowed (a labelled restatement lifts), and each lift logged | AIOS `be53029` | `memory/test_forget_and_supersession.py::test_a_lift_is_logged_with_its_writer_user_slot_and_event` |
+| G18 | Narrowed (a labelled restatement lifts), and each lift logged; a failed write's lift is undone (review) | AIOS `be53029`, `c4998a6` | `memory/test_forget_and_supersession.py::test_a_lift_is_logged_with_its_writer_user_slot_and_event` |
 | G19 | By design, pinned: a retired row read by id carries its marks, on every provider | AIOS `bed307a` | none: the pinning tests pass on the code before it, as by design |
-| G20 | Fixed and narrowed: a failed add stores nothing, marks are all or nothing; a failed update keeps its content; the 10,000-row bound | AIOS `7eb5f2d` | `memory/test_forget_window_and_failed_writes.py` |
-| G21 | Fixed and narrowed: the turn counts in its session's bucket, the owner is the writer (G1); outside a session the bucket is the writer's claim | AIOS `7e12019`, `4ef81e6` | `memory/test_conversation_turn_identity.py` |
+| G20 | Fixed and narrowed: a failed add stores nothing, lifts nothing and keeps no quota slot, marks are all or nothing; a failed update keeps its content; the 10,000-row bound on a forget and on a write that sweeps or marks | AIOS `7eb5f2d`, `c4998a6` | `memory/test_forget_window_and_failed_writes.py` |
+| G21 | Fixed and narrowed: the turn counts in its session's bucket (under `identity: claim` too, review), the owner is the writer (G1); outside a session the bucket is the writer's claim | AIOS `7e12019`, `4ef81e6`, `c60ef3b` | `memory/test_conversation_turn_identity.py` |
 | G22 | Narrowed: writes, not rows | none | none |
 | G23 | Fixed and narrowed: a rejected turn logged as such; adds per process, updates not counted | AIOS `7e12019` | `memory/test_conversation_turn_identity.py` |
 | G24 | Narrowed: visibility is about content | none | none |
