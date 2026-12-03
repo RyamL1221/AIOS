@@ -19,8 +19,12 @@ def test_there_are_drivers():
 @pytest.mark.parametrize("driver", DRIVERS, ids=lambda p: p.name)
 def test_every_harness_call_passes_the_sessions_switch(driver):
     text = driver.read_text()
-    assert 'KERNEL_SESSIONS="${KERNEL_SESSIONS:-on}"' in text
     lines = text.splitlines()
+    # One assignment, the default; nothing sets it again.
+    assigned = [line for line in lines
+                if not line.lstrip().startswith("#")
+                and re.search(r"\bKERNEL_SESSIONS=", line)]
+    assert assigned == ['KERNEL_SESSIONS="${KERNEL_SESSIONS:-on}"']
     calls = [n for n, line in enumerate(lines)
              if not line.lstrip().startswith("#")
              and re.search(r"run_evaluation", line)]
