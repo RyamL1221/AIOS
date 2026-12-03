@@ -60,7 +60,7 @@ do not describe this branch.
 | 18 | Agent count, concurrency and faulty-agent stress dimensions; event-driven scheduler | Done |
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
-| 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Fixes and documents done; verification (step 4) in progress |
+| 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 
 ### Subtask 1
 
@@ -4208,8 +4208,9 @@ false.
 - **`PIPELINE_VERSION` changes**: `c70076bc09f4e8e2` (every result on
   record since it was introduced, `decision_functional_s20` the last) to
   `475ab511022a4d6c`, from G1, G4, G5, G8, G13, G18 and G20 in the
-  library. Every earlier result is on the previous version, so the grid
-  re-runs every cell (`FULL_GRID.md`). No recorded run sent the trigger
+  library, then to `26ddc4fcc29d059a` with the review's library fixes
+  (below), the version the grid runs on. Every earlier result is on a
+  previous version, so the grid re-runs every cell (`FULL_GRID.md`). No recorded run sent the trigger
   of any fixed gap, so no recorded number is wrong
   (`GUARANTEES.md`, "Triage", "Recorded results").
 - **Documents** (step 3): `GUARANTEES.md` ("After Subtask 20b": the
@@ -4227,7 +4228,89 @@ false.
   rule that failed in 3 of its 6 rows; `REPLICATED_LOGIC.md` lists the
   library and the kernel-only fixes; `FULL_GRID.md` the sessions, the
   two measures and the pre-flight.
-- **Open**: step 4 (verification) and the tag.
+- **Two breaks the fixes caused, both fixed.** G6's harness change made
+  every v1 kernel trial open a kernel session, so 22 Cerebrum unit
+  tests that drive the v1 kernel path reached the live-kernel guard;
+  the test conftest stubs the session's open and close outside
+  `live_kernel` tests (Cerebrum `0ac436c`). Each reinstall of Cerebrum
+  into the AIOS venv left iCloud conflict copies there (205, then 110,
+  87 and 58), which the new pre-flight then refused;
+  `check_conflict_copies.py --remove` deletes the copies identical to
+  or older than their originals and lists any other (`521d156`; every
+  copy removed was one of those).
+- **Verification** (step 4, 2026-12-02 and 03), on `475ab511022a4d6c`:
+  - In-house functional check (`bench_v2_functional_f20b`, 14 cells,
+    70 user-trials, none failed), then its kernel cells again with
+    `--kernel-sessions off` (`bench_v2_functional_f20b_nosessions`):
+    the outcomes and the blocks are the same with sessions on and off.
+  - The pilot_v1 H = 2 pair (kernel_shared in-house and
+    replicated_inhouse, Qwen, 30 users, no judge), on the commit before
+    the fixes and after them: every kernel block identical; every
+    replicated block the same text, 3 of 30 differing only in a row's
+    written-at minute (the two runs crossed a minute at different
+    rows). G1 changed no block.
+  - Mem0 functional cells for G4, G5, G13 and G20
+    (`bench_v2_functional_f20b_mem0`, 10 cells, 50 user-trials, gpt-4o
+    extraction: 7,066,417 tokens in, 54,904 out, $18.22 against the
+    $18.20 stated beforehand). Complete deletion held at H = 0; the
+    `writer_scoped` forget failed an echo user and `no_supersession`
+    put a retired row in a block, as their switches should; the
+    tombstone guard was armed and dropped nothing; every forget
+    scrubbed Mem0's messages (10 of 10, 14 messages); 0 of 25 privacy
+    probes leaked; `private_value_rows` 0; no barrier wait timed out.
+    Against `decision_functional_s20_mem0` each cell's outcomes differ
+    on 1 to 3 probes and every block differs, as between any two Mem0
+    runs (a4 against s20 the same): Mem0 stores varied phrasing each
+    run. The kernel log holds the user-to-collection lines and no error
+    but spaCy's known warning (open decision 1).
+  - The later library fixes (below) change no result above: they act
+    only on a failed write, on an agent whose name the identity rules
+    change (every benchmark agent's is already lower case), or on a
+    user id equal to an agent's name. The kernel's barrier wait count
+    of the Mem0 run (7 per trial) counted the integration probe twice;
+    `metrics.barrier_wait_counts` was fixed (Cerebrum `f25cf15`).
+- **Review** (rule 6: one review, one verification of its fixes, and a
+  third pass because the second found errors). The review: 13
+  findings, 3 of them bugs (a failed write lifted its tombstone without
+  logging it; G10's scope differed between writes and reads of an
+  agent the identity rules rename; G11's counts read the integration
+  probe twice), 2 wrong claims and 8 imprecisions. Fixed in AIOS
+  `c4998a6`, `1b7e6e6`, `c60ef3b`, `f858808`, `d110eb1`, `b580f48`,
+  `333393e`, `a7b1ad7` and Cerebrum `f25cf15`. The verification: 3
+  errors (the conflict check still reported tracked files under a
+  directory or a relative root; restoring a failed write's lift could
+  undo another writer's; G13 narrowed with the wrong condition), all
+  fixed. The third pass: 3 errors (lifting last, `549ce66`, let a
+  concurrent write sweep the restatement's own row and left marks on a
+  failed lift; a root spelled in another case), fixed by lifting first
+  again, a failed write's lift standing and logged (`ce571ec`,
+  `55f7fae`), and `41f74e7`. Stated, not fixed: the read stamp's scope
+  is immaterial (the snapshot is the barrier's global counter); a
+  failed update keeps its content; a failed write's quota slot is
+  refunded even when one of its rows could not be deleted (logged at
+  ERROR); `retired_rows` records "" where a docstring said None; and
+  with a blank chat user, a conversation thread that fails to start
+  releases its own-scope stamp under "" (it waits out its timeout).
+- **Mutation testing** (once, on AIOS `55f7fae` and Cerebrum
+  `f25cf15`; three areas, each on copies of both repositories): 149
+  mutants of the 20b changes. Library 50: 37 killed, 1 equivalent (L4:
+  a fallback read finds no row the stored-scope check admits), 12
+  survived. Kernel 49: 39 killed, 2 equivalent (K07: the snapshot is
+  global for any scope; K25: the resolver strips whitespace), 8
+  survived. Harness 50 (the conflict-copy check, the drivers'
+  pre-flight and sessions lines, G3 and G11 in the harness): 34
+  killed, 1 equivalent (A06), 15 survived. Every survivor is now
+  pinned by a test that fails on its mutant, applied to the real file
+  and restored byte for byte: AIOS `056e226`, `5b94e9f`, `1b84146`,
+  `5ea1374`, `f7887c3`, `59eb29b`; Cerebrum `0dbd9cd`, `ed5ea1e`. The
+  wider run against the other repository's suite and the Ollama tests
+  killed none of the survivors it reached before the pins made it
+  moot.
+- **Suites** (final, no kernel on :8000): AIOS 1,039 passed and the 7
+  known `test_mem0_provider` errors (907 at the baseline); Cerebrum
+  1,541 passed, 4 skipped, the 19 known failures and 2 errors by name
+  (known issue 35's `test_kernel_shared_delta_is_zero` passed this
+  time).
 
 ## Notes for the paper
 
@@ -4479,6 +4562,7 @@ recorded.
 | 18 | `scheduler_check_s18`; s18sched | GPT-5.4 judge | 19,998 | 4,187 | $0.11 |
 | 18 | `stress_functional_f18b`; f18b to f18e, f18r1 to f18r31 | gpt-4o extraction | 40,148,211 | 280,649 | $103.18 |
 | 20 | `decision_functional_s20_mem0`; d20a, d20m | gpt-4o extraction | 6,982,522 | 55,668 | $18.01 |
+| 20b | `bench_v2_functional_f20b_mem0`; f20bm | gpt-4o extraction | 7,066,417 | 54,904 | $18.22 |
 | 20 | `judge_reliability_s20` (e) | Claude second judge | 3,505,382 | 850,628 | $7.76 |
 | 20 | `judge_reliability_s20` (e) | GPT-5.4 judge | 2,125,847 | 440,848 | $11.93 |
 | 20 | `s20_rejudge` (e); pa17, s17a | Claude second judge | 2,261,458 | 538,502 | $4.95 |
