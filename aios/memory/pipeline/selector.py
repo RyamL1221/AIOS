@@ -189,7 +189,10 @@ class Selector:
         resolved_user_id = self.resolver.resolve(
             agent_name, request_user_id or user_id
         )
-        scope_user_id = resolved_user_id or agent_name
+        # Naming no user: the agent's own scope, in canonical form, as
+        # the library files its writes (MemoryPipeline.own_scope).
+        scope_user_id = (resolved_user_id
+                         or self.resolver.canonical(agent_name) or agent_name)
         fetch_shared = include_shared and resolved_user_id is not None
         top_k_used = {
             "own": k,

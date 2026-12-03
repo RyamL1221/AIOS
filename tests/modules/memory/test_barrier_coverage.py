@@ -62,7 +62,8 @@ def test_a_write_naming_no_user_is_stamped_under_the_agents_scope():
                      metadata={})
     assert write.barrier_seq
     read = accepted(manager, "retrieve_memory", content="note")
-    assert read.barrier_snapshot >= write.barrier_seq
+    # The scope check: the read's snapshot covers a write still pending
+    # under the agent's scope.
     assert manager.barrier.wait_until_drained(
         AGENT, read.barrier_snapshot) == WaitOutcome.TIMEOUT
     assert manager.address_request(write).success
@@ -77,3 +78,32 @@ def test_a_chat_naming_no_user_snapshots_the_agents_scope():
                      content="note", metadata={})
     snapshot = manager.arrival_snapshot(None, agent_name="assistant_agent")
     assert snapshot is not None and snapshot >= write.barrier_seq
+
+
+def test_an_agent_the_identity_rules_rename_reads_its_own_writes():
+    # The shipped identity rules casefold: the agent's own scope is its
+    # name in canonical form for its writes, its reads, its listings,
+    # its by-id requests and its chats alike (review of Subtask 20b).
+    manager = kernel({**SHORT, "identity": {"casefold": True}})
+    manager.provider = GatedStore()  # not synchronous: chats snapshot
+    agent, scope = "ProfileAgent", "profileagent"
+    write = accepted(manager, "add_memory", agent=agent,
+                     content="note to self", metadata={})
+    read = accepted(manager, "retrieve_memory", agent=agent, content="note")
+    listing = accepted(manager, "list_memory", agent=agent)
+    assert manager.barrier.wait_until_drained(
+        scope, read.barrier_snapshot) == WaitOutcome.TIMEOUT
+    assert manager.barrier.wait_until_drained(
+        scope, listing.barrier_snapshot) == WaitOutcome.TIMEOUT
+    chat = manager.arrival_snapshot(None, agent_name=agent)
+    assert manager.barrier.wait_until_drained(
+        scope, chat) == WaitOutcome.TIMEOUT
+    memory_id = manager.address_request(write).memory_id
+    assert memory_id
+    reply = manager.address_request(read)
+    assert [r["content"] for r in reply.search_results] == ["note to self"]
+    listed = manager.address_request(listing)
+    assert [r["content"] for r in listed.search_results] == ["note to self"]
+    got = manager.address_request(accepted(
+        manager, "get_memory", agent=agent, memory_id=memory_id))
+    assert got.success and got.content == "note to self"
