@@ -2109,8 +2109,8 @@ several are narrower than "the kernel enforces X" (Subtask 20b).**
   - deletion covers the fact as its writers labelled it (G14), what the
     scorer's lexical matcher finds (G15), and what the memory system
     reads and returns, not the disk (G16); a labelled restatement by
-    any agent lifts a tombstone (G18, each lift logged; a failed write
-    lifts nothing); the forget's second listing, which catches a slot
+    any agent lifts a tombstone (G18, each lift logged), and the lift
+    stands even when that write's follow-up fails; the forget's second listing, which catches a slot
     row committed during it, runs only when the forget records a
     tombstone (G13); an update that fails after its provider call keeps
     its content, and in a partition of 10,000 rows or more a forget
