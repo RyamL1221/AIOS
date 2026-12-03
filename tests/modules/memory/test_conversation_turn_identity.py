@@ -156,3 +156,31 @@ def test_the_query_handler_carries_the_chats_session_token():
     (query,) = seen
     assert query._request_user_id == USER
     assert query._request_session_token == token
+
+
+def test_under_identity_claim_the_turn_still_counts_in_the_tokens_bucket():
+    # Under the ablation identity: claim the kernel binds no session, but
+    # the token still keys the write quota's bucket (docs/ABLATION.md),
+    # for an agent's writes and for the kernel's own turn alike.
+    import asyncio
+
+    from tests.modules.syscall.test_v2_requests import launch_handler
+
+    manager = kernel({"ablate": {"identity": "claim"}})
+    seen = []
+
+    def execute_request(agent_name, query):
+        seen.append(query)
+        return {"response": "ok"}
+
+    QueryRequest, handle_query = launch_handler(execute_request,
+                                                manager=manager)
+    asyncio.run(handle_query(QueryRequest(
+        agent_name=AGENT, query_type="llm", session_token="unchecked",
+        user_id=USER,
+        query_data={"messages": [{"role": "user", "content": "hi"}],
+                    "action_type": "chat"},
+    )))
+    (query,) = seen
+    assert query._request_user_id == USER
+    assert query._request_session_token == "unchecked"
