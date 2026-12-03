@@ -115,3 +115,19 @@ def test_an_agent_the_identity_rules_rename_is_never_taken_for_a_user():
     assert resolver.resolve("ProfileAgent", "ProfileAgent") is None
     assert resolver.resolve("ProfileAgent", "profileagent") is None
     assert resolver.resolve("ProfileAgent", "Alice") == "alice"
+
+
+def test_a_renamed_agents_own_writes_register_no_user():
+    from aios.memory.note import MemoryNote
+    from aios.memory.pipeline.facade import MemoryPipeline
+    from aios.memory.pipeline.identity import IdentityResolver, IdentityRules
+    from aios.memory.pipeline.settings import PipelineSettings
+    from aios.memory.providers.in_house import InHouseProvider
+    provider = InHouseProvider()
+    provider.initialize({})
+    resolver = IdentityResolver(rules=IdentityRules(casefold=True))
+    pipe = MemoryPipeline(provider, PipelineSettings(), resolver=resolver)
+    pipe.write("ProfileAgent", None, MemoryNote(content="note to self"))
+    pipe.write("ProfileAgent", None, MemoryNote(
+        content="hello", metadata={"user_id": "Alice"}))
+    assert list(resolver.registry) == ["alice"]
