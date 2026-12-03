@@ -355,9 +355,9 @@ def after_write(
        earlier rows of its slot (``retired``): one that stored nothing,
        or was suppressed, retires nothing.
 
-    The lift of step 1 is made last, after steps 2 and 3 succeed (step
-    2 leaves out the forms it will lift): when either raises, the
-    caller deletes the write's rows and nothing was lifted.
+    When step 2 or 3 raises, the caller deletes the write's rows; the
+    lift of step 1 stands (it is the user's statement, and undoing it
+    could undo a concurrent writer's lift) and is logged.
     """
     outcome: Dict[str, Any] = {
         "swept": [], "retired": [], "lifted": [], "suppressed": False,
@@ -366,31 +366,33 @@ def after_write(
     metadata = metadata or {}
     fact_key = metadata.get("fact_key")
     event = metadata.get("provenance_event")
-    # A restatement's lift is decided first and made last, once the
-    # sweep and the marks have succeeded: a write whose follow-up fails
-    # stores nothing and lifts nothing (Subtask 20b, G20), and no other
-    # writer's lift is ever undone. Meanwhile the sweep leaves out the
-    # forms it will lift, so the write's own row is not swept.
-    lifting: List[str] = []
-    stated = statement_forms(metadata) if fact_key else None
-    if tombstones is not None and stated is not None:
-        lifting = tombstones.liftable(scope, fact_key, stated[0],
-                                      event=event)
-    forms: List[str] = []
-    if tombstones is not None:
-        for tombstone in tombstones.entries(scope):
-            if tombstone.fact_key == fact_key and tombstone.value in lifting:
-                continue
-            forms.extend(form for form in tombstone.forms if form)
-        forms = list(dict.fromkeys(forms))
-    _sweep_and_mark(provider, settings, scope, metadata, outcome, forms,
-                    memory_id=memory_id, note_id=note_id,
-                    supersede=supersede)
-    if lifting and tombstones.lift(scope, fact_key, stated[0], event=event):
-        # The write's own value, not the tombstone's spelling of it,
-        # which may come from another agent's private row.
-        outcome["lifted"] = [stated[0]]
-    return outcome
+    if tombstones is not None and fact_key:
+        stated = statement_forms(metadata)
+        if stated is not None and tombstones.lift(
+            scope, fact_key, stated[0], event=event,
+        ):
+            # The write's own value, not the tombstone's spelling of it,
+            # which may come from another agent's private row.
+            outcome["lifted"] = [stated[0]]
+    forms = tombstones.forms(scope) if tombstones is not None else []
+    try:
+        return _sweep_and_mark(provider, settings, scope, metadata,
+                               outcome, forms, memory_id=memory_id,
+                               note_id=note_id, supersede=supersede)
+    except Exception:
+        # The lift is the user's new statement and stands even when the
+        # write's follow-up fails (undoing it could undo a concurrent
+        # writer's lift of the same value); it is logged here, since the
+        # caller logs lifts only of writes that succeed (Subtask 20b,
+        # G18).
+        if outcome["lifted"]:
+            logger.warning(
+                "tombstone lifted by a write whose follow-up failed: "
+                "agent=%s user_id=%s fact_key=%s event=%s values=%s",
+                metadata.get("owner_agent"), scope, fact_key, event,
+                outcome["lifted"],
+            )
+        raise
 
 
 def _sweep_and_mark(
