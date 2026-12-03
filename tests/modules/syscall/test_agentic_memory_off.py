@@ -59,3 +59,17 @@ def test_it_runs_when_the_deployment_turns_it_on():
     except RuntimeError as e:
         assert "reached the analysis" in str(e)
     executor.execute_memory_content_analyze.assert_called_once()
+
+
+def test_the_shipped_configs_turn_it_off():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[3]
+    for name in ("config.yaml.example", "config.yaml"):
+        path = root / "aios" / "config" / name
+        if not path.exists():
+            continue
+        memory = yaml.safe_load(path.read_text())["memory"]
+        assert memory.get("agentic_memory") is False, name
