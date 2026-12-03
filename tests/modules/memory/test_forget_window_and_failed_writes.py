@@ -253,3 +253,92 @@ def test_a_failed_restatement_never_undoes_another_writers_lift():
     selected, _ = pipe.retrieve(OTHER, USER, "lawyer", k=10)
     assert "The user's lawyer is Greta Sandvik." in [
         c["content"] for c in selected]
+
+
+class ExtractsTwoRows(FailingMark):
+    """A store that, like Mem0's extraction, stores a second row for a
+    note and names only the first; both carry the note's id."""
+
+    def add(self, memory_note):
+        first = super().add(memory_note)
+        super().add(MemoryNote(content=memory_note.content + " (fact)",
+                               metadata={**memory_note.metadata,
+                                         "memory_note_id": memory_note.id}))
+        return first
+
+
+class WithoutNoteIds(FailingMark):
+    """A store whose rows do not carry the note's id: only the id the
+    add returned names the failed write's row."""
+
+    def add(self, memory_note):
+        memory_id = super().add(memory_note)
+        for row in self._rows(USER).values():
+            row.metadata.pop("memory_note_id", None)
+        return memory_id
+
+
+@pytest.mark.parametrize("store", [ExtractsTwoRows, WithoutNoteIds])
+def test_a_failed_write_leaves_neither_its_named_nor_its_noted_rows(store):
+    provider = store()
+    provider.initialize({})
+    pipe = MemoryPipeline(
+        provider, PipelineSettings(supersession="exclude"),
+        tombstones=TombstoneStore())
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    before = sorted(r.content for r in provider.list(USER, 100))
+    with pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, statement_note(
+            "My lawyer is Ola Berg.", "Ola Berg", "e2"))
+    assert sorted(r.content for r in provider.list(USER, 100)) == before
+
+
+class UndeletableOla(FailingMark):
+    def delete(self, memory_id, user_id):
+        if any(r.memory_id == memory_id and "Ola" in r.content
+               for r in self.list(user_id, 100)):
+            raise RuntimeError("delete failed")
+        return super().delete(memory_id, user_id)
+
+
+def test_a_failed_writes_row_that_stays_stored_is_logged_at_error(caplog):
+    import logging
+
+    provider = UndeletableOla()
+    provider.initialize({})
+    pipe = MemoryPipeline(
+        provider, PipelineSettings(supersession="exclude"),
+        tombstones=TombstoneStore())
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, statement_note(
+            "My lawyer is Ola Berg.", "Ola Berg", "e2"))
+    stays = [r for r in caplog.records
+             if "of a failed write" in r.getMessage()
+             and "stays stored" in r.getMessage()]
+    assert stays and all(r.levelno == logging.ERROR for r in stays)
+
+
+def test_an_update_that_lifts_a_tombstone_logs_the_lift(caplog):
+    import logging
+
+    provider = InHouseProvider()
+    provider.initialize({})
+    tombstones = TombstoneStore()
+    pipe = MemoryPipeline(provider, PipelineSettings(),
+                          tombstones=tombstones)
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    pipe.forget(WRITER, USER, "lawyer")
+    memory_id = pipe.write(WRITER, None, statement_note(
+        "My lawyer is Ola Berg.", "Ola Berg", "e2"))
+    with caplog.at_level(logging.WARNING):
+        assert pipe.update(
+            WRITER, USER, memory_id, "My lawyer is Greta Sandvik again.",
+            {"provenance_event": "e3", "structured": json.dumps(
+                {"fact_key": "lawyer", "value": "Greta Sandvik"})})
+    assert tombstones.forms(USER) == []
+    assert any(r.getMessage().startswith("tombstone lifted:")
+               and "event=e3" in r.getMessage() for r in caplog.records)
