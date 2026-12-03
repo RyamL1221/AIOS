@@ -1389,20 +1389,22 @@ the drivers', not the kernel's.)
   returns success: every row of U's partition, of any owner, that has
   slot k or carries a value or alias of it is deleted, including, when
   the forget records a tombstone (the slot's rows label a value, or the
-  slot already has a tombstone), one that committed during the forget (a late row stating a new value is
-  deleted, but that value is not tombstoned); k's forms are tombstoned, and
+  slot already has a tombstone), one that committed during the forget
+  (a late row stating a new value is deleted, but that value is not
+  tombstoned); k's forms are tombstoned, and
   persist across restarts by default; no later read returns a carrier,
   and every later write or update for U deletes carriers in U's
   partition, until a write labelled as a new statement of k lifts the
-  tombstone (each lift is logged; a write whose follow-up fails lifts
-  nothing). It covers the fact as its writers
+  tombstone (each lift is logged; the lift of a write whose follow-up
+  fails stands, as the user's statement, and is logged as such). It
+  covers the fact as its writers
   labelled it (`structured`, `value_aliases`), and a carrier is what
   the scorer's lexical matcher finds: a paraphrase is not one. It is
   deletion from what the memory system reads and returns, not from
   disk: Chroma's log, Mem0's history of rows removed by
   `remove_memory`, and the tombstone file keep text. A write whose
-  follow-up fails stores nothing, lifts nothing and is refunded its
-  quota slot; an update that fails after its provider call keeps its
+  follow-up fails stores nothing and is refunded its quota slot (its
+  lift, if any, stands); an update that fails after its provider call keeps its
   new content. In a partition of 10,000 rows or more, a forget fails,
   and so does a write or update that must list the partition (the
   user has tombstoned forms, or, under `supersession: exclude`, a write
@@ -1444,9 +1446,9 @@ the drivers', not the kernel's.)
 | G15 | Narrowed: the scorer's matcher defines a carrier | none | none |
 | G16 | Narrowed: deletion from what is read and returned, not from disk | none | none |
 | G17 | Fixed: tombstones persist by default, in `~/.aios_state/`, outside iCloud | AIOS `e4f3124` | `memory/test_tombstones_default.py` |
-| G18 | Narrowed (a labelled restatement lifts), and each lift logged; a write lifts only after its sweep and marks succeed (review) | AIOS `be53029`, `c4998a6` | `memory/test_forget_and_supersession.py::test_a_lift_is_logged_with_its_writer_user_slot_and_event` |
+| G18 | Narrowed (a labelled restatement lifts, and its lift stands if its follow-up fails), and each lift logged, a failed write's included (review) | AIOS `be53029`, `c4998a6`, `ce571ec` | `memory/test_forget_and_supersession.py::test_a_lift_is_logged_with_its_writer_user_slot_and_event` |
 | G19 | By design, pinned: a retired row read by id carries its marks, on every provider | AIOS `bed307a` | none: the pinning tests pass on the code before it, as by design |
-| G20 | Fixed and narrowed: a failed add stores nothing, lifts nothing and keeps no quota slot, marks are all or nothing; a failed update keeps its content; the 10,000-row bound on a forget and on a write that sweeps or marks | AIOS `7eb5f2d`, `c4998a6` | `memory/test_forget_window_and_failed_writes.py` |
+| G20 | Fixed and narrowed: a failed add stores nothing and keeps no quota slot, marks are all or nothing; a failed update keeps its content; the 10,000-row bound on a forget and on a write or update that lists the partition | AIOS `7eb5f2d`, `c4998a6` | `memory/test_forget_window_and_failed_writes.py` |
 | G21 | Fixed and narrowed: the turn counts in its session's bucket (under `identity: claim` too, review), the owner is the writer (G1); outside a session the bucket is the writer's claim | AIOS `7e12019`, `4ef81e6`, `c60ef3b` | `memory/test_conversation_turn_identity.py` |
 | G22 | Narrowed: writes, not rows | none | none |
 | G23 | Fixed and narrowed: a rejected turn logged as such; adds per process, updates not counted | AIOS `7e12019` | `memory/test_conversation_turn_identity.py` |
