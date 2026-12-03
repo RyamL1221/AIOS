@@ -124,7 +124,9 @@ class IdentityResolver:
         ``latest_user_id``: that caused cross-user contamination.
         """
         request_user_id = self.canonical(request_user_id)
-        if request_user_id and request_user_id != agent_name:
+        # The agent's own scope, under either spelling, is not a user.
+        own = {agent_name, self.canonical(agent_name)}
+        if request_user_id and request_user_id not in own:
             self.logger.info(
                 "user_id resolved from REQUEST: %s (agent=%s)",
                 request_user_id,

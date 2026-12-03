@@ -107,3 +107,11 @@ def test_an_agent_the_identity_rules_rename_reads_its_own_writes():
     got = manager.address_request(accepted(
         manager, "get_memory", agent=agent, memory_id=memory_id))
     assert got.success and got.content == "note to self"
+
+
+def test_an_agent_the_identity_rules_rename_is_never_taken_for_a_user():
+    from aios.memory.pipeline.identity import IdentityResolver, IdentityRules
+    resolver = IdentityResolver(rules=IdentityRules(casefold=True))
+    assert resolver.resolve("ProfileAgent", "ProfileAgent") is None
+    assert resolver.resolve("ProfileAgent", "profileagent") is None
+    assert resolver.resolve("ProfileAgent", "Alice") == "alice"
