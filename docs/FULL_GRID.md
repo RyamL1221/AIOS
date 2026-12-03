@@ -46,7 +46,8 @@ Started 2026-11-16 (Subtask 18 housekeeping).
   private value other than their own (`private_value_rows`, G3: the
   visibility claim is per row), and the reads whose barrier wait timed
   out (G11: read-after-write holds unless a wait times out); the v2
-  analysis and the v1 pilot report give both per cell.
+  analysis gives both per cell, and the v1 pilot report the wait
+  counts (v1 has no private statements).
 - **No run starts while an iCloud conflict copy exists** under the
   checkouts: every driver runs `scripts/check_conflict_copies.py` first.
 - **One `no_memory` cell per model** (the user, 2026-11-25; DEV_STATUS
