@@ -110,3 +110,15 @@ def test_remove_deletes_identical_and_older_copies_only(tmp_path):
     assert sorted(p.name for p in conflict_copies(tmp_path)) == [
         "c 2.py", "d 2.py"]
     assert (tmp_path / "a.py").read_text() == "new"
+
+
+def test_a_tracked_file_named_like_a_copy_is_not_one(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "Figure.png").write_text("new")
+    (tmp_path / "Figure 2.png").write_text("old figure")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "Figure 2.png"],
+                   check=True)
+    (tmp_path / "launch 2.py").write_text("x")
+    assert [p.name for p in conflict_copies(tmp_path)] == ["launch 2.py"]
+    main(["--remove", str(tmp_path)])
+    assert (tmp_path / "Figure 2.png").exists()

@@ -27,6 +27,7 @@ import filecmp
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,10 +38,30 @@ COPY = re.compile(r"^.+ ([2-9]|[1-9][0-9]+)(\.[^/ ]+)?$")
 SKIP_DIRS = {"node_modules"}
 
 
+def tracked(root: Path) -> set:
+    """The files git tracks under ``root``, as absolute paths (empty
+    outside a repository). A tracked name like ``Figure 2.png`` is a
+    file of the repository, not a conflict copy."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
+            capture_output=True, check=True,
+        ).stdout
+        top = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True, check=True, text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return set()
+    return {Path(top) / name for name in out.decode().split("\0") if name}
+
+
 def conflict_copies(root: Path):
     """Every conflict copy under ``root`` (files and directories; a
-    copied directory is reported once, not its contents)."""
+    copied directory is reported once, not its contents). A file git
+    tracks is not one, whatever its name."""
     found = []
+    keep = tracked(root)
     for dirpath, dirnames, filenames in os.walk(root):
         for name in list(dirnames):
             if name in SKIP_DIRS:
@@ -49,7 +70,7 @@ def conflict_copies(root: Path):
                 found.append(Path(dirpath) / name)
                 dirnames.remove(name)
         found += [Path(dirpath) / name for name in filenames
-                  if COPY.match(name)]
+                  if COPY.match(name) and Path(dirpath) / name not in keep]
     return sorted(found)
 
 
