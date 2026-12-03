@@ -238,6 +238,19 @@ class TombstoneStore:
             for row in rows
         ]
 
+    def restore(self, tombstones: Iterable[Tombstone]) -> None:
+        """Put back tombstones exactly as ``entries`` returned them: a
+        write whose follow-up failed stores nothing, so the lift it made
+        is undone (Subtask 20b, G20)."""
+        with self._connect() as connection:
+            connection.executemany(
+                "INSERT OR REPLACE INTO tombstones VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?)",
+                [(t.user_id, t.fact_key, normalize(t.value), t.value,
+                  json.dumps(list(t.aliases)), json.dumps(list(t.events)),
+                  t.requested_by, t.created_at) for t in tombstones],
+            )
+
     def forgotten_events(self, user_id: str, fact_key: str) -> List[str]:
         """Every statement of the user's slot a forget covered, sorted,
         including those of tombstones a restatement has since lifted."""
