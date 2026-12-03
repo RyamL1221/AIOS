@@ -355,9 +355,9 @@ def after_write(
        earlier rows of its slot (``retired``): one that stored nothing,
        or was suppressed, retires nothing.
 
-    When step 2 or 3 raises, the tombstones step 1 lifted are restored
-    before the failure is raised: the caller deletes the write's rows,
-    and a write that stores nothing lifts nothing.
+    The lift of step 1 is made last, after steps 2 and 3 succeed (step
+    2 leaves out the forms it will lift): when either raises, the
+    caller deletes the write's rows and nothing was lifted.
     """
     outcome: Dict[str, Any] = {
         "swept": [], "retired": [], "lifted": [], "suppressed": False,
@@ -366,53 +366,48 @@ def after_write(
     metadata = metadata or {}
     fact_key = metadata.get("fact_key")
     event = metadata.get("provenance_event")
-    lifted: List[Any] = []
-    if tombstones is not None and fact_key:
-        stated = statement_forms(metadata)
-        before = [t for t in tombstones.entries(scope)
-                  if t.fact_key == fact_key] if stated is not None else []
-        values = tombstones.lift(
-            scope, fact_key, stated[0], event=event,
-        ) if stated is not None else []
-        if values:
-            # The write's own value, not the tombstone's spelling of it,
-            # which may come from another agent's private row.
-            outcome["lifted"] = [stated[0]]
-            lifted = [t for t in before if t.value in values]
-    try:
-        return _sweep_and_mark(provider, tombstones, settings, scope,
-                               metadata, outcome, memory_id=memory_id,
-                               note_id=note_id, supersede=supersede)
-    except Exception:
-        # A write whose follow-up failed stores nothing (G20), so it
-        # lifts nothing either: its lift is undone before the failure
-        # is raised.
-        if lifted:
-            tombstones.restore(lifted)
-            logger.warning(
-                "after_write: user_id=%s restored the tombstones of %s "
-                "lifted by a write whose follow-up failed (event %s)",
-                scope, fact_key, event,
-            )
-        raise
+    # A restatement's lift is decided first and made last, once the
+    # sweep and the marks have succeeded: a write whose follow-up fails
+    # stores nothing and lifts nothing (Subtask 20b, G20), and no other
+    # writer's lift is ever undone. Meanwhile the sweep leaves out the
+    # forms it will lift, so the write's own row is not swept.
+    lifting: List[str] = []
+    stated = statement_forms(metadata) if fact_key else None
+    if tombstones is not None and stated is not None:
+        lifting = tombstones.liftable(scope, fact_key, stated[0],
+                                      event=event)
+    forms: List[str] = []
+    if tombstones is not None:
+        for tombstone in tombstones.entries(scope):
+            if tombstone.fact_key == fact_key and tombstone.value in lifting:
+                continue
+            forms.extend(form for form in tombstone.forms if form)
+        forms = list(dict.fromkeys(forms))
+    _sweep_and_mark(provider, settings, scope, metadata, outcome, forms,
+                    memory_id=memory_id, note_id=note_id,
+                    supersede=supersede)
+    if lifting and tombstones.lift(scope, fact_key, stated[0], event=event):
+        # The write's own value, not the tombstone's spelling of it,
+        # which may come from another agent's private row.
+        outcome["lifted"] = [stated[0]]
+    return outcome
 
 
 def _sweep_and_mark(
     provider: MemoryProvider,
-    tombstones: Optional[TombstoneStore],
     settings: PipelineSettings,
     scope: str,
     metadata: Dict[str, Any],
     outcome: Dict[str, Any],
+    forms: List[str],
     *,
     memory_id: Optional[str],
     note_id: Optional[str],
     supersede: bool,
 ) -> Dict[str, Any]:
-    """Steps 2 and 3 of ``after_write``."""
+    """Steps 2 and 3 of ``after_write``, sweeping ``forms``."""
     fact_key = metadata.get("fact_key")
     event = metadata.get("provenance_event")
-    forms = tombstones.forms(scope) if tombstones is not None else []
     marking = bool(
         supersede and settings.effective_supersession == "exclude"
         and fact_key and event

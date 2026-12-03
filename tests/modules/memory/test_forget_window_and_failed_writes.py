@@ -93,6 +93,9 @@ class FailingTombstones(TombstoneStore):
     def forms(self, user_id):
         raise RuntimeError("tombstone store down")
 
+    def entries(self, user_id):
+        raise RuntimeError("tombstone store down")
+
 
 def test_an_add_whose_sweep_cannot_read_the_tombstones_leaves_no_row():
     provider = InHouseProvider()
@@ -198,3 +201,48 @@ def test_a_write_whose_follow_up_fails_is_refunded_its_quota_slot():
         pipe.write(WRITER, None, statement_note(
             "My lawyer is Ola Berg.", "Ola Berg", "e2"))
     assert sum(quota.counts().values()) == 1
+
+
+def test_a_failed_restatement_never_undoes_another_writers_lift():
+    # Writer A's restatement fails in its sweep; while it runs, writer B
+    # restates the same value and succeeds. B's lift stands (review of
+    # Subtask 20b: a restore of A's lift used to put the tombstone back).
+    provider = InHouseProvider()
+    provider.initialize({})
+    tombstones = TombstoneStore()
+    pipe = MemoryPipeline(provider, PipelineSettings(),
+                          tombstones=tombstones)
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    pipe.write(WRITER, None, statement_note(
+        "I live in Tallinn.", "Tallinn", "c1", fact_key="city"))
+    pipe.forget(WRITER, USER, "lawyer")
+    pipe.forget(WRITER, USER, "city")
+    provider.add(MemoryNote(content="Flight to Tallinn", metadata={
+        "user_id": USER, "owner_agent": OTHER, "sharing_policy": "shared"}))
+    other = MemoryPipeline(InHouseProvider.__new__(InHouseProvider),
+                           PipelineSettings(), tombstones=tombstones)
+    other.provider = provider
+
+    class SweepFailsAfterB(InHouseProvider):
+        def delete(self, memory_id, user_id):
+            if any("Tallinn" in row.content
+                   for row in self.list(user_id, 100)
+                   if row.memory_id == memory_id):
+                self.__class__ = InHouseProvider
+                other.write(OTHER, None, statement_note(
+                    "The user's lawyer is Greta Sandvik.", "Greta Sandvik",
+                    "e10", owner=OTHER))
+                self.__class__ = SweepFailsAfterB
+                raise RuntimeError("delete failed during sweep")
+            return super().delete(memory_id, user_id)
+
+    provider.__class__ = SweepFailsAfterB
+    with pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, statement_note(
+            "My lawyer is Greta Sandvik.", "Greta Sandvik", "e9"))
+    provider.__class__ = InHouseProvider
+    assert "Greta Sandvik" not in tombstones.forms(USER)
+    selected, _ = pipe.retrieve(OTHER, USER, "lawyer", k=10)
+    assert "The user's lawyer is Greta Sandvik." in [
+        c["content"] for c in selected]
