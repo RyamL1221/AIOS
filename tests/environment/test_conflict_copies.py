@@ -63,7 +63,11 @@ def test_every_driver_checks_first_and_stops_on_a_copy(driver):
     lines = driver.read_text().splitlines()
     (check,) = [n for n, line in enumerate(lines)
                 if "scripts/check_conflict_copies.py" in line]
-    assert lines[check].rstrip().endswith("|| exit 1")
+    # Exactly this line: not commented out, no root (both checkouts),
+    # no --remove (a pre-flight refuses; it deletes nothing).
+    assert lines[check] == (
+        '"$AIOS/.venv/bin/python" "$AIOS/scripts/check_conflict_copies.py"'
+        ' || exit 1')
     first_run = next(n for n, line in enumerate(lines)
                      if not line.lstrip().startswith("#")
                      and re.search(r"run_evaluation|uvicorn|pip install",
@@ -153,3 +157,31 @@ def test_a_root_spelled_in_another_case_keeps_tracked_files(tmp_path):
     assert conflict_copies(other) == []
     main(["--remove", str(other)])
     assert (repo / "Figure 2.png").exists()
+
+
+def test_with_no_root_both_checkouts_are_checked(monkeypatch):
+    import scripts.check_conflict_copies as module
+    seen = []
+    monkeypatch.setattr(module, "conflict_copies",
+                        lambda root: seen.append(Path(root)) or [])
+    assert module.main([]) == 0
+    assert seen == [ROOT, ROOT.parent / "Cerebrum"]
+
+
+def test_a_copy_inside_a_copied_directory_is_reported_once(tmp_path):
+    copy = tmp_path / "pkg 2"
+    copy.mkdir()
+    (copy / "a 2.py").write_text("x")
+    assert conflict_copies(tmp_path) == [copy]
+
+
+def test_remove_keeps_a_copied_directory_with_a_file_its_original_lacks(
+        tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("x")
+    copy = tmp_path / "pkg 2"
+    copy.mkdir()
+    (copy / "a.py").write_text("x")
+    (copy / "extra.py").write_text("work")
+    assert main(["--remove", str(tmp_path)]) == 1
+    assert (copy / "extra.py").exists()
