@@ -163,7 +163,11 @@ class FailingSweep(InHouseProvider):
         return super().delete(memory_id, user_id)
 
 
-def test_a_restatement_whose_sweep_fails_lifts_nothing():
+def test_a_restatement_whose_sweep_fails_logs_its_lift(caplog):
+    # The lift is the user's statement and stands when the write's
+    # follow-up fails (undoing it could undo a concurrent writer's lift,
+    # test_a_failed_restatement_never_undoes_another_writers_lift); it
+    # is logged, as every lift is (G18).
     provider = InHouseProvider()
     provider.initialize({})
     tombstones = TombstoneStore()
@@ -175,7 +179,6 @@ def test_a_restatement_whose_sweep_fails_lifts_nothing():
         "I live in Tallinn.", "Tallinn", "c1", fact_key="city"))
     pipe.forget(WRITER, USER, "lawyer")
     pipe.forget(WRITER, USER, "city")
-    before = tombstones.entries(USER)
     # A carrier of the forgotten city the sweep will fail to delete.
     provider.add(MemoryNote(content="Flight to Tallinn", metadata={
         "user_id": USER, "owner_agent": OTHER, "sharing_policy": "shared"}))
@@ -183,8 +186,12 @@ def test_a_restatement_whose_sweep_fails_lifts_nothing():
     with pytest.raises(RuntimeError):
         pipe.write(WRITER, None, statement_note(
             "My lawyer is Greta Sandvik.", "Greta Sandvik", "e9"))
-    assert tombstones.entries(USER) == before
-    assert "Greta Sandvik" in tombstones.forms(USER)
+    assert tombstones.forms(USER) == ["Tallinn"]
+    assert [r.content for r in provider.list(USER, 100)] == [
+        "Flight to Tallinn"]
+    assert any("tombstone lifted by a write whose follow-up failed" in
+               r.getMessage() and "event=e9" in r.getMessage()
+               for r in caplog.records)
 
 
 def test_a_write_whose_follow_up_fails_is_refunded_its_quota_slot():
