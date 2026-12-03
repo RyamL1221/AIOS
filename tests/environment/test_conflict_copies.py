@@ -122,3 +122,19 @@ def test_a_tracked_file_named_like_a_copy_is_not_one(tmp_path):
     assert [p.name for p in conflict_copies(tmp_path)] == ["launch 2.py"]
     main(["--remove", str(tmp_path)])
     assert (tmp_path / "Figure 2.png").exists()
+
+
+def test_a_tracked_directory_or_a_relative_root_keeps_tracked_files(
+        tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "figs").mkdir()
+    (tmp_path / "figs" / "a.txt").write_text("new")
+    (tmp_path / "figs 2").mkdir()
+    (tmp_path / "figs 2" / "a.txt").write_text("old")
+    (tmp_path / "Figure 2.png").write_text("x")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "figs 2/a.txt",
+                    "Figure 2.png"], check=True)
+    monkeypatch.chdir(tmp_path)
+    assert conflict_copies(Path(".")) == []
+    main(["--remove", "."])
+    assert (tmp_path / "figs 2" / "a.txt").exists()
