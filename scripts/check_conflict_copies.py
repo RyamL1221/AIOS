@@ -53,19 +53,27 @@ def tracked(root: Path) -> set:
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return set()
-    return {Path(top) / name for name in out.decode().split("\0") if name}
+    top = Path(top).resolve()
+    return {top / name for name in out.decode().split("\0") if name}
 
 
 def conflict_copies(root: Path):
     """Every conflict copy under ``root`` (files and directories; a
     copied directory is reported once, not its contents). A file git
-    tracks is not one, whatever its name."""
+    tracks, or a directory holding one, is not one, whatever its name;
+    paths are compared resolved, so a relative or linked root is the
+    same root."""
     found = []
+    root = Path(root).resolve()
     keep = tracked(root)
+    # A directory holding a tracked file is the repository's too.
+    keep_dirs = {parent for path in keep for parent in path.parents}
     for dirpath, dirnames, filenames in os.walk(root):
         for name in list(dirnames):
             if name in SKIP_DIRS:
                 dirnames.remove(name)
+            elif Path(dirpath) / name in keep_dirs:
+                continue
             elif COPY.match(name):
                 found.append(Path(dirpath) / name)
                 dirnames.remove(name)
