@@ -184,3 +184,23 @@ def test_under_identity_claim_the_turn_still_counts_in_the_tokens_bucket():
     (query,) = seen
     assert query._request_user_id == USER
     assert query._request_session_token == "unchecked"
+
+
+def test_a_suppressed_turn_is_logged_as_suppressed(caplog):
+    """The turn quotes a forgotten value, so the sweep after its write
+    removes it: logged as suppressed, not as stored (G23)."""
+    manager = kernel()
+    assert request(manager, "profile_agent", "add_memory",
+                   content="My lawyer is Greta Sandvik.", metadata={
+                       "user_id": USER, "sharing_policy": "shared",
+                       **statement("lawyer", "Greta Sandvik")}).success
+    assert request(manager, "profile_agent", "forget_memory",
+                   user_id=USER, fact_key="lawyer").success
+    with caplog.at_level(logging.INFO):
+        chat(executor_for(manager, {"auto_inject": False}))
+    assert turns(manager, USER) == []
+    lines = [r.getMessage() for r in caplog.records
+             if "conversation" in r.getMessage().lower()]
+    assert not any("Stored conversation memory" in line for line in lines)
+    assert any("not stored" in line and "suppressed" in line
+               for line in lines)

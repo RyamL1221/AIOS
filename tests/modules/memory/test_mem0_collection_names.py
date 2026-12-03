@@ -73,3 +73,28 @@ def test_ids_without_an_ascii_letter_or_digit_get_their_own_collections():
 def test_a_short_id_keeps_its_readable_part_beside_the_digest():
     name = provider()._collection_name_for_user("alice")
     assert re.fullmatch(r"mem0_memories_alice_[0-9a-f]{10}", name)
+
+
+def test_each_users_collection_is_logged_at_info(caplog):
+    """The name holds a digest, so the log is how a store is inspected:
+    which collection holds which user's rows (Subtask 20b, G4)."""
+    import logging
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    p = provider()
+    p.default_user_id = "default"
+    p._user_clients, p._user_clients_lock = {}, threading.RLock()
+    p._persistent_client = object()
+    p._base_mem0_config = {"vector_store": {"config": {}}}
+    p._synced_llm = None
+    with patch("mem0.Memory.from_config",
+               return_value=SimpleNamespace()), \
+            caplog.at_level(logging.DEBUG, logger="aios.memory.providers"):
+        p._get_client_for_user("alice")
+    (line,) = [r for r in caplog.records
+               if r.getMessage().startswith("Mem0 collection for")]
+    assert line.levelno == logging.INFO
+    assert "'alice'" in line.getMessage()
+    assert p._collection_name_for_user("alice") in line.getMessage()
