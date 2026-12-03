@@ -39,22 +39,19 @@ SKIP_DIRS = {"node_modules"}
 
 
 def tracked(root: Path) -> set:
-    """The files git tracks under ``root``, as absolute paths (empty
-    outside a repository). A tracked name like ``Figure 2.png`` is a
-    file of the repository, not a conflict copy."""
+    """The files (and submodules and links) git tracks under ``root``,
+    joined to ``root`` as given, so they compare with the walk's paths
+    whatever the case or the links of the spelling (empty outside a
+    repository). A tracked name like ``Figure 2.png`` is a file of the
+    repository, not a conflict copy."""
     try:
         out = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
+            ["git", "-C", str(root), "ls-files", "-z"],
             capture_output=True, check=True,
         ).stdout
-        top = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-            capture_output=True, check=True, text=True,
-        ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return set()
-    top = Path(top).resolve()
-    return {top / name for name in out.decode().split("\0") if name}
+    return {root / name for name in out.decode().split("\0") if name}
 
 
 def conflict_copies(root: Path):
@@ -72,7 +69,7 @@ def conflict_copies(root: Path):
         for name in list(dirnames):
             if name in SKIP_DIRS:
                 dirnames.remove(name)
-            elif Path(dirpath) / name in keep_dirs:
+            elif Path(dirpath) / name in keep_dirs | keep:
                 continue
             elif COPY.match(name):
                 found.append(Path(dirpath) / name)
