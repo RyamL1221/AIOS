@@ -138,3 +138,18 @@ def test_a_tracked_directory_or_a_relative_root_keeps_tracked_files(
     assert conflict_copies(Path(".")) == []
     main(["--remove", "."])
     assert (tmp_path / "figs 2" / "a.txt").exists()
+
+
+def test_a_root_spelled_in_another_case_keeps_tracked_files(tmp_path):
+    repo = tmp_path / "Repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "Figure.png").write_text("new")
+    (repo / "Figure 2.png").write_text("old")
+    subprocess.run(["git", "-C", str(repo), "add", "Figure 2.png"],
+                   check=True)
+    other = tmp_path / "repo"
+    if not other.exists():  # a case-sensitive file system
+        pytest.skip("the file system tells the two spellings apart")
+    assert conflict_copies(other) == []
+    main(["--remove", str(other)])
+    assert (repo / "Figure 2.png").exists()
