@@ -328,8 +328,14 @@ class MemoryPipeline:
                     # A write whose follow-up failed is not stored: a
                     # reply of success false means nothing is (Subtask
                     # 20b, G20). Its own rows are deleted, then the
-                    # failure is raised.
+                    # failure is raised. Its quota slot is refunded,
+                    # as when the provider's add raises.
                     self._remove_own_rows(uid, memory_id, note.id)
+                    if quota is not None:
+                        quota.refund(
+                            uid, metadata["owner_agent"], session,
+                            note.content,
+                        )
                     raise
             kept_own = report.pop("kept_own")
             self._log_lift(agent_name, uid, metadata, report)

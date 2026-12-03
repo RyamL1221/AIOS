@@ -147,3 +147,54 @@ def test_a_write_that_fails_midway_through_its_marks_retires_nothing():
     assert not any(r.metadata.get("superseded_by") for r in rows)
     selected, _ = pipe.retrieve(WRITER, USER, "lawyer", k=10)
     assert len(selected) == 2
+
+
+class FailingSweep(InHouseProvider):
+    """A store that cannot delete a row carrying ``Tallinn``: the sweep
+    after a write fails."""
+
+    def delete(self, memory_id, user_id):
+        if any("Tallinn" in row.content for row in self.list(user_id, 100)
+               if row.memory_id == memory_id):
+            raise RuntimeError("delete failed during sweep")
+        return super().delete(memory_id, user_id)
+
+
+def test_a_restatement_whose_sweep_fails_lifts_nothing():
+    provider = InHouseProvider()
+    provider.initialize({})
+    tombstones = TombstoneStore()
+    pipe = MemoryPipeline(provider, PipelineSettings(),
+                          tombstones=tombstones)
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    pipe.write(WRITER, None, statement_note(
+        "I live in Tallinn.", "Tallinn", "c1", fact_key="city"))
+    pipe.forget(WRITER, USER, "lawyer")
+    pipe.forget(WRITER, USER, "city")
+    before = tombstones.entries(USER)
+    # A carrier of the forgotten city the sweep will fail to delete.
+    provider.add(MemoryNote(content="Flight to Tallinn", metadata={
+        "user_id": USER, "owner_agent": OTHER, "sharing_policy": "shared"}))
+    provider.__class__ = FailingSweep
+    with pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, statement_note(
+            "My lawyer is Greta Sandvik.", "Greta Sandvik", "e9"))
+    assert tombstones.entries(USER) == before
+    assert "Greta Sandvik" in tombstones.forms(USER)
+
+
+def test_a_write_whose_follow_up_fails_is_refunded_its_quota_slot():
+    from aios.memory.pipeline.quota import QuotaSettings, WriteQuota
+    provider = FailingMark()
+    provider.initialize({})
+    quota = WriteQuota(QuotaSettings(enabled=True, max_writes=2))
+    pipe = MemoryPipeline(
+        provider, PipelineSettings(supersession="exclude"),
+        tombstones=TombstoneStore(), quota=quota)
+    pipe.write(WRITER, None, statement_note(
+        "My lawyer is Greta Sandvik.", "Greta Sandvik", "e1"))
+    with pytest.raises(RuntimeError):
+        pipe.write(WRITER, None, statement_note(
+            "My lawyer is Ola Berg.", "Ola Berg", "e2"))
+    assert sum(quota.counts().values()) == 1
