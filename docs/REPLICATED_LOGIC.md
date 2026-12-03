@@ -106,8 +106,9 @@ in both loci; `PIPELINE_VERSION` changes with them, the same in both:
   only its own reads.
 - G13: a forget that records a tombstone lists the partition again
   after it.
-- G18: every tombstone lift is logged; a write whose follow-up fails
-  restores the tombstones it lifted.
+- G18: every tombstone lift is logged; a write lifts only after its
+  sweep and supersession marks succeed, so a failed write lifts
+  nothing.
 - G20: a write whose `after_write` fails deletes its own rows and is
   refunded its quota slot; supersession marks are all or nothing.
 - G10 (the library's half): a request that names no user is filed and

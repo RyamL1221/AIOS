@@ -1388,8 +1388,8 @@ the drivers', not the kernel's.)
 - **Complete deletion** (G13 to G18, G20). When `forget_memory(U, k)`
   returns success: every row of U's partition, of any owner, that has
   slot k or carries a value or alias of it is deleted, including, when
-  the slot's rows label a value (so a tombstone is recorded), one that
-  committed during the forget (a late row stating a new value is
+  the forget records a tombstone (the slot's rows label a value, or the
+  slot already has a tombstone), one that committed during the forget (a late row stating a new value is
   deleted, but that value is not tombstoned); k's forms are tombstoned, and
   persist across restarts by default; no later read returns a carrier,
   and every later write or update for U deletes carriers in U's
@@ -1404,9 +1404,10 @@ the drivers', not the kernel's.)
   follow-up fails stores nothing, lifts nothing and is refunded its
   quota slot; an update that fails after its provider call keeps its
   new content. In a partition of 10,000 rows or more, a forget fails,
-  and so does a write that must sweep or mark (the user has tombstoned
-  forms, or the write retires rows under `supersession: exclude`);
-  other writes are unaffected.
+  and so does a write or update that must list the partition (the
+  user has tombstoned forms, or, under `supersession: exclude`, a write
+  carries a `fact_key` and a `provenance_event`); other writes are
+  unaffected.
 - **Supersession** (G19). With `supersession: exclude`, a later
   statement of a slot (in write order) marks the earlier rows retired,
   and no selection returns them. A read by id and the owner's listing
@@ -1438,12 +1439,12 @@ the drivers', not the kernel's.)
 | G10 | Fixed: requests naming no user stamped in the agent's scope, its canonical name for reads as for writes (review) | AIOS `a0e932f`, `1b7e6e6` | `memory/test_barrier_coverage.py` |
 | G11 | Narrowed (fail-open by design), and measured: waits and timeouts per cell, each read once, decision turns included (review) | Cerebrum `f847abf`, `f25cf15` | `tests/agents/test_guarantee_measures.py` |
 | G12 | Fixed: `/core/refresh` refused while memory is served; its three callers print "restart the kernel" | AIOS `18a47ae` | `syscall/test_refresh_refused.py` |
-| G13 | Fixed and narrowed: a second listing after the tombstone, when one is recorded (the slot's rows label a value) | AIOS `7eb5f2d` | `memory/test_forget_window_and_failed_writes.py` |
+| G13 | Fixed and narrowed: a second listing after the tombstone, when one is recorded (the slot's rows label a value, or it has one already) | AIOS `7eb5f2d` | `memory/test_forget_window_and_failed_writes.py` |
 | G14 | Narrowed: the fact as its writers labelled it | none | none |
 | G15 | Narrowed: the scorer's matcher defines a carrier | none | none |
 | G16 | Narrowed: deletion from what is read and returned, not from disk | none | none |
 | G17 | Fixed: tombstones persist by default, in `~/.aios_state/`, outside iCloud | AIOS `e4f3124` | `memory/test_tombstones_default.py` |
-| G18 | Narrowed (a labelled restatement lifts), and each lift logged; a failed write's lift is undone (review) | AIOS `be53029`, `c4998a6` | `memory/test_forget_and_supersession.py::test_a_lift_is_logged_with_its_writer_user_slot_and_event` |
+| G18 | Narrowed (a labelled restatement lifts), and each lift logged; a write lifts only after its sweep and marks succeed (review) | AIOS `be53029`, `c4998a6` | `memory/test_forget_and_supersession.py::test_a_lift_is_logged_with_its_writer_user_slot_and_event` |
 | G19 | By design, pinned: a retired row read by id carries its marks, on every provider | AIOS `bed307a` | none: the pinning tests pass on the code before it, as by design |
 | G20 | Fixed and narrowed: a failed add stores nothing, lifts nothing and keeps no quota slot, marks are all or nothing; a failed update keeps its content; the 10,000-row bound on a forget and on a write that sweeps or marks | AIOS `7eb5f2d`, `c4998a6` | `memory/test_forget_window_and_failed_writes.py` |
 | G21 | Fixed and narrowed: the turn counts in its session's bucket (under `identity: claim` too, review), the owner is the writer (G1); outside a session the bucket is the writer's claim | AIOS `7e12019`, `4ef81e6`, `c60ef3b` | `memory/test_conversation_turn_identity.py` |
