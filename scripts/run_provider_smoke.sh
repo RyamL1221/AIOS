@@ -55,7 +55,9 @@ for entry in "gpt4o gpt-4o:azure" "llama llama3.1:8b:ollama" \
         sleep 2
     done
     echo "$(date) start $model"
-    (cd "$CEREBRUM" && .venv/bin/python \
+    # The harness imports aios from its venv and refuses another checkout's.
+    (export AIOS_ROOT="$AIOS"
+     cd "$CEREBRUM" && .venv/bin/python \
         -m benchmarks.shared_memory.run_evaluation \
         --kernel-sessions "$KERNEL_SESSIONS" \
         --trials "$TRIALS" --method kernel_shared --provider "$PROVIDER" \
