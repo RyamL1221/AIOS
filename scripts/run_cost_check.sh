@@ -42,6 +42,8 @@ echo "$(date) start $METHOD"
 # kernel's Azure variables; exported to the harness only.
 (set -a; . "$AIOS/.env"; set +a
  export CEREBRUM_NATIVE_MEMORY_DIR="$CEREBRUM/.native_memory/$RUN_PREFIX"
+ # The harness imports aios from its venv and refuses another checkout's.
+ export AIOS_ROOT="$AIOS"
  cd "$CEREBRUM" && .venv/bin/python \
     -m benchmarks.shared_memory.run_evaluation \
     --kernel-sessions "$KERNEL_SESSIONS" \

@@ -67,6 +67,7 @@ run_cell() {  # $1 = phase, $2 = method, $3 = level, [$4 = provider]
     (set -a; . "$AIOS/.env"; set +a
      export CEREBRUM_NATIVE_MEMORY_DIR="$CEREBRUM/.native_memory/$RUN_PREFIX"
      export CEREBRUM_REPLICATED_MEMORY_DIR="$CEREBRUM/.replicated_memory/$RUN_PREFIX"
+     # The harness imports aios from its venv and refuses another checkout's.
      export AIOS_ROOT="$AIOS"
      cd "$CEREBRUM" && .venv/bin/python \
         -m benchmarks.shared_memory.run_evaluation \
