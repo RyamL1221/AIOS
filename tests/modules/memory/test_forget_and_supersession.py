@@ -182,10 +182,11 @@ def test_the_library_matches_with_its_one_matcher(monkeypatch):
     assert (VALUE, VALUE) in calls
 
 
-def test_the_matcher_loads_by_path_as_the_scorer_loads_it():
-    """The scorer loads the matcher by its file path, outside the
-    package, so the file must stand alone (standard library only) and
-    match as the library does."""
+def test_the_matcher_stands_alone():
+    """The matcher imports the standard library only: loaded by its
+    file path, outside the package, it matches as the library does.
+    (The scorer loaded it so until Subtask 20d; it now imports the
+    package's module.)"""
     spec = importlib.util.spec_from_file_location(
         "scorer_matching", matching.__file__
     )

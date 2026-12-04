@@ -117,9 +117,13 @@ scorer's own code, not a copy:
   `benchmarks/shared_memory/probes.py` into the library,
   `aios/memory/pipeline/matching.py`, with `match_forms(text, forms)`:
   the first form found.
-- `probes.py` re-exports them, loading that file from the AIOS checkout
-  (`AIOS_ROOT`) by path; it cannot import `aios`, which in a Cerebrum
-  process resolves to the Cerebrum checkout's `aios/` stub. The scorer
+- `probes.py` re-exports them from `aios.memory.pipeline.matching`,
+  imported by name from the AIOS checkout installed in the Cerebrum
+  venv (`pip install --no-deps -e ../AIOS`; Cerebrum
+  `cerebrum/utils/aios_checkout.py`): the scorer and the library's
+  forget run one module. Until Subtask 20d it loaded that file by path
+  (`AIOS_ROOT`), because `aios` in a Cerebrum process resolved to the
+  Cerebrum checkout's own stub, now `aios_stub/`. The scorer
   and its callers are unchanged, and `synth_v2.py`, which imports the
   names from `probes.py`, is untouched, so the dataset header's
   `generator_sha256` still matches.
@@ -207,8 +211,9 @@ not a missing row: its Chroma adapter reports a missing id with
 **Where tombstones live.** A SQLite file, read on every check. The
 kernel's is the file `memory.tombstones_path` names
 (`~/.aios_state/tombstones.sqlite` in the shipped config, and when the
-key is absent, since Subtask 20b: outside the iCloud-synced checkout,
-where `.aios_state/tombstones.sqlite` used to put it), whichever
+key is absent, since Subtask 20b: outside the checkout, which iCloud
+synced until Subtask 20d and where `.aios_state/tombstones.sqlite`
+used to put it), whichever
 provider the kernel runs: its Mem0 and in-house stores share it, and
 resetting a store does not clear it. A replicated store keeps its own,
 `<store root>/tombstones.sqlite`. Tombstones are keyed by user, and v2

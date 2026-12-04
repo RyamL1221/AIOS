@@ -1229,8 +1229,10 @@ this does not show").
 **Settled during implementation** (each with a test):
 - **The matcher is the library's.** The reviewed draft put it in the
   SDK. On review, before any commit, it moved to
-  `aios/memory/pipeline/matching.py`, which `probes.py` loads from the
-  AIOS checkout by path. No module of the library imports a `cerebrum`
+  `aios/memory/pipeline/matching.py`, which `probes.py` loaded from the
+  AIOS checkout by path (since Subtask 20d it imports
+  `aios.memory.pipeline.matching` from the AIOS checkout installed in
+  the Cerebrum venv). No module of the library imports a `cerebrum`
   module, and a test scans each file for one; the usage tag that counts
   a provider's calls to a user is passed in by the kernel and the
   replicated agents.

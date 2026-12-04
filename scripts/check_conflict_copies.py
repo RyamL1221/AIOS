@@ -1,7 +1,8 @@
-# Refuses a run while an iCloud conflict copy exists under the checkouts.
-"""Find iCloud conflict copies under the AIOS and Cerebrum checkouts.
+# Refuses a run while a conflict copy exists under the checkouts.
+"""Find conflict copies under the AIOS and Cerebrum checkouts.
 
-iCloud keeps a file it could not merge as a copy named with a space and
+A synced folder (iCloud Drive, where the checkouts were until Subtask
+20d) keeps a file it could not merge as a copy named with a space and
 a number before the extension (``launch 2.py``, ``config.yaml
 2.example``, ``index 3``), in the checkouts, their venvs and their
 ``.git`` directories. A copy is never imported by that name, but it is
@@ -19,9 +20,11 @@ is missing.
 ``--remove`` deletes each copy whose every file is identical to, or
 older than, the same file of its original, and keeps (and reports) any
 other: a copy newer than its original, or with a file the original
-lacks, may hold work. A reinstall of the Cerebrum checkout into a venv
-in a synced folder (DEV_STATUS rule 4) leaves such copies of the files
-it replaced.
+lacks, may hold work. In a synced folder a reinstall of the Cerebrum
+checkout into the venv left such copies of the files it replaced
+(Subtask 20b). The checkouts are outside iCloud now (``~/dev/neurips``);
+the check stays as every driver's pre-flight, for a tree copied from a
+synced folder.
 """
 import filecmp
 import os
