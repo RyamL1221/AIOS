@@ -1028,8 +1028,9 @@ def supersession_line(text):
 
 def test_the_example_config_ships_the_defaults():
     """config.yaml.example ships supersession off and the kernel's
-    tombstones file, outside the iCloud-synced checkout (Subtask 20b,
-    G17; it was ``.aios_state/tombstones.sqlite``, in the checkout)."""
+    tombstones file, outside the checkout (Subtask 20b, G17; it was
+    ``.aios_state/tombstones.sqlite``, in the checkout, which iCloud
+    synced until Subtask 20d)."""
     memory = yaml.safe_load(EXAMPLE.read_text())["memory"]
     assert memory["supersession"] == "off"
     assert memory["tombstones_path"] == "~/.aios_state/tombstones.sqlite"

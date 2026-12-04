@@ -2,13 +2,25 @@
 
 The models every reported NeurIPS 2027 result uses (decided in
 Subtask 9, 2026-11-04). A run records its assistant and judge model in
-the results file. Changing an entry here needs a new baseline.
+the results file and, since Subtask 20d, the Ollama server's version
+and the digest of each local model it used
+(`experiment_metadata.local_models`, read from `GET /api/version` and
+`GET /api/tags` when the file is written; Cerebrum
+`benchmarks/shared_memory/local_models.py`). Changing an entry here
+needs a new baseline.
 
 ## Decoding
 
 Every assistant and writer call: temperature 0.0, seed 20261105 (Subtask
-9d), recorded in `experiment_metadata.decoding` and per trial. Ollama is
-deterministic under it; Azure GPT-4o treats the seed as best effort.
+9d), recorded in `experiment_metadata.decoding` and per trial. Under it
+Ollama decodes greedily, but its answers are not byte-reproducible
+between runs: of the answers to one prompt (the same block, the same
+prompt-token count) in two recorded runs, 8 of 180 differ in wording
+between `bench_v2_functional_f20b` and its sessions-off run, and 4 of
+210 between `decision_functional_s20` and `f20b`; no `passed` and no
+decision letter differs in either pair (Subtask 20d,
+`bench_v2_compare.py`; DEV_STATUS known issue 24). Azure GPT-4o treats
+the seed as best effort.
 Mem0's internal LLM keeps its own setting (below), so Mem0 cells still
 vary between runs (DEV_STATUS known issue 26).
 Writer retries: see the writer-failure rule below.
@@ -21,8 +33,8 @@ every condition.
 | Short name | Harness `--assistant-model` | Served by | Exact version |
 |---|---|---|---|
 | `gpt4o` | `gpt-4o:azure` | Azure OpenAI deployment `gpt-4o` | `gpt-4o-2024-11-20` (the `model` field of a reply on 2026-11-04) |
-| `qwen` | `qwen2.5:7b:ollama` | Ollama 0.40.11 | digest `845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e`, 7.6B, Q4_K_M |
-| `llama` | `llama3.1:8b:ollama` | Ollama 0.40.11 | digest `46e0c10c039e019119339687c3c1757cc81b9da49709a3b3924863ba87ca666e`, 8.0B, Q4_K_M |
+| `qwen` | `qwen2.5:7b:ollama` | Ollama (versions below) | digest `845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e`, 7.6B, Q4_K_M |
+| `llama` | `llama3.1:8b:ollama` | Ollama (versions below) | digest `46e0c10c039e019119339687c3c1757cc81b9da49709a3b3924863ba87ca666e`, 8.0B, Q4_K_M |
 
 All three are the workshop's models and those of NeurIPS Subtasks 3-8,
 so the earlier cells stay comparable. Llama is kept although its
@@ -51,8 +63,20 @@ than writer failures.
 | Embedding (`memory.embedding`), every backend | `nomic-embed-text` on Ollama | digest `0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`, 768 dimensions |
 | Dataset generation (`users_v1`) | Azure `gpt-4o` through LiteLLM | as above, seed 20261104 |
 
-Ollama digests are from `GET /api/tags` on 2026-11-04. Before a run
-that reports results, check them again:
+Ollama digests are from `GET /api/tags` on 2026-11-04, and were the
+same on 2026-12-04. The digest is the model's manifest digest, whose
+first twelve characters `ollama list` shows; it is not the hash of the
+weights file.
+
+**The Ollama server's version** on this machine, from its own log
+(`~/.ollama/logs/server*.log`, "Listening on ... (version ...)"):
+0.40.3 until 2026-10-25 20:54 EDT, 0.40.11 until 2026-11-14 13:29 EST,
+0.40.16 since 2026-11-14 13:30 EST (still on 2026-12-04; it had
+downloaded 0.40.21 and takes it at its next restart). This file named
+0.40.11 until Subtask 20d, so a run after 2026-11-14 ran on a server
+no document named: no results file recorded the version. Every results
+file does since Subtask 20d; compare a run's `local_models` with this
+table, or check by hand:
 
 ```bash
 curl -s localhost:11434/api/tags | python3 -c "import json,sys; \

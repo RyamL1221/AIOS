@@ -9,6 +9,13 @@ show, on a runtime that is not AIOS, what the pilot found between the
 kernel and the replicated locus. It changes no code and no file of the
 library.
 
+**Since Subtask 20d** (2026-12-04, after this was written): Cerebrum
+imports the library by name from the AIOS checkout installed in its
+venv (`pip install --no-deps -e ../AIOS`), and its development stub is
+`aios_stub/`. The loader lines of `replicated/library.py` cited below,
+and what is said of `AIOS_ROOT` and of the stub, describe the earlier
+code.
+
 **Commits.** Our code and docs are read at AIOS `d49afc9`; a path that
 names no repository is AIOS's. Cerebrum is read at `968029a`. Its next
 commit, `de12cbf` (2026-11-20 16:35 EST, made while this was written),

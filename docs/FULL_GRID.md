@@ -48,8 +48,21 @@ Started 2026-11-16 (Subtask 18 housekeeping).
   out (G11: read-after-write holds unless a wait times out); the v2
   analysis gives both per cell, and the v1 pilot report the wait
   counts (v1 has no private statements).
-- **No run starts while an iCloud conflict copy exists** under the
-  checkouts: every driver runs `scripts/check_conflict_copies.py` first.
+- **No run starts while a conflict copy exists** under the checkouts
+  (a file named `<name> <n>[.ext]` beside its original, as iCloud Drive
+  wrote while the checkouts were in it): every driver runs
+  `scripts/check_conflict_copies.py` first. Since Subtask 20d the
+  checkouts are in `~/dev/neurips/`, outside iCloud; the check stays
+  for a tree copied from a synced folder.
+- **One checkout, one library, one server** (Subtask 20d). The harness
+  imports the memory library from the AIOS checkout installed in its
+  venv, each driver exports its own checkout as `AIOS_ROOT`, and the
+  harness refuses another's; the v2 pre-flight refuses a kernel or
+  replicated cell whose kernel reports another library version than
+  the harness imports. Every results file records the Ollama server's
+  version and the digest of each local model of the run
+  (`experiment_metadata.local_models`), read when the file is written:
+  a cell whose server changed version during the grid shows it.
 - **One `no_memory` cell per model** (the user, 2026-11-25; DEV_STATUS
   open decision 8): for each model that answers the decision items in
   the grid, a `no_memory` cell over the grid's users, judge-free, as
@@ -654,7 +667,8 @@ What that would need, from the code as it stands:
   condition). A job per phase would run up to 136 hours (Qwen's stress
   `agent` phase, 36 cells): that bounds the time at any K above about
   10, and may exceed a cluster's wall-clock limit.
-- **The models.** Ollama 0.40.11 serving the pinned Qwen, Llama and
+- **The models.** Ollama 0.40.16 (this machine's server since
+  2026-11-14; `MODELS.md`) serving the pinned Qwen, Llama and
   embedding models (`MODELS.md`'s digests): 4.68, 4.92 and 0.27 GB of
   weights (this machine's Ollama manifests), and the cache of a
   16,384-token context (the `num_ctx` the stored Qwen cells of

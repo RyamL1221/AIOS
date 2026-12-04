@@ -87,8 +87,9 @@ memory:
   block_recency_unit: "time"   # "time" (wall clock) or "session" (benchmark v2)
   supersession: "off"          # "off" or "exclude": a later statement retires earlier rows of its slot (docs/DELETION_AND_SUPERSESSION.md)
   # The kernel's tombstones of forgotten facts. Absent: the same file.
-  # Outside the checkout, which iCloud syncs; "memory" keeps them in
-  # memory (a restart loses them). docs/GUARANTEES.md, G17.
+  # Outside the checkout, so that copying, syncing or replacing a
+  # checkout never copies or rolls back the file; "memory" keeps them
+  # in memory (a restart loses them). docs/GUARANTEES.md, G17.
   tombstones_path: "~/.aios_state/tombstones.sqlite"
 
 

@@ -131,7 +131,8 @@ Kernel-only (`runtime/launch.py`, `aios/memory/manager.py`,
 - G17: the kernel's tombstones persist by default
   (`~/.aios_state/tombstones.sqlite`); a replicated store keeps its own
   file, `<store root>/tombstones.sqlite`, under the run's
-  `.replicated_memory/<prefix>`, in the Cerebrum checkout (iCloud).
+  `.replicated_memory/<prefix>`, in the Cerebrum checkout (in iCloud
+  Drive until Subtask 20d).
 - G26, G27: each queued request is served once, in the order it was
   stamped (the conversation turn is written off the queue).
 
