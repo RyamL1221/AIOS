@@ -1,0 +1,24 @@
+# Packaging metadata for the kernel's package (NeurIPS Subtask 20d), so
+# another environment can install this checkout and import `aios` by
+# name: Cerebrum's venv installs it as an editable install,
+#   pip install --no-deps -e ../AIOS
+# and the benchmark's scorer and replicated agents import the memory
+# library (`aios.memory.pipeline`) from it. No dependency is declared:
+# the kernel's are requirements.txt, pinned in full in
+# requirements-lock.txt, and installing this package must never change
+# a venv's pins. setuptools, because its editable install maps the one
+# package named below and puts nothing else of this checkout (tests/,
+# scripts/, runtime/) on the import path.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aios-core"
+version = "0.0.0"
+description = "AIOS kernel: the aios package of this checkout"
+requires-python = ">=3.10,<3.12"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["aios", "aios.*"]
