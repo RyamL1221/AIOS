@@ -9,7 +9,7 @@ python-dotenv
 chromadb==1.5.9  # pinned in both repos (Subtask 10)
 llama_index==0.10.19
 llama_index_core==0.10.19
-numpy==1.24.3
+numpy==1.26.4  # what the venv has run (requirements-lock.txt); 1.24.3 here until Subtask 20d
 soundfile
 git+https://github.com/agiresearch/Cerebrum.git
 prompt_toolkit
