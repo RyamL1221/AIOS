@@ -128,3 +128,20 @@ def test_the_human_rating_runs_are_required(tree):
     done = run(("HUMAN_RATING", str(run.human.parent / "nope")))
     assert done.returncode == 1
     assert "no such directory" in done.stderr
+
+
+def test_the_archive_is_scanned_before_it_reaches_dest(tree, tmp_path):
+    """While the archive is scanned, DEST (a synced folder) holds
+    nothing of it."""
+    _, _, dest, run = tree
+    wrapper = tmp_path / "python"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        'for a in "$@"; do case "$a" in *neurips-records-*)\n'
+        f'  if [ -n "$(ls -A {dest} 2>/dev/null)" ]; then exit 3; fi ;;\n'
+        "esac; done\n"
+        f'exec {sys.executable} "$@"\n')
+    wrapper.chmod(0o755)
+    done = run(("PYTHON", str(wrapper)))
+    assert done.returncode == 0, done.stderr
+    assert backups(dest)

@@ -35,6 +35,45 @@ def test_a_malformed_pin_is_refused(tmp_path, text):
         check(path, "CEREBRUM")
 
 
-def test_the_committed_pin_is_well_formed():
+def test_the_committed_pins_are_well_formed():
+    """AIOS's pin, and Cerebrum's when the sibling checkout is there."""
     _, path, prefix = TARGETS["cerebrum"]
     check(path, prefix)
+    _, path, prefix = TARGETS["aios"]
+    if path.exists():
+        check(path, prefix)
+
+
+def test_pin_refuses_a_dirty_or_unlasting_head(tmp_path, monkeypatch):
+    """A pin names a clean HEAD on origin's main or a feature/* branch:
+    not one only a throwaway branch holds, nor a dirty tree."""
+    import subprocess
+
+    from scripts.ci import pin as pin_module
+
+    def git(where, *args):
+        subprocess.run(["git", "-C", str(where), *args], check=True,
+                       capture_output=True)
+    bare, work = tmp_path / "origin.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "clone", "-q", str(bare), str(work)], check=True,
+                   capture_output=True)
+    git(work, "config", "user.email", "ci@example.invalid")
+    git(work, "config", "user.name", "ci")
+    (work / "a.txt").write_text("a\n")
+    git(work, "add", ".")
+    git(work, "commit", "-qm", "one")
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/ci/throwaway")
+    out = tmp_path / "pin"
+    monkeypatch.setitem(pin_module.TARGETS, "cerebrum",
+                        (work, out, "CEREBRUM"))
+    monkeypatch.setattr(pin_module, "owner_name", lambda url: "o/r")
+    with pytest.raises(SystemExit, match="feature"):
+        pin_module.pin("cerebrum")
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature/x")
+    (work / "a.txt").write_text("changed\n")
+    with pytest.raises(SystemExit, match="tracked changes"):
+        pin_module.pin("cerebrum")
+    git(work, "checkout", "-q", "a.txt")
+    pin_module.pin("cerebrum")
+    assert parse(out)["CEREBRUM_REPOSITORY"] == "o/r"

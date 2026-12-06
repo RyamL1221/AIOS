@@ -16,7 +16,8 @@
 #
 # Key scan (scripts/archive_artifacts.py --check, the rule every archive
 # goes through): the sources are scanned first (compressed files read
-# through), then the archive itself before it gets its final name. If
+# through), then the archive itself, in a temporary directory of this
+# machine, before it is moved into DEST. If
 # either holds a configured key value or a fragment of one, the archive
 # is deleted, nothing is rotated, and the script exits 2 naming the
 # files, never a value.
@@ -83,8 +84,11 @@ if [ -e "$DEST/$NAME" ]; then
     echo "backup: refused: $DEST/$NAME exists" >&2
     exit 1
 fi
-PARTIAL="$DEST/.$NAME.partial"
-trap 'rm -f "$PARTIAL"' EXIT
+# Written and scanned on this machine, never in DEST (a synced folder)
+# before the scan passes.
+WORK="$(mktemp -d)"
+PARTIAL="$WORK/$NAME"
+trap 'rm -rf "$WORK"' EXIT
 
 tar -czf "$PARTIAL" -C "$BASE" "${MEMBERS[@]}"
 
@@ -96,8 +100,8 @@ if [ "$status" -ne 0 ]; then
     exit "$status"
 fi
 
-mv "$PARTIAL" "$DEST/$NAME"
-trap - EXIT
+mv "$PARTIAL" "$DEST/.$NAME.partial"
+mv "$DEST/.$NAME.partial" "$DEST/$NAME"
 (cd "$DEST" && sha256 "$NAME" > "$NAME.sha256")
 (cd "$DEST" && sha256 -c "$NAME.sha256" >/dev/null)
 echo "backup: wrote $DEST/$NAME ($(du -h "$DEST/$NAME" | cut -f1))"
