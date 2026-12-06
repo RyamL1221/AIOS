@@ -1,14 +1,17 @@
 # Packaging metadata for the kernel's package (NeurIPS Subtask 20d), so
 # another environment can install this checkout and import `aios` by
 # name: Cerebrum's venv installs it as an editable install,
-#   pip install --no-deps -e ../AIOS
+#   pip install --no-deps --no-build-isolation -e ../AIOS
 # and the benchmark's scorer and replicated agents import the memory
 # library (`aios.memory.pipeline`) from it. No dependency is declared:
 # the kernel's are requirements.txt, pinned in full in
 # requirements-lock.txt, and installing this package must never change
 # a venv's pins. setuptools, because its editable install maps the one
 # package named below and puts nothing else of this checkout (tests/,
-# scripts/, runtime/) on the import path.
+# scripts/, runtime/) on the import path. Install it without build
+# isolation (--no-build-isolation), so the venv's locked setuptools
+# builds it and nothing is fetched. Not a uv project: `uv sync` here
+# would make the venv this package's empty dependency list.
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
@@ -22,3 +25,7 @@ dependencies = []
 
 [tool.setuptools.packages.find]
 include = ["aios", "aios.*"]
+
+[tool.uv]
+managed = false
+
