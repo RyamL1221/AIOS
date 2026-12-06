@@ -13,7 +13,9 @@
 # (the PyPI wheel needs the CUDA packages, which the locks, frozen on
 # macOS, do not hold). A venv whose lock is unchanged since it was built
 # (.venv/.lock-sha256, as when CI restores it from its cache) keeps its
-# packages; the checkouts are reinstalled every time.
+# packages; the checkouts are reinstalled every time. A venv it did not
+# build (no marker: the development machine's) is replaced only with
+# SETUP_VENVS_REBUILD=1.
 #
 # Environment: PYTHON (default python3.11), CEREBRUM.
 set -euo pipefail
@@ -40,6 +42,14 @@ packages() {  # $1 = repo: install its lock into $1/.venv unless current
         && [ "$(cat "$venv/.lock-sha256")" = "$want" ]; then
         echo "setup_venvs: $venv matches its lock"
         return 0
+    fi
+    # A venv this script did not build (no marker) is a developer's:
+    # never delete it unless asked.
+    if [ -e "$venv" ] && [ ! -f "$venv/.lock-sha256" ] \
+        && [ "${SETUP_VENVS_REBUILD:-}" != 1 ]; then
+        echo "setup_venvs: $venv was not built by this script; set" \
+             "SETUP_VENVS_REBUILD=1 to replace it" >&2
+        exit 1
     fi
     rm -rf "$venv"
     "$PYTHON" -m venv "$venv"

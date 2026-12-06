@@ -7,5 +7,4 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        git curl rsync procps lsof ca-certificates build-essential \
     && rm -rf /var/lib/apt/lists/*
-RUN ln -sf /usr/local/bin/python3.11 /usr/local/bin/python3.11 || true
 WORKDIR /work

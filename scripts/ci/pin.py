@@ -8,14 +8,15 @@ only (the workflow appends it to ``$GITHUB_OUTPUT``):
     CEREBRUM_REPOSITORY=RyamL1221/Cerebrum
     CEREBRUM_REF=<40-hex commit>
 
-    python scripts/ci/pin.py cerebrum   # AIOS/.github/cerebrum-pin <- Cerebrum HEAD
-    python scripts/ci/pin.py aios       # Cerebrum/.github/aios-pin <- AIOS HEAD
-    python scripts/ci/pin.py --check    # both files well formed
+    python scripts/ci/pin.py cerebrum  # AIOS's pin <- Cerebrum HEAD
+    python scripts/ci/pin.py aios      # Cerebrum's pin <- AIOS HEAD
+    python scripts/ci/pin.py --check   # both files there, well formed
 
-The pinned commit is the sibling's HEAD and must be on its ``origin``
-(a branch there contains it): CI cannot fetch a commit only this
-machine has. The repository is the sibling's ``origin``, as
-``owner/name``.
+The pinned commit is the sibling's HEAD, which must be clean (no
+tracked change) and on ``origin``'s ``main`` or a ``feature/*`` branch
+(after ``fetch --prune``): CI cannot fetch a commit only this machine
+has, and GitHub may collect one only a deleted branch held. The
+repository is the sibling's ``origin``, as ``owner/name``.
 """
 import argparse
 import re
@@ -64,13 +65,19 @@ def check(path: Path, prefix: str) -> None:
         raise ValueError(f"{path}: the ref is not a full commit")
 
 
+LASTING = ("origin/main", "origin/feature/*")
+
+
 def pin(name: str) -> str:
     repo, path, prefix = TARGETS[name]
+    if git(repo, "status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit(f"pin: {repo} has tracked changes: commit them")
     head = git(repo, "rev-parse", "HEAD")
-    git(repo, "fetch", "-q", "origin")
-    if not git(repo, "branch", "-r", "--contains", head):
-        raise SystemExit(f"pin: {head[:12]} of {repo} is not on origin: "
-                         "push it first")
+    git(repo, "fetch", "-q", "--prune", "origin")
+    if not git(repo, "branch", "-r", "--contains", head, "--list",
+               *LASTING):
+        raise SystemExit(f"pin: {head[:12]} of {repo} is not on origin's "
+                         "main or a feature/* branch: push it first")
     repository = owner_name(git(repo, "remote", "get-url", "origin"))
     path.write_text(f"{prefix}_REPOSITORY={repository}\n"
                     f"{prefix}_REF={head}\n")
@@ -85,9 +92,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.check:
         for name, (_, path, prefix) in TARGETS.items():
-            if path.exists():
-                check(path, prefix)
-                print(f"pin: {path} is well formed")
+            if not path.exists():
+                raise SystemExit(f"pin: {path} is missing")
+            check(path, prefix)
+            print(f"pin: {path} is well formed")
         return 0
     if not args.name:
         parser.error("name a pin, or --check")

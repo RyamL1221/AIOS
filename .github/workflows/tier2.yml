@@ -1,10 +1,13 @@
-# Tier 2 (docs/CI.md): the end-to-end trials on a real small model
-# served by Ollama on the runner, two users per backend, kernel and
+# Tier 2 (docs/CI.md): the backend jobs on a real small model served by
+# Ollama on the runner, two users per method per backend, kernel and
 # replicated. Asserts completion and the judge-free invariants (no
-# private leak, forget complete), not scores; the result files are
-# uploaded. Manual (workflow_dispatch) or nightly; the schedule fires
-# only once this file is on the default branch (main). A push to a
-# branch named ci/tier2/** runs it too. No secret is defined or read.
+# private leak, forget complete for every statement the backend
+# stored), not scores; the result files are uploaded. Manual
+# (workflow_dispatch: by the workflow's ID until this file is on the
+# default branch), nightly (the schedule fires only once this file is on
+# main), or a push to ci/tier2/**. No repository secret is defined or
+# read. The Ollama server is outside the Python network guard; it runs
+# with OLLAMA_NO_CLOUD=1.
 name: Tier 2
 
 on:
@@ -31,11 +34,13 @@ concurrency:
 env:
   MODEL: ${{ inputs.model || 'qwen2.5:1.5b' }}
   TRIALS: ${{ inputs.trials || '2' }}
+  # The Ollama release the first green run used (docs/CI.md).
+  OLLAMA_VERSION: "0.40.21"
 
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +49,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: AIOS
+          persist-credentials: false
       - name: Read the pinned Cerebrum commit
         id: pin
         run: cat AIOS/.github/cerebrum-pin >> "$GITHUB_OUTPUT"
@@ -52,18 +58,25 @@ jobs:
           repository: ${{ steps.pin.outputs.CEREBRUM_REPOSITORY }}
           ref: ${{ steps.pin.outputs.CEREBRUM_REF }}
           path: Cerebrum
+          persist-credentials: false
       - uses: actions/setup-python@v5
         id: python
         with:
           python-version: "3.11"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: venvs
         with:
           path: |
             AIOS/.venv
             Cerebrum/.venv
-          key: venvs-${{ runner.os }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
+          key: venvs-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
       - name: Build the venvs from the locks
         run: PYTHON=python bash AIOS/scripts/ci/setup_venvs.sh both
+      - uses: actions/cache/restore@v4
+        id: models
+        with:
+          path: ~/.ollama/models
+          key: ollama-${{ env.OLLAMA_VERSION }}-${{ env.MODEL }}-nomic-embed-text
       - name: Start Neo4j
         if: matrix.backend == 'graphiti'
         # A throwaway database with a fixed password: not a secret.
@@ -72,12 +85,17 @@ jobs:
           -e NEO4J_AUTH=neo4j/ci-neo4j-password
           neo4j:5.26.33-community
       - name: Install Ollama and pull the models
-        # The runner has no systemd, so the installer cannot start
-        # Ollama's service: the job serves it itself.
+        # The installer starts a systemd service on some runner images
+        # and none on others: stop it if it is there, and serve Ollama
+        # from the job, with the models in ~/.ollama (cached) and no
+        # cloud access.
         run: |
+          set -o pipefail
           curl -fsSL https://ollama.com/install.sh | sh
+          sudo systemctl stop ollama 2>/dev/null || true
           mkdir -p AIOS/ci-out
-          nohup ollama serve > AIOS/ci-out/ollama.log 2>&1 &
+          OLLAMA_NO_CLOUD=1 OLLAMA_CONTEXT_LENGTH=16384 \
+            nohup ollama serve > AIOS/ci-out/ollama.log 2>&1 &
           for i in $(seq 60); do
             curl -sf http://localhost:11434/api/version && break
             sleep 1
@@ -86,17 +104,33 @@ jobs:
           ollama pull "$MODEL"
           ollama pull nomic-embed-text
           ollama list
+          echo "Ollama $(ollama --version | tail -1), $MODEL" \
+            >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the models
+        if: >-
+          steps.models.outputs.cache-hit != 'true' &&
+          (github.ref == 'refs/heads/main' ||
+           github.ref == 'refs/heads/feature/NeurIPS-2027-changes')
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ollama/models
+          key: ${{ steps.models.outputs.cache-primary-key }}
       - name: End-to-end on the real model
         env:
           NEO4J_PASSWORD: ci-neo4j-password
           MODEL_SERVER: ollama
           AIOS_CI_TIER: "2"
+          # Two users on a CPU runner: a harness run takes 30 min or more.
+          AIOS_CI_HARNESS_TIMEOUT: "5400"
         run: |
           start=$(date +%s)
+          status=0
           AIOS_CI_MODEL="$MODEL" AIOS_CI_TRIALS="$TRIALS" \
-            bash AIOS/scripts/ci/backend_job.sh ${{ matrix.backend }}
-          echo "duration: $(( $(date +%s) - start )) s" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            bash AIOS/scripts/ci/backend_job.sh ${{ matrix.backend }} \
+            || status=$?
+          echo "${{ matrix.backend }}: tests $(( $(date +%s) - start )) s," \
+            "exit $status" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -13,8 +13,13 @@
 # command runs in /work, where they are AIOS/ and Cerebrum/; the venvs
 # (scripts/ci/setup_venvs.sh) stay in the volume between runs. With
 # --neo4j a Neo4j container (aios-ci-neo4j) runs beside it and the job
-# shares its network, so Neo4j is on localhost:7687 as in CI. The
-# jobs' output (ci-out/, ignored by git) is the checkout's own ci-out/.
+# shares its network, so Neo4j is on localhost:7687 as in CI (a fresh
+# database each run). The jobs' output (ci-out/, ignored by git) is the
+# checkout's own ci-out/.
+#
+# Unlike CI it runs the working trees as they are (uncommitted edits
+# included), and Cerebrum as checked out beside AIOS, not at
+# .github/cerebrum-pin: a rehearsal, not a replay of a CI run.
 # docker volume rm aios-ci-work starts over.
 set -euo pipefail
 
@@ -29,11 +34,10 @@ NEO4J_PASSWORD=ci-neo4j-password
 network=()
 if [ "${1:-}" = --neo4j ]; then
     shift
-    if ! docker ps --format '{{.Names}}' | grep -qx aios-ci-neo4j; then
-        docker rm -f aios-ci-neo4j >/dev/null 2>&1 || true
-        docker run -d --name aios-ci-neo4j \
-            -e NEO4J_AUTH="neo4j/$NEO4J_PASSWORD" "$NEO4J_IMAGE" >/dev/null
-    fi
+    # A fresh database every run, as CI's.
+    docker rm -f aios-ci-neo4j >/dev/null 2>&1 || true
+    docker run -d --name aios-ci-neo4j \
+        -e NEO4J_AUTH="neo4j/$NEO4J_PASSWORD" "$NEO4J_IMAGE" >/dev/null
     network=(--network container:aios-ci-neo4j)
 fi
 [ "$#" -gt 0 ] || { echo "usage: $0 [--neo4j] COMMAND..." >&2; exit 1; }
@@ -54,7 +58,8 @@ docker run --rm ${network[@]+"${network[@]}"} \
             find "/work/$repo" -mindepth 1 -maxdepth 1 ! -name .venv \
                 ! -name ci-out -exec rm -rf {} +
             git -C "/src/$repo" ls-files -z -co --exclude-standard \
-                | rsync -a --from0 --files-from=- "/src/$repo/" "/work/$repo/"
+                | rsync -a --from0 --ignore-missing-args --files-from=- \
+                    "/src/$repo/" "/work/$repo/"
             rsync -a "/src/$repo/.git" "/work/$repo/"
         done
         cd /work
