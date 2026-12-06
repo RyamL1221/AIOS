@@ -28,7 +28,11 @@ do not describe this branch.
    name"). Every driver still runs
    `scripts/check_conflict_copies.py` first: in iCloud a reinstall left
    conflict copies of the files it replaced (205 in Subtask 20b);
-   outside it none has appeared.
+   outside it none has appeared. After every archived run, run
+   `bash scripts/backup_records.sh [DEST]`: one dated, key-scanned
+   tar.gz of `repo-artifacts/` and Cerebrum `results/` with its SHA256,
+   in DEST (default `~/Library/Mobile Documents/com~apple~CloudDocs/
+   neurips-backups/`), keeping the newest five.
 5. Never run the Cerebrum suite while a kernel listens on port 8000.
 6. From Subtask 15 on, at most two review passes per subtask: one
    adversarial review of the code and the write-up, then one
@@ -4596,6 +4600,26 @@ section.
   `agiresearch/AIOS` main with Cerebrum inside it, installs the
   unpinned `requirements.txt` and runs on `main` only; the locks are
   macOS arm64 freezes, not yet installed on Linux.
+- **After part A (2026-12-06, on the user's list)**: every object the
+  pushes would send (`rev-list --objects ... --not --remotes`, both
+  branches and the local-only tags: AIOS 1251, Cerebrum 368) was
+  scanned with the redaction rule; none holds a key. Pushed, untagged:
+  `feature/NeurIPS-2027-changes` (AIOS `d9d3a48`, Cerebrum `b5b7094`)
+  and `feature/self-improving-memory` (AIOS `28ab10b`, Cerebrum
+  `776d2a6`), with the 17 and 9 local-only tags (`subtask-01`..`16`,
+  `neurips-subtask-15`). The self-improving run records (the old AIOS
+  `logs/`, its 45 kernel logs, Cerebrum's `logs/` and
+  `threshold_search_progress/`) are in
+  `repo-artifacts/self-improving/` through `archive_artifacts.py`, with
+  `SHA256SUMS` and a `README.md`: 30 kernel logs held a key fragment
+  (1 to 12 lines each) and were copied redacted with `redact_text`, the
+  rest are byte copies. `scripts/backup_records.sh` (rule 4;
+  `tests/environment/test_backup_records.py`) writes the backups; its
+  run after the copy wrote `neurips-records-20261206-162607.tar.gz`
+  (385 MB, 11772 files, sha256 `7dcad2db…`) in the default folder; its
+  listing equals the two sources' files and its SHA256 checks. The
+  six `tail -F` processes on old paths are killed. `origin/HEAD` was
+  already `main` in both clones.
 
 **Part B, not started: the user's brief** (2026-12-04, verbatim).
 
