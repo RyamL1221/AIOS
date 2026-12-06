@@ -42,3 +42,11 @@ def test_the_build_is_setuptools():
     build = project()["build-system"]
     assert build["build-backend"] == "setuptools.build_meta"
     assert "package-dir" not in project()["tool"]["setuptools"]
+
+
+def test_uv_does_not_manage_the_checkout():
+    """With a ``[project]`` table and no ``managed = false``, ``uv sync``
+    in the checkout would sync the venv to this package's dependency
+    list, which is empty: it would uninstall the kernel's packages."""
+    assert project()["tool"]["uv"] == {"managed": False}
+
