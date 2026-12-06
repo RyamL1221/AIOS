@@ -42,3 +42,13 @@ def pytest_ignore_collect(collection_path, config):
             and not collection_path.stem.isidentifier()):
         return True
     return None
+
+
+# Hypothesis's deadline (200 ms per example by default) measures speed,
+# not correctness, and failed tests under load (known issue 35, AIOS
+# DEV_STATUS; Subtask 20d: two-core CI runners). No test here relies on
+# it: none is set, unless a test sets one itself.
+from hypothesis import settings as _hypothesis_settings  # noqa: E402
+
+_hypothesis_settings.register_profile("no_deadline", deadline=None)
+_hypothesis_settings.load_profile("no_deadline")
