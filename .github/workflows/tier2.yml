@@ -72,12 +72,17 @@ jobs:
           -e NEO4J_AUTH=neo4j/ci-neo4j-password
           neo4j:5.26.33-community
       - name: Install Ollama and pull the models
+        # The runner has no systemd, so the installer cannot start
+        # Ollama's service: the job serves it itself.
         run: |
           curl -fsSL https://ollama.com/install.sh | sh
+          mkdir -p AIOS/ci-out
+          nohup ollama serve > AIOS/ci-out/ollama.log 2>&1 &
           for i in $(seq 60); do
             curl -sf http://localhost:11434/api/version && break
             sleep 1
           done
+          curl -sf http://localhost:11434/api/version
           ollama pull "$MODEL"
           ollama pull nomic-embed-text
           ollama list
