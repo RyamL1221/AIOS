@@ -1,0 +1,110 @@
+# Tier 1 (docs/CI.md): every push to main or the feature branch and
+# every pull request into main. No secret is defined or read: the model
+# server is a local stub, Neo4j a throwaway container, and a guard
+# fails any request that would leave the runner.
+name: CI
+
+on:
+  push:
+    branches: [main, feature/NeurIPS-2027-changes, "ci/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  key-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Scan the added lines for key-shaped strings
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python scripts/ci/scan_keys.py "$BASE" "$HEAD"
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - &checkout-aios
+        uses: actions/checkout@v4
+        with:
+          path: AIOS
+      - &read-pin
+        name: Read the pinned Cerebrum commit
+        id: pin
+        run: cat AIOS/.github/cerebrum-pin >> "$GITHUB_OUTPUT"
+      - &checkout-cerebrum
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pin.outputs.CEREBRUM_REPOSITORY }}
+          ref: ${{ steps.pin.outputs.CEREBRUM_REF }}
+          path: Cerebrum
+      - &python
+        uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: "3.11"
+      - &venv-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            AIOS/.venv
+            Cerebrum/.venv
+          key: venvs-${{ runner.os }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
+      - &venvs
+        name: Build the venvs from the locks
+        run: PYTHON=python bash AIOS/scripts/ci/setup_venvs.sh both
+      - name: AIOS unit suite
+        run: bash AIOS/scripts/ci/unit_job.sh aios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-aios
+          path: AIOS/ci-out/
+          if-no-files-found: ignore
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [inhouse, mem0, graphiti, amem]
+    steps:
+      - *checkout-aios
+      - *read-pin
+      - *checkout-cerebrum
+      - *python
+      - *venv-cache
+      - *venvs
+      - name: Start Neo4j
+        if: matrix.backend == 'graphiti'
+        # A throwaway database with a fixed password: not a secret.
+        run: >
+          docker run -d --name neo4j -p 7687:7687
+          -e NEO4J_AUTH=neo4j/ci-neo4j-password
+          neo4j:5.26.33-community
+      - name: Contract, pipeline and end-to-end tests
+        env:
+          NEO4J_PASSWORD: ci-neo4j-password
+        run: bash AIOS/scripts/ci/backend_job.sh ${{ matrix.backend }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-${{ matrix.backend }}
+          path: AIOS/ci-out/
+          if-no-files-found: ignore
