@@ -2,13 +2,19 @@
 
 The harness imports the kernel's ``aios`` package from its venv (an
 editable install of an AIOS checkout) for the scorer's matcher and the
-replicated agents' pipeline. A driver starts the kernel from its own
-checkout and exports that checkout as ``AIOS_ROOT``; the harness refuses
-to run when the package it imports is another checkout's (Cerebrum
-``cerebrum/utils/aios_checkout.py``), so one run never scores one
-checkout's kernel with another's library. Before Subtask 20d the
-variable selected the library by path, and three drivers that ran only
-kernel cells did not set it.
+replicated agents' pipeline. A driver exports the directory it runs
+from (where it starts its kernel) as ``AIOS_ROOT``, and the harness
+refuses to run when the package it imports is another checkout's
+(Cerebrum ``cerebrum/utils/aios_checkout.py``): the library the harness
+imports is the driver's directory's. That is not a guarantee about the
+kernel that answers: seven of the drivers do not check that port 8000
+is free, and accept a kernel already listening there. Before Subtask
+20d the variable selected the library by path, and three drivers that
+ran no replicated cell did not set it.
+
+Pinned here: the export sits on the code line just above the harness
+call's ``cd "$CEREBRUM" && .venv/bin/python``, inside the same subshell,
+with ``$AIOS`` assigned once, to the directory the driver runs from.
 """
 import re
 from pathlib import Path
@@ -44,13 +50,22 @@ def test_every_harness_call_runs_under_the_drivers_checkout(driver):
              if not line.lstrip().startswith("#")
              and "-m benchmarks.shared_memory.run_evaluation" in line]
     assert calls
+    code = [(m, line.strip().lstrip("(").strip())
+            for m, line in enumerate(lines)
+            if line.strip() and not line.lstrip().startswith("#")]
+    assert [text for _, text in code if text.startswith("AIOS=")] == \
+        ['AIOS="$(pwd)"']
     for n in calls:
         # The subshell the call runs in: back to its opening parenthesis.
         start = next(m for m in range(n, -1, -1)
                      if lines[m].lstrip().startswith("("))
         assert n - start <= 12, "no subshell opens near the call"
-        subshell = [line.strip().lstrip("(") for line in lines[start:n]]
-        assert EXPORT in subshell, f"line {n + 1}: {EXPORT} not set"
+        before = [text for m, text in code if start <= m < n]
+        assert before[-2:] == [EXPORT,
+                               'cd "$CEREBRUM" && .venv/bin/python \\'], \
+            f"line {n + 1}: {before[-2:]}"
+        assert not [text for text in before
+                    if "AIOS_ROOT" in text and text != EXPORT]
     # And nothing points the harness at another checkout.
     assert set(re.findall(r"AIOS_ROOT=\S+", driver.read_text())) == \
         {'AIOS_ROOT="$AIOS"'}
