@@ -1,0 +1,100 @@
+# Tier 2 (docs/CI.md): the end-to-end trials on a real small model
+# served by Ollama on the runner, two users per backend, kernel and
+# replicated. Asserts completion and the judge-free invariants (no
+# private leak, forget complete), not scores; the result files are
+# uploaded. Manual (workflow_dispatch) or nightly; the schedule fires
+# only once this file is on the default branch (main). A push to a
+# branch named ci/tier2/** runs it too. No secret is defined or read.
+name: Tier 2
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Ollama model for the assistant and the backend LLM
+        default: "qwen2.5:1.5b"
+      trials:
+        description: Users per method
+        default: "2"
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: ["ci/tier2/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MODEL: ${{ inputs.model || 'qwen2.5:1.5b' }}
+  TRIALS: ${{ inputs.trials || '2' }}
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [inhouse, mem0, graphiti, amem]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AIOS
+      - name: Read the pinned Cerebrum commit
+        id: pin
+        run: cat AIOS/.github/cerebrum-pin >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pin.outputs.CEREBRUM_REPOSITORY }}
+          ref: ${{ steps.pin.outputs.CEREBRUM_REF }}
+          path: Cerebrum
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            AIOS/.venv
+            Cerebrum/.venv
+          key: venvs-${{ runner.os }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
+      - name: Build the venvs from the locks
+        run: PYTHON=python bash AIOS/scripts/ci/setup_venvs.sh both
+      - name: Start Neo4j
+        if: matrix.backend == 'graphiti'
+        # A throwaway database with a fixed password: not a secret.
+        run: >
+          docker run -d --name neo4j -p 7687:7687
+          -e NEO4J_AUTH=neo4j/ci-neo4j-password
+          neo4j:5.26.33-community
+      - name: Install Ollama and pull the models
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          for i in $(seq 60); do
+            curl -sf http://localhost:11434/api/version && break
+            sleep 1
+          done
+          ollama pull "$MODEL"
+          ollama pull nomic-embed-text
+          ollama list
+      - name: End-to-end on the real model
+        env:
+          NEO4J_PASSWORD: ci-neo4j-password
+          MODEL_SERVER: ollama
+          AIOS_CI_TIER: "2"
+        run: |
+          start=$(date +%s)
+          AIOS_CI_MODEL="$MODEL" AIOS_CI_TRIALS="$TRIALS" \
+            bash AIOS/scripts/ci/backend_job.sh ${{ matrix.backend }}
+          echo "duration: $(( $(date +%s) - start )) s" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tier2-${{ matrix.backend }}
+          path: AIOS/ci-out/
+          if-no-files-found: ignore
