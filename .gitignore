@@ -221,3 +221,6 @@ Cerebrum/*
 
 # mem0
 /.mem0
+
+# CI jobs' output (scripts/ci/backend_job.sh, docs/CI.md)
+ci-out/

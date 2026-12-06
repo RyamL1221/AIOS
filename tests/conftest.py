@@ -25,6 +25,9 @@ def _state_dir_of_its_own(tmp_path_factory, monkeypatch):
         "AIOS_STATE_DIR", str(tmp_path_factory.mktemp("aios_state"))
     )
 
+# CI's --backend selection and network guard (docs/CI.md).
+pytest_plugins = ["tests.ci.pytest_plugin"]
+
 # Test reports carry no key value (Subtask 17, Decision 3): the hook
 # redacts every report before the terminal or a JUnit XML prints it.
 from aios.utils.pytest_redact import (  # noqa: F401,E402
