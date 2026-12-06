@@ -12,15 +12,23 @@ do not describe this branch.
 2. Update this file at the end of each subtask.
 3. Tag subtasks `neurips-subtask-NN`. The `subtask-NN` names are taken by
    the self-improving project.
-4. After any edit to `../Cerebrum`, run
-   `.venv/bin/python -m pip install ../Cerebrum --no-deps --force-reinstall`.
-   The venv is shared across branches, so reinstall after switching too.
-   The venv is in the iCloud-synced checkout, and a reinstall leaves
-   conflict copies of the files it replaced (205 in Subtask 20b), which
-   the drivers' pre-flight refuses: run
-   `.venv/bin/python scripts/check_conflict_copies.py --remove` after
-   it (it deletes copies identical to or older than their originals and
-   reports any other).
+4. The checkouts are siblings in `~/dev/neurips/` (`AIOS`, `Cerebrum`,
+   with `repo-artifacts` beside them), outside iCloud Drive since
+   Subtask 20d, each with a venv built from its `requirements-lock.txt`
+   (`pip install --no-deps -r requirements-lock.txt`). The AIOS venv
+   holds a copy of the SDK: after any edit to `../Cerebrum`, run
+   `.venv/bin/python -m pip install ../Cerebrum --no-deps --force-reinstall`
+   (`tests/environment/test_cerebrum_sdk_consistency.py` fails on a
+   stale copy). The venv is shared across branches, so reinstall after
+   switching too. The Cerebrum venv holds AIOS as an editable install
+   (from Cerebrum: `.venv/bin/python -m pip install --no-deps
+   --no-build-isolation -e ../AIOS`, once per venv and again if a
+   checkout moves), so an edit to AIOS needs no reinstall there; to run
+   Cerebrum against another AIOS tree, see Subtask 20d ("`aios` by
+   name"). Every driver still runs
+   `scripts/check_conflict_copies.py` first: in iCloud a reinstall left
+   conflict copies of the files it replaced (205 in Subtask 20b);
+   outside it none has appeared.
 5. Never run the Cerebrum suite while a kernel listens on port 8000.
 6. From Subtask 15 on, at most two review passes per subtask: one
    adversarial review of the code and the write-up, then one
@@ -61,6 +69,7 @@ do not describe this branch.
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
+| 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B not started |
 
 ### Subtask 1
 
@@ -4312,6 +4321,283 @@ false.
   (known issue 35's `test_kernel_shared_delta_is_zero` passed this
   time).
 
+### Subtask 20d
+
+Two parts (the user, 2026-12-04). Part A, this record: the work moves
+off iCloud Drive, Cerebrum imports the kernel's package by name, and
+every run records its local model server. Part B, CI on the four
+memory backends, is not started; its brief is at the end of this
+section.
+
+- **The move** (2026-12-04). `~/dev/neurips/` holds `AIOS`, `Cerebrum`
+  and `repo-artifacts`, outside any synced folder. Each repository is a
+  clone of the iCloud checkout (`git clone --no-hardlinks`) on
+  `feature/NeurIPS-2027-changes`, with `origin` set to GitHub and
+  `origin/HEAD` set back to `main` (the clone had taken the source's
+  branch). Every local branch (17 and 7) and tag (39 and 31) is at the
+  commit it has in the old checkout. Against the fetch of 2026-12-04,
+  `feature/self-improving-memory` is ahead of GitHub by 106 and 24
+  commits, and 17 and 9 tags (the `subtask-NN` tags and
+  `neurips-subtask-15`) are on no remote. Copied with `cp -p` (the
+  four files below) and `rsync -a` (the rest), each compared with its
+  source by checksum: `.env`, `aios/config/config.yaml`, `CLAUDE.md`,
+  `.claude/settings.local.json`, both `.kiro/` (67 and 59 files),
+  Cerebrum `benchmarks/human_rating/runs/` (10 files), Cerebrum
+  `results/` (1,973 files) and `repo-artifacts/` (8,498 files). All 25
+  `SHA256SUMS` files of `repo-artifacts` verify at the destination
+  (7,241 entries); its other 1,232 files equal their sources by
+  checksum. Both checkouts' `.git/info/exclude` rules were carried
+  over. Afterwards `config.yaml` got the same comment as
+  `config.yaml.example` (comment only; the parsed file is unchanged),
+  and the steering files in both `.kiro/` were corrected.
+- **Not copied** (5.2 GB). The stores: `.mem0/`, `.aios_state/`,
+  Cerebrum's `.native_memory/` and `.replicated_memory/`, the
+  Hypothesis example databases. A new run needs none of them (run ids
+  keep users apart; the kernel's tombstones are in `~/.aios_state/`),
+  and a run cannot be resumed across the move. And run records of
+  `feature/self-improving-memory`, which exist nowhere else: AIOS
+  `logs/` (1,160 files, 1.46 GB, which that branch's documents cite),
+  the 45 `kernel.log*` and `kernel_*.log` files at the AIOS root
+  (540 MB), Cerebrum `logs/` (5 files) and
+  `threshold_search_progress/` (11 files). Nothing on this branch reads
+  them. They are lost when the old folders are deleted unless copied
+  first (they hold kernel config copies: a key scan before any
+  archive).
+- **What has one copy once the old folders go.** Cerebrum `results/`
+  (125 of its 1,973 files are tracked), `repo-artifacts/` (no git),
+  the human rating run (ignored by git), the unpushed commits and tags
+  above, and this subtask's commits until they are pushed: the iCloud
+  folders are today their only second copy, and no Time Machine
+  destination is configured. Also keyed by the old path and not moved:
+  the assistant's session transcripts and scratchpad (the suite
+  outcome lists behind "Suites, by name" are there); its memory notes
+  were copied to the new path's project key on 2026-12-06. No tracked
+  script or driver of either repository named an absolute or iCloud
+  path before or after (each takes its checkout from the directory it
+  is started in), so step 3 of the brief changed documents only.
+- **The venvs** were rebuilt from full locks. `requirements.txt`
+  pinned 9 of the AIOS venv's 191 packages by version and A-MEM by
+  commit; Cerebrum's two requirement files 14 of its 154 and A-MEM by
+  commit. AIOS's `numpy==1.24.3` contradicted the 1.26.4 the venv ran
+  (now the pin). `requirements-lock.txt` in each repository is
+  `pip freeze --all` of the venv that ran Subtask 20b, without the
+  local installs (in AIOS the SDK copy, in Cerebrum its own editable
+  install; the old Cerebrum venv held no AIOS) (AIOS `08ca745`,
+  Cerebrum `d21d4d5`). The new venvs were built from them with
+  `--no-deps` on the same interpreter (Python 3.11.15). Against the
+  old venvs: the same distributions at the same versions, the same
+  `pip check` output, and the same site-packages files (38,409 and
+  39,395 files compared by SHA-256, leaving out `__pycache__`, `.pyc`,
+  each dist-info's `RECORD`, `INSTALLER`, `REQUESTED` and
+  `direct_url.json`, and the local installs) but two: `fastuuid`
+  0.14.0's binary and its `WHEEL` file (AIOS), the arm64 wheel where
+  uv had installed the universal one, whose arm64 slice is
+  byte-identical to the new binary. One difference no file shows:
+  macOS's hidden flag was set on every entry of the old venvs'
+  site-packages (391 of 391, 325 of 325; not on the new ones), and
+  Python skips a hidden `.pth`. The new venvs honour theirs, so
+  Cerebrum's own editable install, inert until now, puts the Cerebrum
+  root on the path of every process of its venv, and `import
+  distutils` resolves to setuptools' copy in both. That flag, not the
+  spaces in the path, is why an editable install did nothing in the
+  iCloud checkouts; that iCloud set it is inferred, not shown.
+  `test_requirements_lock.py` in each suite fails when the venv's
+  installed distributions (names and versions, read from their
+  metadata) differ from the lock or a requirement file excludes a
+  locked version; it does not compare files.
+- **`aios` by name.** AIOS has a `pyproject.toml` (setuptools; the
+  `aios` package only; no dependency; `[tool.uv] managed = false`, so
+  `uv sync` in the checkout refuses instead of syncing the venv to an
+  empty list: AIOS `e3256c8`, the review's fix below), and Cerebrum's
+  venv installs it with `pip install --no-deps --no-build-isolation -e
+  ../AIOS` (the locked setuptools builds it; Cerebrum's own `-e .`
+  fetches hatchling from the index). Cerebrum's development stub, a
+  package named `aios` that shadowed the kernel's, is `aios_stub`
+  (Cerebrum `3fb8b0c`; six test files imported it, two inside test
+  bodies). Then (Cerebrum `c9adbd4`): `probes.py` and the harness's
+  `ablation.py` import the library's matcher and switches, the same
+  objects, where each executed a second module from a file path;
+  `library.load()` imports `aios.memory.pipeline`, where it put a
+  sibling directory on `sys.path`; `cerebrum/utils/aios_checkout.py`
+  is the lookup of the AIOS checkout's directory (the directory holding
+  the imported package), used for the kernel commit a results file
+  records, the report redaction's key files and the Graphiti tests'
+  `.env`. `AIOS_ROOT` selects no code: when it is set and the package
+  imported is another checkout's, the harness refuses to import; the
+  comparison is of directories (a symlink or another spelling of the
+  same directory is accepted). The report redaction also reads the
+  keys of the directory `AIOS_ROOT` names. Without an importable
+  package the kernel commit is None. To run Cerebrum against another
+  AIOS tree (a worktree, a mutation copy), put on `PYTHONPATH` a
+  directory holding only a symlink `aios -> <tree>/aios` and set
+  `AIOS_ROOT=<tree>`; the tree itself on `PYTHONPATH` serves the
+  harness but replaces Cerebrum's namespace package `tests` with AIOS's
+  regular one, and Cerebrum's suite does not collect. The test that
+  the library never imports `cerebrum` (`test_pipeline_imports.py`) is
+  unchanged. No file of `aios/memory/pipeline` changed:
+  `PIPELINE_VERSION` is `26ddc4fcc29d059a`, as at the end of Subtask
+  20b. Its `matching.py` still says the scorer "can load it alone",
+  which stays true and is no longer how the scorer loads it.
+- **What ties a run to its checkout.** Each driver exports the
+  directory it runs from as `AIOS_ROOT` (three that ran no replicated
+  cell did not: AIOS `68be424`), so the harness refuses a venv that
+  imports another checkout's library. The kernel that answers is not
+  tied: seven of the eleven drivers do not check that port 8000 is
+  free and accept a kernel already listening there (only
+  `run_ablation.sh`, `run_bench_v2.sh`, `run_pilot_v1_graphiti.sh` and
+  `run_stress_s18.sh` check, with `lsof`). The v2 pre-flight refuses a
+  kernel or replicated cell whose kernel reports another
+  `pipeline_version` than the library the harness imports, and records
+  the latter as `run_settings.preflight.library_version` (Cerebrum
+  `8feacfb`); the version is a hash of the library's source, so a
+  kernel started from another directory with the same library passes
+  it, and the results name the harness's checkout's commit. A v1 run
+  has no such pre-flight, and an analysis run later applies the
+  matcher of its own environment.
+- **The local model server in every results file** (Cerebrum
+  `7a58fe5`): `experiment_metadata.local_models` holds the Ollama
+  server's version and the digest of each Ollama model the run can
+  name (the `--assistant-model` entries, the judge when local and
+  judged, the embedding model and backend LLM the kernel reports in
+  `/memory/config`), read from `GET /api/version` and `GET /api/tags`
+  when the file is written. A server that cannot be asked, a reply of
+  another shape or a model the server does not list is recorded in
+  `error` (the cell's log line is then a WARNING) and never fails a
+  cell; a file written before loads with None, and a re-judged file
+  keeps its source's block and records nothing of its own judge. One
+  server is asked, the kernel's embedding server; the kernel calls the
+  assistant on its model entry's `hostname`, which `/core/llms/list`
+  returns and the harness does not read (both shipped configurations
+  name one server). A run without `--assistant-model` or whose kernel
+  did not answer at the end names fewer models, with no error. The
+  block is read once, at the end of a cell: a server that changed
+  during the cell is recorded as its last state. No driver or analysis
+  compares the blocks yet; `bench_v2_compare.py` counts a digest or a
+  version that two runs both recorded and that differs.
+- **Two claims corrected.** (1) `MODELS.md` and `FULL_GRID.md` named
+  Ollama 0.40.11. The server's own log shows 0.40.16 since 2026-11-14
+  13:30 EST: every run after that, Subtask 20's and 20b's included,
+  ran on a server no document named. It has downloaded 0.40.21 and
+  takes it at its next restart. The three digests are unchanged. (2)
+  "Ollama is deterministic" (`MODELS.md`, known issue 24, Cerebrum's
+  benchmark README): under the fixed decoding a few of Qwen's answers
+  to one prompt differ from call to call (known issue 24 has the
+  counts). Blocks, per-turn prompt sizes, judge-free `passed` and
+  decision letters do not differ in the recorded pairs.
+  `EXTERNAL_BENCHMARK.md`, which read a tie on answer identity, got a
+  dated note.
+- **A tool** (Cerebrum `f37d90e`, and the review's fixes):
+  `bench_v2_compare.py` compares two runs of the v2 driver probe by
+  probe and reports each difference by kind. Every field is compared
+  unless named as the run's own (the run id, clocks, seven timings);
+  user ids, barrier positions and memory ids are replaced by what can
+  be compared, and ids no event wrote are compared by count and
+  counted. An answer whose text differs is counted apart, with what is
+  computed from it; a computed field that differs on an unchanged
+  answer is a difference.
+- **Documents** (AIOS `c69ebbe`, Cerebrum `df613d4`, and the review's
+  fixes): the present-tense statements the move and the import change
+  made false (`config.yaml.example`, `FULL_GRID.md`, `BENCHMARK_V2.md`,
+  `DELETION_AND_SUPERSESSION.md`, `REPLICATED_LOGIC.md`, dated notes
+  in `SECOND_RUNTIME.md` and `EXTERNAL_BENCHMARK.md`, `MODELS.md`,
+  `PAPER_NOTES.md` L.8, the conflict-copy check's description, two
+  test docstrings, Cerebrum's benchmark README and the two lock
+  headers), and the untracked steering files in both `.kiro/`. Dated
+  records of earlier subtasks are left as written. Known issue 18 is
+  fixed; known issue 58 no longer applies.
+- **Suites, by name** (no kernel on :8000). The Subtask 20b suites
+  were run again in the old location with every outcome listed (AIOS
+  1,039 passed and the 7 errors; Cerebrum 1,541 passed, 4 skipped, the
+  19 failures and 2 errors), then in the new location on the same
+  commits: every AIOS outcome the same; in Cerebrum the same but known
+  issue 35's two deadline tests, which failed in that run and pass
+  alone (3 of 3). On the changed code: SUITES_PENDING
+- **Tests that fail on the commits before the change**: FAILBEFORE_PENDING
+- **Functional check**: FUNCTIONAL_PENDING
+- **Review** (rule 6): REVIEW_PENDING
+- **Mutation testing**: owed once, at the end of part B, on the final
+  code of both parts.
+- **Found, not changed** (for part B): `test_conflict_copies.py`'s
+  driver case passes when `.venv/bin/python` does not exist (the
+  script exits non-zero either way); six AIOS tests skip without a word
+  under `-q` when the sibling is missing or not named `Cerebrum`
+  (`test_cerebrum_sdk_consistency.py`, `test_amem_pin.py`,
+  `test_graphiti_pin.py`, `test_mem0_pin.py`, one of
+  `test_ablation.py`); seven drivers do not check port 8000 (above),
+  and the four that do skip the check silently where `lsof` is not
+  installed; the drivers run the cell checks with the first `python3`
+  on `PATH` (in the session that ran this subtask, the old AIOS venv);
+  neither `mode` nor `phase_mode` of `run_bench_v2.sh` checks
+  `set_memory_mode.py`'s exit status (the harness's pre-flight then
+  refuses the cell); Cerebrum's `.github/workflows/test.yml` clones
+  `agiresearch/AIOS` main with Cerebrum inside it, installs the
+  unpinned `requirements.txt` and runs on `main` only; the locks are
+  macOS arm64 freezes, not yet installed on Linux.
+
+**Part B, not started: the user's brief** (2026-12-04, verbatim).
+
+> PART B: CI (after I reopen the session).
+> Goal: every push and PR runs integration tests against all four
+> memory backends, with no API key anywhere in CI.
+>
+> 1. Read first: .github/workflows in both repos, and the branches
+>    feature/CI-test-expansion and fix/ollama-tests. Build on what
+>    works. Write docs/CI.md (what runs where, how to run it locally)
+>    and continue without stopping unless an existing workflow
+>    conflicts.
+> 2. Test doubles: a local OpenAI-compatible stub server fixture that
+>    returns scripted extraction output, and a deterministic local
+>    embedder, so Mem0, Graphiti and A-MEM run their real code paths
+>    with no network. A test fails if any request leaves the runner.
+> 3. Tier 1, every push and PR to the feature branch and main, on
+>    ubuntu-latest, one job per backend (in-house Chroma, Mem0,
+>    Graphiti with a Neo4j service container, A-MEM):
+>    - the provider contract: add, search, list, get, update, delete,
+>      capabilities;
+>    - the pipeline on that backend: visibility, the by-id user check,
+>      forget with tombstones and sweep, supersession and the
+>      superseded_by flag on a read by id, the write barrier, the
+>      quota;
+>    - one end-to-end kernel test: start the kernel with that backend,
+>      run one tiny kernel_shared trial and one replicated trial
+>      through the Cerebrum harness in kernel sessions, and assert the
+>      judge-free outcomes.
+>    A job fails if all of its backend's tests were skipped. Plus one
+>    job for the unit suites of each repo, and a key-scan step over the
+>    diff. Target: under 15 minutes total, with pip and model caches.
+> 4. Tier 2, workflow_dispatch and nightly: the same end-to-end tests
+>    with a small Ollama model on the runner (pick the smallest that
+>    passes the Subtask 6 extraction check; say which), two users per
+>    backend, kernel and replicated. Assert completion and the
+>    judge-free invariants (no private leak, forget complete), not
+>    scores. Upload the result files as artifacts. Note in CI.md that
+>    the schedule only fires once the workflow is on main.
+> 5. The known failures (Cerebrum 19 failures and 2 errors, AIOS 7
+>    errors): fix each, or mark it xfail(strict) or as needing a named
+>    service, with a reason. CI starts green. List every one in
+>    DEV_STATUS.
+> 6. Cerebrum's CI checks out AIOS at a pinned ref and installs it; say
+>    how the pin is updated.
+> 7. This is the first time the code runs on Linux. Fix what that
+>    exposes (bash 3.2 against 5, path case, sed -i) in the code, not
+>    by skipping.
+>
+> Acceptance:
+> - A green Tier 1 run on both repos' feature branch; give me the run
+>   links.
+> - A green manual Tier 2 run, with its duration.
+> - For each backend, one deliberate break of a provider method makes
+>   that backend's job fail (run once, on the final workflow, then
+>   reverted).
+> - No secret is defined or read by any workflow.
+> - docs/CI.md and DEV_STATUS updated; both repos tagged
+>   neurips-subtask-20d and pushed.
+>
+> Commit message for the first CI commit:
+> ci: integration tests on all four memory backends, no API keys
+
+Rule 6 and the usual rules apply to both parts, and no grid cell runs.
+
 ## Notes for the paper
 
 What the paper must say, collected as found (Subtask 20 on; earlier
@@ -4772,11 +5058,19 @@ These fail on `workshop-postrun` too and are not caused by later work.
     both `requirements.txt`. (2.0.2 builds its default OpenAI LLM when
     constructed, so the replicated Mem0 agents still give it
     `memory.backend_llm` through LiteLLM.)
-18. Cerebrum has a tracked `aios/` stub, imported by some of its tests,
-    that shadows the kernel's `aios` package in the same interpreter.
-    The replicated agents' checks therefore run in a subprocess, and
-    `library.load()` fails with a clear message if the stub is already
-    imported.
+18. Fixed in Subtask 20d (Cerebrum `3fb8b0c`, `c9adbd4`): the stub is
+    `aios_stub/`, and `aios` in the Cerebrum venv is the kernel's
+    package, an editable install of the sibling checkout. Before:
+    Cerebrum had a tracked `aios/` stub, imported by some of its tests,
+    that shadowed the kernel's `aios` package in the same interpreter;
+    `library.load()` failed with a clear message if the stub was
+    already imported. The replicated agents' checks still run in a
+    subprocess: their first check reads what the process has imported.
+    Four of Cerebrum's six other local branches keep `aios/`; a checkout
+    that switches to one and back keeps an `aios/` directory of caches,
+    which hides the
+    kernel's package until it is removed
+    (`test_kernel_package.py` fails on it and says so).
 19. The kernel's conversation write runs on a background thread after
     the reply; the replicated assistant's runs synchronously after it.
     Both are outside measured latency, and the next trial is a new user,
@@ -4801,13 +5095,32 @@ These fail on `workshop-postrun` too and are not caused by later work.
     Subtask 17's natural test-retest (165 pilot_v1 answers identical to
     Subtask 11's, judged a week apart by the same prompt, seed and
     temperature), 24% of profile, 1% of task and 16% of integration
-    scores differ, with mean differences within 0.03. Qwen and Llama on
-    Ollama are deterministic. GPT-4o and judge noise remain, so compare
+    scores differ, with mean differences within 0.03. Qwen on Ollama
+    decodes greedily but is not byte-reproducible between runs
+    (corrected in Subtask 20d; this entry and `MODELS.md` said Qwen and
+    Llama on Ollama are deterministic, from Subtask 9d's check of 5
+    users): of the answers to one prompt (the same question, block and
+    prompt-token count) in two recorded runs, 8 of 180 differ between
+    `bench_v2_functional_f20b` and its sessions-off run and 4 of 210
+    between `decision_functional_s20` and `f20b`, some in a few words,
+    some throughout; within `f20b`, 5 of the 129 prompts asked in more
+    than one cell got two answers (6 of 136 in
+    `decision_functional_s20`). No judge-free `passed` and no decision
+    letter differs in either pair; 3 and 1 of the differing answers
+    are integration answers, unscored in these unjudged runs, and the
+    trial's `profile_facts_in_answer` moved in 2 of 30 and 1 of 35
+    trials (Cerebrum `bench_v2_compare.py`). The cause is not
+    established. In Ollama's log every differing answer had another
+    number of cached prompt tokens than its pair, as had many identical
+    ones (71 of 144 and 27 of 179 of the matched pairs), and none
+    differed where the count was equal; not tested as the cause.
+    Llama's cells were not compared. GPT-4o and judge noise remain, so compare
     cells paired and with CIs. Within one pass too: in Subtask 18's
     scheduler check, 20 identical answers judged one after the other
     got different scores in 5 of 10 profile and 4 of 10 integration
-    pairs, so a behavior-preserving change is shown by identical blocks
-    and answers, not by equal scores.
+    pairs, so a behavior-preserving change is shown by identical
+    blocks, prompt sizes and judge-free outcomes, not by equal scores,
+    and for a local model not by identical answers either.
 25. Fixed in Subtask 10 (Cerebrum `8ed13d5`): the guard is ported;
     tests that need a kernel are marked `live_kernel`. Before: Cerebrum on this branch had no `tests/conftest.py` kernel guard (it
     exists only on `feature/self-improving-memory`), so `pytest
@@ -5297,10 +5610,14 @@ These fail on `workshop-postrun` too and are not caused by later work.
     kernel's process. A storage request could empty the tombstone file
     or upload the stores. No benchmark run sends a storage or tool
     request, and the paper states the trust boundary instead.
-58. The replicated stores, each with its own `tombstones.sqlite`, live
-    under `.replicated_memory/<prefix>` in the Cerebrum checkout, which
-    iCloud syncs; the kernel's default tombstone file moved out of the
-    synced folder in Subtask 20b (G17), the replicated ones did not.
+58. No longer applies since the move in Subtask 20d (the checkouts are
+    in `~/dev/neurips/`, outside iCloud); nothing checks where a
+    checkout is. Before: the replicated stores,
+    each with its own `tombstones.sqlite`, lived under
+    `.replicated_memory/<prefix>` in the Cerebrum checkout, which
+    iCloud synced; the kernel's default tombstone file had moved out of
+    the synced folder in Subtask 20b (G17), the replicated ones had
+    not.
 
 ## Fixed
 

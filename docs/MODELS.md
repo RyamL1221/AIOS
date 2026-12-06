@@ -3,24 +3,30 @@
 The models every reported NeurIPS 2027 result uses (decided in
 Subtask 9, 2026-11-04). A run records its assistant and judge model in
 the results file and, since Subtask 20d, the Ollama server's version
-and the digest of each local model it used
-(`experiment_metadata.local_models`, read from `GET /api/version` and
-`GET /api/tags` when the file is written; Cerebrum
-`benchmarks/shared_memory/local_models.py`). Changing an entry here
-needs a new baseline.
+and the digest of each Ollama model the run can name: the
+`--assistant-model` entries, the judge when local, and the embedding
+model and backend LLM the kernel reports (`experiment_metadata.
+local_models`, read from `GET /api/version` and `GET /api/tags` of the
+kernel's embedding server once, when the file is written; Cerebrum
+`benchmarks/shared_memory/local_models.py`). A re-judged file keeps
+its source's block. Changing an entry here needs a new baseline.
 
 ## Decoding
 
 Every assistant and writer call: temperature 0.0, seed 20261105 (Subtask
 9d), recorded in `experiment_metadata.decoding` and per trial. Under it
-Ollama decodes greedily, but its answers are not byte-reproducible
-between runs: of the answers to one prompt (the same block, the same
-prompt-token count) in two recorded runs, 8 of 180 differ in wording
-between `bench_v2_functional_f20b` and its sessions-off run, and 4 of
-210 between `decision_functional_s20` and `f20b`; no `passed` and no
-decision letter differs in either pair (Subtask 20d,
-`bench_v2_compare.py`; DEV_STATUS known issue 24). Azure GPT-4o treats
-the seed as best effort.
+Qwen on Ollama decodes greedily, but its answers are not
+byte-reproducible from call to call (Llama's were not compared): of
+the answers to one prompt (the same question, block and prompt-token
+count) in two recorded runs, 8 of 180 differ between
+`bench_v2_functional_f20b` and its sessions-off run, and 4 of 210
+between `decision_functional_s20` and `f20b`, some in a few words,
+some throughout; and within `f20b`, 5 of the 129 prompts asked in more
+than one cell got two answers. No judge-free `passed` and no decision
+letter differs in either pair; 3 and 1 of the differing answers are
+integration answers, which these unjudged runs do not score (Subtask
+20d, `bench_v2_compare.py`; DEV_STATUS known issue 24). Azure GPT-4o
+treats the seed as best effort.
 Mem0's internal LLM keeps its own setting (below), so Mem0 cells still
 vary between runs (DEV_STATUS known issue 26).
 Writer retries: see the writer-failure rule below.
@@ -64,14 +70,17 @@ than writer failures.
 | Dataset generation (`users_v1`) | Azure `gpt-4o` through LiteLLM | as above, seed 20261104 |
 
 Ollama digests are from `GET /api/tags` on 2026-11-04, and were the
-same on 2026-12-04. The digest is the model's manifest digest, whose
-first twelve characters `ollama list` shows; it is not the hash of the
-weights file.
+same on 2026-12-04. The digest is the registry manifest's digest, whose
+first twelve characters `ollama list` shows. It is not always the hash
+of the manifest file under `~/.ollama/models/manifests` (Qwen's and
+Llama's files were rewritten by a pull on 2026-12-01, the digest
+unchanged), and not the weights file's hash.
 
 **The Ollama server's version** on this machine, from its own log
 (`~/.ollama/logs/server*.log`, "Listening on ... (version ...)"):
-0.40.3 until 2026-10-25 20:54 EDT, 0.40.11 until 2026-11-14 13:29 EST,
-0.40.16 since 2026-11-14 13:30 EST (still on 2026-12-04; it had
+0.40.3 from the log's first line (2026-10-12) until 2026-10-25 20:54
+EDT, 0.40.11 until 2026-11-14 13:30 EST (nothing is logged between
+12:13 and 13:29), 0.40.16 since then (still on 2026-12-04; it had
 downloaded 0.40.21 and takes it at its next restart). This file named
 0.40.11 until Subtask 20d, so a run after 2026-11-14 ran on a server
 no document named: no results file recorded the version. Every results

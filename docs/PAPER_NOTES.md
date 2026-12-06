@@ -1619,7 +1619,13 @@ everything a store keeps.**
 that varies.**
 - Numbers: Azure treats the seed as best effort. Under fixed decoding
   Qwen gave byte-identical answers on 5 of 5 users, and GPT-4o's answers
-  differed on every user (similarity 0.22 to 0.69). Mem0 cells move by
+  differed on every user (similarity 0.22 to 0.69). Over more turns
+  Qwen's answers are not all byte-identical either: of the answers to
+  one prompt (the same question, block and prompt-token count) in two
+  runs, 8 of 180 and 4 of 210 differ in two recorded pairs, with no
+  judge-free pass and no decision letter changed (Subtask 20d;
+  `MODELS.md`; Llama was not compared). So Qwen is not claimed to be
+  deterministic. Mem0 cells move by
   about ±2 injected rows with no change of condition. Mem0's extraction
   prompt holds the UTC date, which it writes into facts. Kernel against
   replicated on Mem0: the blocks differ in all 30 probes of `f14c`, and
