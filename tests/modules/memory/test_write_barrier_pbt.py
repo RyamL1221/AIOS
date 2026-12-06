@@ -622,20 +622,20 @@ class Property3NoCrossUserBlockingTests(unittest.TestCase):
             )
 
             self.assertTrue(response.success, msg=str(response))
-            # The retrieval MUST NOT have waited on the U_b writes.
-            # 50 ms is comfortable headroom over the no-op fast path
-            # while still being tight enough to catch a regression
-            # that parks the disjoint-user waiter on U_b's pending
-            # writes.
+            # The retrieval MUST NOT have waited on the U_b writes. A
+            # regression that parks the disjoint-user waiter on U_b's
+            # pending writes waits out the barrier's timeout (5 s by
+            # default): 1 s catches it, and leaves room for a loaded
+            # machine (50 ms failed under load; known issue 35).
             self.assertLess(
                 elapsed,
-                0.05,
+                1.0,
                 (
                     f"Property 3 violated: retrieval for "
                     f"user_id={read_uid!r} took {elapsed:.4f}s while "
                     f"{num_pending} writes for "
                     f"user_id={write_uid!r} were parked. "
-                    "Expected <50 ms."
+                    "Expected <1 s."
                 ),
             )
             # The pending writes for ``write_uid`` are still parked —

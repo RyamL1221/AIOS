@@ -12,7 +12,9 @@ the sibling checkout (docs/DEV_STATUS.md, rule 4).
 What is compared: the names and versions of the distributions in the
 venv's site-packages, read from their metadata, against the lock; not
 their files (a wheel of the same version built for another platform
-passes), and for the local installs only that they are there.
+passes, and so does one whose version adds a local label, such as
+PyTorch's CPU wheel ``2.11.0+cpu`` on Linux, which CI installs:
+docs/CI.md), and for the local installs only that they are there.
 """
 import importlib.metadata
 import json
@@ -21,6 +23,7 @@ from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = ROOT / "requirements-lock.txt"
@@ -55,6 +58,12 @@ def locked():
     return pins, direct
 
 
+def release(version: str) -> str:
+    """A version without its local label (``2.11.0+cpu`` -> ``2.11.0``):
+    a build of the release for another platform."""
+    return Version(version).public
+
+
 def installed():
     """The venv's own distributions (its site-packages, not the working
     directory's metadata) as ``{name: [versions]}``."""
@@ -81,7 +90,7 @@ def test_the_venv_holds_the_locked_versions_and_nothing_else():
     have = installed()
     wrong = {name: (have.get(name), version)
              for name, version in pins.items()
-             if have.get(name) != [version]}
+             if [release(v) for v in have.get(name) or []] != [version]}
     assert not wrong, f"(installed, locked) differ: {wrong}. {REBUILD}"
     extra = set(have) - set(pins) - set(direct) - LOCAL
     assert not extra, (
@@ -126,3 +135,9 @@ def test_the_lock_satisfies_the_requirements_files():
                 problems.append(f"{name}: {line} excludes the locked "
                                 f"{pins[key]}")
     assert not problems, problems
+
+
+def test_a_local_label_is_a_build_of_the_locked_release():
+    assert release("2.11.0+cpu") == "2.11.0"
+    assert release("2.11.0") == "2.11.0"
+    assert release("2.11.1+cpu") != "2.11.0"
