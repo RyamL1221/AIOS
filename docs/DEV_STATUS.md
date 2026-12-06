@@ -4348,9 +4348,11 @@ section.
   (7,241 entries); its other 1,232 files equal their sources by
   checksum. Both checkouts' `.git/info/exclude` rules were carried
   over. Afterwards `config.yaml` got the same comment as
-  `config.yaml.example` (comment only; the parsed file is unchanged),
+  `config.yaml.example` (comment only; the parsed file was unchanged;
+  a driver run edits and restores it),
   and the steering files in both `.kiro/` were corrected.
-- **Not copied** (5.2 GB). The stores: `.mem0/`, `.aios_state/`,
+- **Not copied** (5.2 GB). AIOS `root/` (the storage manager's
+  directory, 13 files, 83 MB). The stores: `.mem0/`, `.aios_state/`,
   Cerebrum's `.native_memory/` and `.replicated_memory/`, the
   Hypothesis example databases. A new run needs none of them (run ids
   keep users apart; the kernel's tombstones are in `~/.aios_state/`),
@@ -4370,8 +4372,10 @@ section.
   folders are today their only second copy, and no Time Machine
   destination is configured. Also keyed by the old path and not moved:
   the assistant's session transcripts and scratchpad (the suite
-  outcome lists behind "Suites, by name" are there); its memory notes
-  were copied to the new path's project key on 2026-12-06. No tracked
+  outcome lists behind "Suites, by name" are there). Its memory notes
+  were copied to the new path's project key
+  (`~/.claude/projects/-Users-ryan-dev-neurips-AIOS/memory/`) on
+  2026-12-06. No tracked
   script or driver of either repository named an absolute or iCloud
   path before or after (each takes its checkout from the directory it
   is started in), so step 3 of the brief changed documents only.
@@ -4388,8 +4392,9 @@ section.
   old venvs: the same distributions at the same versions, the same
   `pip check` output, and the same site-packages files (38,409 and
   39,395 files compared by SHA-256, leaving out `__pycache__`, `.pyc`,
-  each dist-info's `RECORD`, `INSTALLER`, `REQUESTED` and
-  `direct_url.json`, and the local installs) but two: `fastuuid`
+  the `RECORD`, `INSTALLER`, `REQUESTED` and `direct_url.json` of every
+  `.dist-info` directory, those vendored inside packages included, and
+  the local installs) but two: `fastuuid`
   0.14.0's binary and its `WHEEL` file (AIOS), the arm64 wheel where
   uv had installed the universal one, whose arm64 slice is
   byte-identical to the new binary. One difference no file shows:
@@ -4408,7 +4413,7 @@ section.
 - **`aios` by name.** AIOS has a `pyproject.toml` (setuptools; the
   `aios` package only; no dependency; `[tool.uv] managed = false`, so
   `uv sync` in the checkout refuses instead of syncing the venv to an
-  empty list: AIOS `e3256c8`, the review's fix below), and Cerebrum's
+  empty list: AIOS `e3256c8` and the review's `9ca0a72`), and Cerebrum's
   venv installs it with `pip install --no-deps --no-build-isolation -e
   ../AIOS` (the locked setuptools builds it; Cerebrum's own `-e .`
   fetches hatchling from the index). Cerebrum's development stub, a
@@ -4511,10 +4516,68 @@ section.
   19 failures and 2 errors), then in the new location on the same
   commits: every AIOS outcome the same; in Cerebrum the same but known
   issue 35's two deadline tests, which failed in that run and pass
-  alone (3 of 3). On the changed code: SUITES_PENDING
-- **Tests that fail on the commits before the change**: FAILBEFORE_PENDING
-- **Functional check**: FUNCTIONAL_PENDING
-- **Review** (rule 6): REVIEW_PENDING
+  alone (3 of 3). On the final code (AIOS `c8efdab`, Cerebrum
+  `b5b7094`): AIOS 1,070 passed and the same 7 errors; Cerebrum 1,642
+  passed, 4 skipped, the same 19 failures and 2 errors. Every outcome
+  of the baseline is the same, by name, but
+  `test_the_matcher_loads_by_path_as_the_scorer_loads_it`, renamed
+  `test_the_matcher_stands_alone` (passes); the 32 and 101 new tests
+  pass. The suite logs were key-scanned: none holds a key.
+- **Tests that fail on the commits before the change.** On AIOS
+  `b261156` and Cerebrum `ed5ea1e` (worktrees; Cerebrum's run with the
+  old venv, which has no editable install, so its subprocess tests
+  fail there whatever the code): every new test fails but
+  `test_driver_checkout.py`'s 20 cases that pass there and guard the
+  rule (the eight drivers that already exported `AIOS_ROOT`, the 11
+  own-directory cases and `test_there_are_drivers`) and the renamed
+  AIOS test. On the commits before the review's fixes (AIOS `c69ebbe`,
+  Cerebrum `df613d4`): 17 of the review's Cerebrum tests and the uv
+  test fail; the others pin behaviour that was already right, as the
+  review's mutants asked; the redaction cache guard fails after the
+  old redaction test. Before the verification's fixes: two of its
+  three comparison tests fail, the third pins the integration
+  answer's de-duplication.
+- **Functional check** (step 5): `bench_v2_functional_f20d`
+  (2026-12-06, 13:27 to 14:30 EST; the in-house cells of f20b, in its
+  order, sessions on, launched from a shell whose `PATH` held no old
+  venv; AIOS `c97a3b6`, Cerebrum `02234d2`; `PIPELINE_VERSION`
+  `26ddc4fcc29d059a`; Ollama 0.40.16, Qwen `845dbda0ea48...`,
+  `nomic-embed-text` `0a109f422b47...`, as every results file's
+  `local_models` records): 14 cells, 70 user-trials, none failed; no
+  probe stored a turn, no guard warning, no kernel memory operation in
+  the agent phase. Against f20b (`475ab511022a4d6c`), compared with
+  `bench_v2_compare.py` and again field by field: no difference of any
+  kind in 420 probes and 140 decision items. Every block, injected
+  row, selection count, prompt size, outcome, decision letter and
+  every answer's text is the same; only the expected metadata differs
+  (commits, library versions, the new `local_models` and
+  `library_version`, and the agent cells' Mem0 history path). So the
+  five library commits since f20b (Subtask 20b's review fixes), the
+  move, the new venvs and the import change change nothing these cells
+  show. Both runs began on a freshly loaded Qwen runner (Ollama loaded
+  it at 13:27 and not again), consistent with known issue 24's reading,
+  not evidence for it. Archived: `repo-artifacts/Cerebrum/
+  bench_v2_functional_f20d` (37 files, key-scanned) and the comparison
+  in `bench_v2_functional_f20d_compare`. It took 1 h 04 min against
+  f20b's 1 h 55 min, not compared (another day, another machine
+  state).
+- **Review** (rule 6). One review, six lenses: 16 errors, 51
+  imprecisions. Its skeptic checks hit the usage limit, so I checked
+  the findings myself, reproducing the decisive ones. Fixed or
+  narrowed in Cerebrum `e574bc5`, `e31c051`, `1096492`, `02234d2` and
+  AIOS `9ca0a72`, `4c8c504`, `c97a3b6`: among the errors, a test that
+  left the report redaction without the checkout's keys for the rest
+  of the session (no suite log held a key), the comparison tool's
+  false "equal" on a changed setting, scorer, user or row, and wrong
+  statements of the record. One verification pass: the other findings
+  fixed or acceptably narrowed, and three errors (the judge-free answer
+  measure classed by any answer of the trial, the memory notes not
+  copied, the counting rule misstated), so a third round fixed them
+  (Cerebrum `b5b7094`, AIOS `c8efdab`, this record), with tests; not
+  reviewed again. Left as stated: ids no event wrote are compared by
+  count; a digest recorded in one run's block and missing from the
+  other's is expected metadata; another letter case of `AIOS_ROOT` is
+  tested only where the disk ignores case.
 - **Mutation testing**: owed once, at the end of part B, on the final
   code of both parts.
 - **Found, not changed** (for part B): `test_conflict_copies.py`'s
@@ -5111,9 +5174,10 @@ These fail on `workshop-postrun` too and are not caused by later work.
     trial's `profile_facts_in_answer` moved in 2 of 30 and 1 of 35
     trials (Cerebrum `bench_v2_compare.py`). The cause is not
     established. In Ollama's log every differing answer had another
-    number of cached prompt tokens than its pair, as had many identical
-    ones (71 of 144 and 27 of 179 of the matched pairs), and none
-    differed where the count was equal; not tested as the cause.
+    number of cached prompt tokens than its pair, as had many
+    identical answers (71 of the 144 and 27 of the 179 matched pairs
+    whose answers are identical), and no answer differed where the
+    count was equal; not tested as the cause.
     Llama's cells were not compared. GPT-4o and judge noise remain, so compare
     cells paired and with CIs. Within one pass too: in Subtask 18's
     scheduler check, 20 identical answers judged one after the other
