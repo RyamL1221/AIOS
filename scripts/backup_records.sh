@@ -3,8 +3,10 @@
 #
 #   bash scripts/backup_records.sh [DEST]
 #
-# Packs ../repo-artifacts/ and ../Cerebrum/results/ (the checkouts are
-# siblings in ~/dev/neurips/; DEV_STATUS rule 4) into
+# Packs ../repo-artifacts/, ../Cerebrum/results/ and
+# ../Cerebrum/benchmarks/human_rating/runs/ (the checkouts are siblings
+# in ~/dev/neurips/, DEV_STATUS rule 4; members are named from there:
+# repo-artifacts/..., Cerebrum/results/...) into
 # DEST/neurips-records-<YYYYMMDD-HHMMSS>.tar.gz, with its SHA256 beside
 # it in <archive>.sha256 (`shasum -a 256 -c` reads it). DEST defaults to
 # ~/Library/Mobile Documents/com~apple~CloudDocs/neurips-backups/, so
@@ -19,17 +21,21 @@
 # is deleted, nothing is rotated, and the script exits 2 naming the
 # files, never a value.
 #
-# Overrides (for tests): ARTIFACTS, RESULTS (the two sources), KEY_ROOT
-# (the AIOS checkout whose .env and config.yaml hold the keys), PYTHON,
-# KEEP.
+# Overrides (for tests): BASE (the directory members are named from),
+# ARTIFACTS, RESULTS, HUMAN_RATING (the three sources, each under BASE),
+# KEY_ROOT (the AIOS checkout whose .env and config.yaml hold the keys),
+# PYTHON, KEEP.
 #
 # Exit status: 0 written, 2 refused (a key found), 1 any other error.
 set -euo pipefail
 
 AIOS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NEURIPS="$(dirname "$AIOS")"
-ARTIFACTS="${ARTIFACTS:-$NEURIPS/repo-artifacts}"
-RESULTS="${RESULTS:-$NEURIPS/Cerebrum/results}"
+BASE="${BASE:-$NEURIPS}"
+ARTIFACTS="${ARTIFACTS:-$BASE/repo-artifacts}"
+RESULTS="${RESULTS:-$BASE/Cerebrum/results}"
+HUMAN_RATING="${HUMAN_RATING:-$BASE/Cerebrum/benchmarks/human_rating/runs}"
+SOURCES=("$ARTIFACTS" "$RESULTS" "$HUMAN_RATING")
 KEY_ROOT="${KEY_ROOT:-$AIOS}"
 PYTHON="${PYTHON:-$AIOS/.venv/bin/python}"
 KEEP="${KEEP:-5}"
@@ -37,11 +43,18 @@ DEST="${1:-$HOME/Library/Mobile Documents/com~apple~CloudDocs/neurips-backups}"
 SCAN=("$PYTHON" "$AIOS/scripts/archive_artifacts.py" --check
       --root "$KEY_ROOT")
 
-for source in "$ARTIFACTS" "$RESULTS"; do
+MEMBERS=()
+for source in "${SOURCES[@]}"; do
     if [ ! -d "$source" ]; then
         echo "backup: no such directory: $source" >&2
         exit 1
     fi
+    member="${source#"$BASE"/}"
+    if [ "$member" = "$source" ]; then
+        echo "backup: $source is not under $BASE" >&2
+        exit 1
+    fi
+    MEMBERS+=("$member")
 done
 case "$KEEP" in
     ''|*[!0-9]*|0) echo "backup: KEEP must be a positive integer" >&2
@@ -56,9 +69,9 @@ sha256() {
     fi
 }
 
-echo "backup: scanning $ARTIFACTS and $RESULTS for key values"
+echo "backup: scanning ${MEMBERS[*]} for key values"
 status=0
-"${SCAN[@]}" "$ARTIFACTS" "$RESULTS" || status=$?
+"${SCAN[@]}" "${SOURCES[@]}" || status=$?
 if [ "$status" -ne 0 ]; then
     [ "$status" -eq 2 ] && echo "backup: refused; nothing written" >&2
     exit "$status"
@@ -73,13 +86,7 @@ fi
 PARTIAL="$DEST/.$NAME.partial"
 trap 'rm -f "$PARTIAL"' EXIT
 
-# Members are named from the checkouts' parent: repo-artifacts/...,
-# Cerebrum/results/...
-RESULTS_PARENT="$(dirname "$RESULTS")"
-tar -czf "$PARTIAL" \
-    -C "$(dirname "$ARTIFACTS")" "$(basename "$ARTIFACTS")" \
-    -C "$(dirname "$RESULTS_PARENT")" \
-    "$(basename "$RESULTS_PARENT")/$(basename "$RESULTS")"
+tar -czf "$PARTIAL" -C "$BASE" "${MEMBERS[@]}"
 
 # The archive as written (a file changed since the first scan included).
 status=0
