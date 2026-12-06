@@ -53,8 +53,13 @@ def test_every_harness_call_runs_under_the_drivers_checkout(driver):
     code = [(m, line.strip().lstrip("(").strip())
             for m, line in enumerate(lines)
             if line.strip() and not line.lstrip().startswith("#")]
-    assert [text for _, text in code if text.startswith("AIOS=")] == \
-        ['AIOS="$(pwd)"']
+    # Every way bash can set AIOS: an assignment (also after export,
+    # local, declare or a ; or &&, or with +=), and read.
+    sets = [text for _, text in code if re.search(
+        r"(^|[\s;&|(])((export|local|declare|readonly)(\s+-\w+)*\s+)?"
+        r"AIOS\+?=", text) or re.search(r"\bread\b[^#]*\bAIOS\b(?!_)",
+                                         text)]
+    assert sets == ['AIOS="$(pwd)"'], sets
     for n in calls:
         # The subshell the call runs in: back to its opening parenthesis.
         start = next(m for m in range(n, -1, -1)
