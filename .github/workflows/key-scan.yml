@@ -1,0 +1,33 @@
+# The key scan (docs/CI.md): every commit a push or pull request brings,
+# from its merge base with the previous head (or the pull request's
+# base), scanned for key-shaped strings. Its own workflow, never
+# cancelled, so every pushed commit is scanned once. No secret is read.
+name: Key scan
+
+on:
+  push:
+    branches: [main, feature/NeurIPS-2027-changes, "ci/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  key-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Scan every new commit's added lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python scripts/ci/scan_keys.py "$BASE" "$HEAD"
