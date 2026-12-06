@@ -1,9 +1,12 @@
+import os
 import unittest
 from typing import Dict, Any, Optional, List
 
+import pytest
+
 from cerebrum.memory.apis import (
     create_memory,
-    read_memory,
+    get_memory as read_memory,  # the SDK's name since its API update
     update_memory,
     delete_memory,
     search_memories,
@@ -11,6 +14,16 @@ from cerebrum.memory.apis import (
     MemoryResponse,
     MemoryQuery
 )
+
+
+# These call a kernel serving on localhost:8000: a named service, run
+# only when asked (docs/CI.md, "Known failures"). Before Subtask 20d the
+# module failed at collection (``read_memory`` was renamed
+# ``get_memory``) and the suite left it out by --ignore.
+pytestmark = pytest.mark.skipif(
+    os.environ.get("AIOS_LIVE_KERNEL_TESTS") != "1",
+    reason="needs a live AIOS kernel on localhost:8000 "
+           "(AIOS_LIVE_KERNEL_TESTS=1)")
 
 
 class TestMemoryAPIs(unittest.TestCase):

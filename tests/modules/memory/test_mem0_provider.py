@@ -16,6 +16,13 @@ import sys
 import os
 import time
 
+# A script run by hand (``main``), not a pytest module: its ``test_*``
+# functions take the manager and the ids as arguments, which pytest
+# collected as missing fixtures (seven errors since Subtask 16, DEV_STATUS
+# "Test baselines"). The provider contract tests run the same six
+# operations on Mem0 (test_provider_contract.py; CI's mem0 job).
+__test__ = False
+
 # Ensure project root (3 levels up from tests/modules/memory/) is on the path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 
