@@ -30,7 +30,8 @@ do not describe this branch.
    conflict copies of the files it replaced (205 in Subtask 20b);
    outside it none has appeared. After every archived run, run
    `bash scripts/backup_records.sh [DEST]`: one dated, key-scanned
-   tar.gz of `repo-artifacts/` and Cerebrum `results/` with its SHA256,
+   tar.gz of `repo-artifacts/`, Cerebrum `results/` and
+   `benchmarks/human_rating/runs/` with its SHA256,
    in DEST (default `~/Library/Mobile Documents/com~apple~CloudDocs/
    neurips-backups/`), keeping the newest five.
 5. Never run the Cerebrum suite while a kernel listens on port 8000.

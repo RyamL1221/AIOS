@@ -1,6 +1,6 @@
 """scripts/backup_records.sh (NeurIPS Subtask 20d): one dated,
-key-scanned tar.gz of repo-artifacts/ and Cerebrum results/, with its
-SHA256, keeping the newest five."""
+key-scanned tar.gz of repo-artifacts/, Cerebrum results/ and the human
+rating runs, with its SHA256, keeping the newest five."""
 import hashlib
 import os
 import subprocess
@@ -32,12 +32,17 @@ def tree(tmp_path):
     (artifacts / "AIOS" / "run1" / "kernel.log").write_text("INFO ok\n")
     results.mkdir(parents=True)
     (results / "cell.json").write_text('{"score": 4}\n')
+    human = tmp_path / "neurips" / "Cerebrum" / "benchmarks" / \
+        "human_rating" / "runs"
+    (human / "r1").mkdir(parents=True)
+    (human / "r1" / "ratings.json").write_text("[]\n")
     root = tmp_path / "checkout"
     (root / "aios" / "config").mkdir(parents=True)
     (root / ".env").write_text("")
     (root / "aios" / "config" / "config.yaml").write_text("memory: {}\n")
     env = {k: v for k, v in os.environ.items() if not _secret_named(k)}
-    env.update(ARTIFACTS=str(artifacts), RESULTS=str(results),
+    env.update(BASE=str(tmp_path / "neurips"), ARTIFACTS=str(artifacts),
+               RESULTS=str(results), HUMAN_RATING=str(human),
                KEY_ROOT=str(root), PYTHON=sys.executable,
                FAKE_SERVICE_API_KEY=KEY)
     dest = tmp_path / "backups"
@@ -46,6 +51,7 @@ def tree(tmp_path):
         return subprocess.run(["bash", str(SCRIPT), str(dest)],
                               env={**env, **dict(extra_env)},
                               capture_output=True, text=True)
+    run.human = human
     return artifacts, results, dest, run
 
 
@@ -63,6 +69,8 @@ def test_a_clean_tree_is_archived_with_its_sha256(tree):
         members = set(tar.getnames())
     assert "repo-artifacts/AIOS/run1/kernel.log" in members
     assert "Cerebrum/results/cell.json" in members
+    assert "Cerebrum/benchmarks/human_rating/runs/r1/ratings.json" \
+        in members
     digest, listed = (dest / f"{name}.sha256").read_text().split()
     assert listed == name
     assert digest == hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -72,7 +80,7 @@ def test_a_clean_tree_is_archived_with_its_sha256(tree):
 def test_a_key_in_either_source_writes_nothing(tree):
     artifacts, results, dest, run = tree
     for leak in (artifacts / "AIOS" / "run1" / "trace.log",
-                 results / "error.txt"):
+                 results / "error.txt", run.human / "r1" / "notes.txt"):
         leak.write_text(f"AuthenticationError: key {KEY} invalid\n")
         done = run()
         assert done.returncode == 2
@@ -111,5 +119,12 @@ def test_only_the_newest_five_are_kept(tree):
 def test_a_missing_source_is_an_error(tree):
     _, results, dest, run = tree
     done = run(("RESULTS", str(results.parent / "nope")))
+    assert done.returncode == 1
+    assert "no such directory" in done.stderr
+
+
+def test_the_human_rating_runs_are_required(tree):
+    _, _, dest, run = tree
+    done = run(("HUMAN_RATING", str(run.human.parent / "nope")))
     assert done.returncode == 1
     assert "no such directory" in done.stderr
