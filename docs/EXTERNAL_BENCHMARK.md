@@ -9,6 +9,12 @@ costs. Nothing in it has run: no kernel, no model, no judge. It is not
 a pre-registration: the subtask that runs it writes its cells and its
 rules first, as `FULL_GRID.md` says of the grid.
 
+**Since Subtask 20d** (2026-12-04, after this was written): Qwen's
+answers to one prompt are not byte-identical from call to call (8 of
+180 and 4 of 210 differ in two recorded pairs of runs, with every block
+equal; `MODELS.md`). The H = 0 tie below is therefore read on block
+identity; answer identity holds for most questions, not all.
+
 **How to read the numbers.** "Counted" means counted here, on
 2026-11-20, from the released file named with it (its sha256 is given
 where the file is introduced), by a one-off script that is not

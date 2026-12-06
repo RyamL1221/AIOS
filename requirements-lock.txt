@@ -2,15 +2,21 @@
 # Subtask 20d): `pip freeze --all` of the venv that ran Subtask 20b,
 # without the Cerebrum SDK, which is installed from the sibling checkout
 # (docs/DEV_STATUS.md, rule 4). requirements.txt names the packages the
-# kernel asks for and pins a few; this file pins all of them, so a venv
-# built from it is the one the recorded runs used:
+# kernel asks for and pins a few; this file pins every package at the
+# version the venv had when Subtask 20b ran (its requirement files,
+# before this subtask, last changed in Subtask 17). It holds no hashes:
+# pip may pick another wheel of a version than the venv had (fastuuid
+# 0.14.0: arm64 where uv had installed the universal wheel). Build:
 #   python3.11 -m venv .venv
 #   .venv/bin/python -m pip install --no-deps -r requirements-lock.txt
 #   .venv/bin/python -m pip install ../Cerebrum --no-deps
+# (pip, which the list pins too, at that version first:
+#   .venv/bin/python -m pip install --no-deps pip==26.0.1)
 # --no-deps: the set is installed as recorded, not resolved again (it
 # holds tenacity 9, outside llama-index-core 0.10.19's declared range;
 # DEV_STATUS, Subtask 16). tests/environment/test_requirements_lock.py
-# checks the venv against it.
+# compares the venv's installed distributions (names and versions, from
+# their metadata) with it.
 accelerate==1.13.0
 agentic-memory @ git+https://github.com/WujiangXu/A-mem-sys@f303dfc71e07bdc787f4bc135d4cea328ae30e99
 aiohappyeyeballs==2.6.1

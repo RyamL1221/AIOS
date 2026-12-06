@@ -8,6 +8,11 @@ Subtask 20b, at its version, so a venv built from it (``--no-deps``: the
 set is installed as recorded, not resolved again) is the one the
 recorded runs used. The Cerebrum SDK is not in it: it is installed from
 the sibling checkout (docs/DEV_STATUS.md, rule 4).
+
+What is compared: the names and versions of the distributions in the
+venv's site-packages, read from their metadata, against the lock; not
+their files (a wheel of the same version built for another platform
+passes), and for the local installs only that they are there.
 """
 import importlib.metadata
 import json
