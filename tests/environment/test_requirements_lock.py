@@ -12,9 +12,9 @@ the sibling checkout (docs/DEV_STATUS.md, rule 4).
 What is compared: the names and versions of the distributions in the
 venv's site-packages, read from their metadata, against the lock; not
 their files (a wheel of the same version built for another platform
-passes, and so does one whose version adds a local label, such as
-PyTorch's CPU wheel ``2.11.0+cpu`` on Linux, which CI installs:
-docs/CI.md), and for the local installs only that they are there.
+passes, and so does PyTorch's CPU wheel, whose version adds the local
+label ``+cpu``, which CI installs on Linux: docs/CI.md), and for the
+local installs only that they are there.
 """
 import importlib.metadata
 import json
@@ -58,10 +58,18 @@ def locked():
     return pins, direct
 
 
-def release(version: str) -> str:
-    """A version without its local label (``2.11.0+cpu`` -> ``2.11.0``):
-    a build of the release for another platform."""
-    return Version(version).public
+# The local labels read as a build of the locked release: PyTorch's
+# CPU wheel, which CI installs on Linux (docs/CI.md).
+BUILDS = {("torch", "cpu")}
+
+
+def release(version: str, name: str = "torch") -> str:
+    """The locked release a version is a build of: ``2.11.0+cpu`` of
+    torch is ``2.11.0``; any other label is kept, so it differs."""
+    parsed = Version(version)
+    if (canonicalize_name(name), parsed.local) in BUILDS:
+        return parsed.public
+    return version
 
 
 def installed():
@@ -90,7 +98,8 @@ def test_the_venv_holds_the_locked_versions_and_nothing_else():
     have = installed()
     wrong = {name: (have.get(name), version)
              for name, version in pins.items()
-             if [release(v) for v in have.get(name) or []] != [version]}
+             if [release(v, name) for v in have.get(name) or []]
+             != [version]}
     assert not wrong, f"(installed, locked) differ: {wrong}. {REBUILD}"
     extra = set(have) - set(pins) - set(direct) - LOCAL
     assert not extra, (
@@ -137,7 +146,9 @@ def test_the_lock_satisfies_the_requirements_files():
     assert not problems, problems
 
 
-def test_a_local_label_is_a_build_of_the_locked_release():
-    assert release("2.11.0+cpu") == "2.11.0"
-    assert release("2.11.0") == "2.11.0"
-    assert release("2.11.1+cpu") != "2.11.0"
+def test_only_torchs_cpu_label_is_a_build_of_the_locked_release():
+    assert release("2.11.0+cpu", "torch") == "2.11.0"
+    assert release("2.11.0", "torch") == "2.11.0"
+    assert release("2.11.1+cpu", "torch") != "2.11.0"
+    assert release("2.11.0+cu126", "torch") != "2.11.0"
+    assert release("1.2.3+cpu", "numpy") != "1.2.3"

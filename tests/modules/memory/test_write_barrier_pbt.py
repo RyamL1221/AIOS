@@ -627,6 +627,7 @@ class Property3NoCrossUserBlockingTests(unittest.TestCase):
             # pending writes waits out the barrier's timeout (5 s by
             # default): 1 s catches it, and leaves room for a loaded
             # machine (50 ms failed under load; known issue 35).
+            self.assertGreater(manager.barrier._timeout_seconds, 2.0)
             self.assertLess(
                 elapsed,
                 1.0,
