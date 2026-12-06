@@ -87,11 +87,12 @@ def _facts(prompt: str, split: bool = False) -> List[str]:
             if s.strip()]
 
 
+# graphiti_core 0.31.2's response models that adding and summarizing
+# ask for (graphiti_core/prompts).
 GRAPHITI_MODELS = {
     "ExtractedEntities", "ExtractedEdges", "NodeResolutions",
     "EdgeDuplicate", "EdgeTimestamps", "BatchEdgeTimestamps",
-    "SummarizedEntities", "EntitySummary", "EntityClassification",
-    "MissedEntities", "Summary", "SummaryDescription",
+    "SummarizedEntities", "EntitySummary", "Summary", "SummaryDescription",
 }
 
 
@@ -130,8 +131,10 @@ def graphiti_reply(name: str, prompt: str, split: bool = False) -> Dict:
         return {"timestamps": []}
     if name == "SummarizedEntities":
         return {"summaries": []}
-    if name == "MissedEntities":
-        return {"missed_entities": []}
+    if name in ("EntitySummary", "Summary"):
+        return {"summary": ""}
+    if name == "SummaryDescription":
+        return {"description": ""}
     return {}
 
 

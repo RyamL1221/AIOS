@@ -843,6 +843,7 @@ def test_memory_config_defaults_for_a_manager_built_with_new():
 
 
 @needs_ollama
+@pytest.mark.backend("mem0")  # CI's mem0 job (docs/CI.md)
 def test_a_mem0_kernel_reports_and_scrubs_its_own_history_file(tmp_path):
     """A Mem0 kernel keeps Mem0's history in its store's own file, next
     to its vectors, and reports it at ``/memory/config``; a forget

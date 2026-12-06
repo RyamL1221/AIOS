@@ -10,7 +10,9 @@ from aios.memory.note import MemoryNote
 from tests.modules.memory._amem_script import amem_provider, needs_amem
 from tests.modules.memory.test_provider_contract import needs_ollama
 
-pytestmark = [needs_ollama, needs_amem]
+# CI's amem job runs this module (tests/ci/pytest_plugin.py, docs/CI.md):
+# its service-gated tests skip in the unit job.
+pytestmark = [needs_ollama, needs_amem, pytest.mark.backend("amem")]
 
 USER = "amem_user"
 

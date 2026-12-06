@@ -116,13 +116,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _body(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
+    def _body(self) -> Optional[Dict[str, Any]]:
+        """The JSON body, or None for one the stub cannot read (no
+        Content-Length, as with chunked encoding; or not JSON)."""
+        if self.headers.get("Content-Length") is None:
+            return None
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
         try:
-            return json.loads(raw or b"{}")
+            body = json.loads(raw or b"{}")
         except ValueError:
-            return {}
+            return None
+        return body if isinstance(body, dict) else None
+
+    def _known(self, model: str) -> bool:
+        """Whether /api/tags lists ``model`` (``:latest`` implied)."""
+        names = set(self.server.models)
+        return model in names or f"{model}:latest" in names
 
     def _model_entry(self, name: str) -> Dict[str, Any]:
         family = name.split(":")[0]
@@ -151,13 +160,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         path = self.path.split("?")[0].rstrip("/")
+        body = self._body()
+        if body is None:
+            self.server.record({"route": f"POST {path}",
+                                "error": "unreadable body"})
+            self.close_connection = True
+            return self._send(400, {"error": "a JSON object body with "
+                                             "Content-Length is required"})
         # LiteLLM asks for a model's details at <api_base>/api/show with
         # the route it called appended to its base: /api/generate/api/show.
         for prefix in ("/api/", "/v1/"):
             if prefix in path:
                 path = path[path.rindex(prefix):]
                 break
-        body = self._body()
         model = body.get("model", "")
         routes = {
             "/api/show": self._show, "/api/pull": self._pull,
@@ -170,7 +185,19 @@ class Handler(BaseHTTPRequestHandler):
         if handler is None:
             self.server.record({"route": f"POST {path}", "model": model})
             return self._send(404, {"error": f"no route POST {path}"})
-        return handler(path, body, model)
+        # A model Ollama has not pulled is a 404 there too: a misrouted
+        # model name fails here instead of being answered.
+        if (path in ("/api/embed", "/api/embeddings", "/api/generate",
+                     "/api/chat") and not self._known(model)):
+            self.server.record({"route": path, "model": model,
+                                "error": "unknown model"})
+            return self._send(404, {"error": f"model '{model}' not found"})
+        try:
+            return handler(path, body, model)
+        except Exception as error:  # a bug in the stub: answer it
+            self.server.record({"route": path, "model": model,
+                                "error": repr(error)[:200]})
+            return self._send(500, {"error": repr(error)[:200]})
 
     def _show(self, path, body, model):
         name = body.get("model") or body.get("name") or ""

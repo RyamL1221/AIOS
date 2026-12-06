@@ -33,6 +33,14 @@ case "$BACKEND" in
     inhouse|mem0|graphiti|amem) ;;
     *) echo "unknown backend $BACKEND" >&2; exit 1 ;;
 esac
+# It rewrites aios/config/config.yaml (ignored by git, so unrecoverable)
+# and takes ports 11434 and 8000: only on a CI runner or in
+# scripts/ci/local.sh's container.
+if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${CI_LOCAL:-}" != 1 ]; then
+    echo "backend_job: runs only in CI or scripts/ci/local.sh (it" \
+         "rewrites aios/config/config.yaml)" >&2
+    exit 1
+fi
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 : > "$OUT/guard.jsonl"
@@ -86,6 +94,27 @@ fi
 status=0
 "$PY" -m pytest tests/modules/memory tests/ci --backend "$BACKEND" \
     -p no:cacheprovider -q -rs --junitxml="$OUT/junit.xml" || status=$?
+
+# Cerebrum's tests of the backend's native locus need its service too
+# (Cerebrum tests/agents/test_native_<backend>.py): the same rule, one
+# passed and none skipped.
+CEREBRUM_TESTS="$CEREBRUM/tests/agents/test_native_$BACKEND.py"
+if [ -f "$CEREBRUM_TESTS" ]; then
+    (cd "$CEREBRUM" && AIOS_ROOT="$AIOS" .venv/bin/python -m pytest \
+        "tests/agents/test_native_$BACKEND.py" -p no:cacheprovider -q -rs \
+        --junitxml="$OUT/junit-cerebrum.xml") || status=$?
+    "$PY" - "$OUT/junit-cerebrum.xml" <<'PYEOF' || status=1
+import sys
+import xml.etree.ElementTree as ET
+suite = ET.parse(sys.argv[1]).getroot().iter("testsuite")
+tests = skipped = 0
+for s in suite:
+    tests += int(s.get("tests", 0))
+    skipped += int(s.get("skipped", 0))
+print(f"backend_job: Cerebrum native tests: {tests} run, {skipped} skipped")
+sys.exit(1 if tests == 0 or skipped else 0)
+PYEOF
+fi
 
 if [ -s "$OUT/guard.jsonl" ]; then
     echo "backend_job: requests would have left the runner:" >&2

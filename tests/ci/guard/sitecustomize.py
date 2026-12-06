@@ -12,11 +12,18 @@ request (the conftests' ``_no_request_leaves`` fixtures).
 
 Allowed: Unix sockets, loopback addresses (127.0.0.0/8, ::1) and the
 names ``localhost`` and this machine's own name. Refused: a connection
-(``connect``, ``connect_ex``, ``sendto``) to any other address and a
-name lookup (``getaddrinfo``) of any other name: the lookup itself is a
-request. A refused call raises ``ConnectionRefusedError`` (an
-``OSError``, which network code expects); code that swallows it is
-still caught by the record.
+or a send (``connect``, ``connect_ex``, ``sendto``, ``sendmsg``) to any
+other address and a name lookup (``getaddrinfo``, ``gethostbyname``,
+``gethostbyname_ex``, ``gethostbyaddr``, ``getnameinfo``) of any other
+name: the lookup itself is a request. uvloop, which resolves and
+connects in libuv past Python's ``socket``, is replaced by asyncio's
+loop. A refused call raises ``ConnectionRefusedError`` (an ``OSError``,
+which network code expects); code that swallows it is still caught by
+the record.
+
+What it does not cover: code that bypasses Python's ``socket`` module
+(a C extension's own sockets, ``_socket`` used directly) and processes
+that are not Python (curl, Docker, Neo4j, and Tier 2's Ollama server).
 """
 import ipaddress
 import json
@@ -83,15 +90,40 @@ def _refuse(kind: str, target) -> None:
         "machine")
 
 
+def _uvloop_off() -> None:
+    """uvloop connects and resolves in libuv, past Python's ``socket``:
+    under the guard its loop factories give asyncio's loop instead
+    (uvicorn's ``--loop auto`` picks ``uvloop.new_event_loop``)."""
+    try:
+        import asyncio
+
+        import uvloop
+    except Exception:
+        return
+    _originals["uvloop"] = {name: getattr(uvloop, name) for name in
+                            ("new_event_loop", "EventLoopPolicy",
+                             "install", "run") if hasattr(uvloop, name)}
+    uvloop.new_event_loop = asyncio.new_event_loop
+    uvloop.EventLoopPolicy = asyncio.DefaultEventLoopPolicy
+    uvloop.install = lambda: None
+    uvloop.run = asyncio.run
+
+
 def install() -> None:
-    """Patch ``socket`` for this process (idempotent)."""
+    """Patch ``socket`` (and uvloop) for this process (idempotent)."""
     global _installed
     if _installed:
         return
     _installed = True
     sock = socket.socket
-    _originals.update(connect=sock.connect, connect_ex=sock.connect_ex,
-                      sendto=sock.sendto, getaddrinfo=socket.getaddrinfo)
+    _originals.update(
+        connect=sock.connect, connect_ex=sock.connect_ex,
+        sendto=sock.sendto, sendmsg=sock.sendmsg,
+        getaddrinfo=socket.getaddrinfo,
+        gethostbyname=socket.gethostbyname,
+        gethostbyname_ex=socket.gethostbyname_ex,
+        gethostbyaddr=socket.gethostbyaddr,
+        getnameinfo=socket.getnameinfo)
 
     def connect(self, address):
         if not _address_local(self.family, address):
@@ -109,15 +141,33 @@ def install() -> None:
             _refuse("sendto", address)
         return _originals["sendto"](self, data, *args)
 
-    def getaddrinfo(host, *args, **kwargs):
-        if not _local_name(host):
-            _refuse("getaddrinfo", host)
-        return _originals["getaddrinfo"](host, *args, **kwargs)
+    def sendmsg(self, buffers, *args):
+        address = args[2] if len(args) > 2 else None
+        if address is not None and not _address_local(self.family, address):
+            _refuse("sendmsg", address)
+        return _originals["sendmsg"](self, buffers, *args)
+
+    def by_name(kind):
+        def lookup(host, *args, **kwargs):
+            if not _local_name(host):
+                _refuse(kind, host)
+            return _originals[kind](host, *args, **kwargs)
+        return lookup
+
+    def getnameinfo(sockaddr, flags):
+        if not _local_name(sockaddr[0] if sockaddr else None):
+            _refuse("getnameinfo", sockaddr)
+        return _originals["getnameinfo"](sockaddr, flags)
 
     sock.connect = connect
     sock.connect_ex = connect_ex
     sock.sendto = sendto
-    socket.getaddrinfo = getaddrinfo
+    sock.sendmsg = sendmsg
+    for kind in ("getaddrinfo", "gethostbyname", "gethostbyname_ex",
+                 "gethostbyaddr"):
+        setattr(socket, kind, by_name(kind))
+    socket.getnameinfo = getnameinfo
+    _uvloop_off()
 
 
 def uninstall() -> None:
@@ -125,10 +175,15 @@ def uninstall() -> None:
     global _installed
     if not _installed:
         return
-    socket.socket.connect = _originals["connect"]
-    socket.socket.connect_ex = _originals["connect_ex"]
-    socket.socket.sendto = _originals["sendto"]
-    socket.getaddrinfo = _originals["getaddrinfo"]
+    for name in ("connect", "connect_ex", "sendto", "sendmsg"):
+        setattr(socket.socket, name, _originals[name])
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex",
+                 "gethostbyaddr", "getnameinfo"):
+        setattr(socket, name, _originals[name])
+    if "uvloop" in _originals:
+        import uvloop
+        for name, value in _originals.pop("uvloop").items():
+            setattr(uvloop, name, value)
     _installed = False
 
 

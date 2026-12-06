@@ -12,6 +12,10 @@ from cerebrum.utils import graphiti as clients
 from cerebrum.utils import usage
 from tests.modules.memory.test_provider_contract import needs_ollama
 
+# CI's graphiti job runs this module (tests/ci/pytest_plugin.py, docs/CI.md):
+# its service-gated tests skip in the unit job.
+pytestmark = pytest.mark.backend("graphiti")
+
 BACKEND_LLM = {"provider": "azure_openai", "model": "gpt-4o",
                "temperature": 0.0, "seed": 7}
 
