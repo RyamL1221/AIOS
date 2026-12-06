@@ -5,6 +5,9 @@ on:
     branches: [ "main" ]
   push:
     branches: [ "main" ]
+  # Run by hand on any branch (Subtask 20d, docs/CI.md: upstream's
+  # live-service tests, outside Tier 1).
+  workflow_dispatch:
 
 permissions:
   contents: read
