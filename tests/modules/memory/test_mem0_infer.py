@@ -16,6 +16,10 @@ from aios.memory.providers.factory import provider_config
 from aios.memory.providers.mem0 import Mem0Provider
 from tests.modules.memory.test_provider_contract import needs_ollama
 
+# CI's mem0 job runs this module (tests/ci/pytest_plugin.py, docs/CI.md):
+# its service-gated tests skip in the unit job.
+pytestmark = pytest.mark.backend("mem0")
+
 USER = "infer_user"
 EMBEDDING = EmbeddingConfig.from_memory_config({})
 BACKEND_LLM = {"provider": "azure_openai", "model": "gpt-4o",

@@ -14,7 +14,9 @@ from tests.modules.memory._graphiti_script import (
 )
 from tests.modules.memory.test_provider_contract import needs_ollama
 
-pytestmark = [needs_ollama, needs_neo4j]
+# CI's graphiti job runs this module (tests/ci/pytest_plugin.py, docs/CI.md):
+# its service-gated tests skip in the unit job.
+pytestmark = [needs_ollama, needs_neo4j, pytest.mark.backend("graphiti")]
 
 USER = "graphiti_user@users.example"  # '@' and '.' are not group chars
 KEYS = ("owner_agent", "user_id", "memory_type", "sharing_policy",
@@ -119,8 +121,12 @@ def test_every_fact_of_a_split_write_carries_the_writes_metadata(splitting):
                                          else memory.metadata[key]), key
         assert row.metadata["value_aliases"] == ["slack"]
         assert row.metadata["graphiti_episode_count"] == 1
+    # Search returns the write's facts with its metadata. Which facts
+    # pass Graphiti's similarity floor depends on the embedder (all three
+    # on nomic-embed-text, the closest one on CI's stub): not pinned.
     found = splitting.search("Where does the user live?", USER, 10)
-    assert {r.memory_id for r in found} == {r.memory_id for r in rows}
+    assert found
+    assert {r.memory_id for r in found} <= {r.memory_id for r in rows}
     assert all(r.metadata["fact_key"] == "team_chat" for r in found)
 
 

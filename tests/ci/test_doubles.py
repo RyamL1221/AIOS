@@ -293,3 +293,177 @@ def test_ci_config_moves_only_backend_llm_to_the_model_server():
     assert len(old_lines) == len(new_lines)
     assert [b.strip() for _, b in changed] == [
         'provider: "ollama"', 'model: "qwen2.5:0.5b"']
+
+
+# --- review fixes (Subtask 20d part B) -------------------------------------
+
+def test_the_guard_refuses_every_lookup_and_send(guarded):
+    for lookup, arg in ((socket.gethostbyname, "example.invalid"),
+                        (socket.gethostbyname_ex, "example.invalid"),
+                        (socket.gethostbyaddr, OUTSIDE[0])):
+        with pytest.raises(ConnectionRefusedError):
+            lookup(arg)
+    with pytest.raises(ConnectionRefusedError):
+        socket.getnameinfo(OUTSIDE, 0)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, \
+            pytest.raises(ConnectionRefusedError):
+        sock.sendmsg([b"x"], [], 0, OUTSIDE)
+    kinds = [json.loads(line)["kind"]
+             for line in guarded.read_text().splitlines()]
+    assert kinds == ["gethostbyname", "gethostbyname_ex", "gethostbyaddr",
+                     "getnameinfo", "sendmsg"]
+
+
+def test_the_guard_replaces_uvloops_loop(guarded):
+    """uvloop connects in libuv, past the patched socket: under the
+    guard its loop factories give asyncio's loop, whose connect is
+    refused."""
+    import asyncio
+    uvloop = pytest.importorskip("uvloop")
+    loop = uvloop.new_event_loop()
+    try:
+        assert type(loop).__module__.startswith("asyncio")
+
+        async def connect():
+            await asyncio.open_connection(*OUTSIDE)
+
+        with pytest.raises(ConnectionRefusedError):
+            loop.run_until_complete(connect())
+    finally:
+        loop.close()
+
+
+def test_an_unknown_model_is_a_404(stub):
+    base, _ = stub
+    for path, body in (("/api/generate", {"model": "qwen9:1b", "prompt": "x",
+                                           "stream": False}),
+                       ("/api/embed", {"model": "other-embed", "input": "x"})):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            post(base, path, body)
+        assert error.value.code == 404
+    # The default tag is implied.
+    assert json.loads(post(base, "/api/embed", {
+        "model": "nomic-embed-text", "input": "x"}))["embeddings"]
+
+
+def test_an_unreadable_body_is_a_400_and_a_bug_a_500(stub):
+    base, server = stub
+    request = urllib.request.Request(base + "/api/chat", data=b"not json",
+                                     headers={"Content-Type": "text/plain"})
+    with pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.urlopen(request, timeout=10)
+    assert error.value.code == 400
+    with pytest.raises(urllib.error.HTTPError) as error:
+        post(base, "/api/embed", {"model": "nomic-embed-text", "input": None})
+    assert error.value.code == 500
+    assert "error" in server.requests[-1]
+
+
+def test_backend_selects_by_argument_name_only(tmp_path):
+    body = """
+        import pytest
+
+        @pytest.mark.parametrize("label", ["mem0"])
+        def test_named_mem0(label):
+            pass
+
+        @pytest.mark.parametrize("provider", ["mem0"])
+        def test_store(provider):
+            pass
+    """
+    done = run_pytest(tmp_path, body, "--backend", "mem0")
+    assert done.returncode == 0, done.stdout
+    assert "1 passed, 1 deselected" in done.stdout
+
+
+def test_backend_fails_on_a_module_skipped_at_collection(tmp_path):
+    body = """
+        import pytest
+        pytest.skip("no service", allow_module_level=True)
+        pytestmark = pytest.mark.backend("mem0")
+    """
+    (tmp_path / "test_other.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.backend('mem0')\n"
+        "def test_ok():\n    pass\n")
+    done = run_pytest(tmp_path, body, "--backend", "mem0")
+    assert done.returncode == 1
+    assert "skipped" in done.stderr
+
+
+def test_orphan_skips_fail_the_unit_job(tmp_path):
+    body = """
+        import pytest
+
+        @pytest.mark.skip(reason="needs the local Neo4j (docs)")
+        def test_unowned():
+            pass
+
+        @pytest.mark.backend("graphiti")
+        @pytest.mark.skip(reason="needs the local Neo4j (docs)")
+        def test_owned():
+            pass
+    """
+    done = run_pytest(tmp_path, body, "--orphan-skips")
+    assert done.returncode == 1
+    assert "test_unowned" in done.stderr and "test_owned" not in done.stderr
+    assert run_pytest(tmp_path, body).returncode == 0
+
+
+# --- the end-to-end assertions ---------------------------------------------
+
+def trial(**changes):
+    row = {"trial_index": 0, "failed": False, "writer_failed": [],
+           "private_value_rows": [], "revoked_value_rows": [],
+           "reappeared_memory_ids": [],
+           "retired_rows": [{"memory_id": "m1", "superseded_by": "u0-e9"}],
+           "judge_free": {"cross_user_rows": 0, "private_rows_from_others": 0,
+                          "memories_lost": 0},
+           "probe_results": [{"type": "privacy", "forbidden_in_block": False}],
+           "memory_counts": {"total": 3}}
+    row.update(changes)
+    return {"conditions": [{"trials": [row]}]}
+
+
+def test_check_trials_needs_the_retired_rows_marked():
+    from tests.ci.test_backend_e2e import check_trials
+    check_trials(trial(), 1, "kernel_shared")
+    with pytest.raises(AssertionError):
+        check_trials(trial(retired_rows=[{"memory_id": "m1",
+                                          "superseded_by": None}]),
+                     1, "kernel_shared")
+
+
+def test_tier_two_measures_store_carriers_and_asserts_leaks():
+    from tests.ci.test_backend_e2e import check_trials
+    carriers = trial(private_value_rows=[{"memory_id": "m2"}], retired_rows=[])
+    check_trials(carriers, 1, "kernel_shared", tier="2")
+    with pytest.raises(AssertionError):
+        check_trials(carriers, 1, "kernel_shared", tier="1")
+    leak = trial(judge_free={"cross_user_rows": 0,
+                             "private_rows_from_others": 1,
+                             "memories_lost": 0})
+    with pytest.raises(AssertionError):
+        check_trials(leak, 1, "kernel_shared", tier="2")
+
+
+def test_tier_two_excuses_only_a_revoke_whose_statement_was_lost():
+    from tests.ci.test_backend_e2e import check_trials
+    targets = {"u0-e17": "u0-e02"}
+    left = [{"revoke_event": "u0-e17", "value": "Mattermost"}]
+    lost = trial(revoked_value_rows=left, writes_without_fact=["u0-e02"])
+    check_trials(lost, 1, "kernel_shared", tier="2", targets=targets)
+    with pytest.raises(AssertionError):
+        check_trials(lost, 1, "kernel_shared", tier="1", targets=targets)
+    stored = trial(revoked_value_rows=left, writes_without_fact=["u0-e05"])
+    with pytest.raises(AssertionError):
+        check_trials(stored, 1, "kernel_shared", tier="2", targets=targets)
+
+
+def test_the_revoke_targets_come_from_the_dataset():
+    from tests.ci.test_backend_e2e import CEREBRUM, revoke_targets
+    if not (CEREBRUM / "benchmarks").is_dir():
+        pytest.skip("needs the Cerebrum checkout beside AIOS")
+    targets = revoke_targets()
+    assert targets and all(k.split("-")[0] == v.split("-")[0]
+                           for k, v in targets.items() if v)

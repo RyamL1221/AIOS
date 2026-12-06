@@ -52,6 +52,10 @@ from tests.modules.memory.test_provider_contract import (
     note,
 )
 
+# CI's mem0 job runs this module (tests/ci/pytest_plugin.py, docs/CI.md):
+# its service-gated tests skip in the unit job.
+pytestmark = pytest.mark.backend("mem0")
+
 U = "ana_r1_t0__kernel_shared"  # a v2 id: "_" is a SQL LIKE wildcard
 PROFILE, TASK = "profile_agent", "task_agent"
 VALUE, ALIAS = "Greta Sandvik", "Sandvik"

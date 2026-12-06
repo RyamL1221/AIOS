@@ -35,15 +35,19 @@ case "$REPO" in
               || cp aios/config/config.yaml.example aios/config/config.yaml
           SET=(tests/modules/memory tests/modules/syscall
                tests/modules/scheduler tests/modules/llm/test_decoding.py
-               tests/environment tests/ci) ;;
+               tests/environment tests/ci)
+          # A service-gated test no backend job runs fails the job.
+          ORPHANS=(--orphan-skips) ;;
     cerebrum) cd "$CEREBRUM"
+          # Its service-gated tests (test_native_<backend>.py) run in
+          # the backend jobs (backend_job.sh).
           SET=(tests/test_live_kernel_guard.py tests/agents) ;;
     *) echo "unknown repository $REPO" >&2; exit 1 ;;
 esac
 
 status=0
-.venv/bin/python -m pytest "${SET[@]}" -p no:cacheprovider -q -rfEs \
-    --junitxml="$OUT/junit.xml" || status=$?
+.venv/bin/python -m pytest "${SET[@]}" ${ORPHANS[@]+"${ORPHANS[@]}"} \
+    -p no:cacheprovider -q -rfEs --junitxml="$OUT/junit.xml" || status=$?
 if [ -s "$OUT/guard.jsonl" ]; then
     echo "unit_job: requests would have left the runner:" >&2
     cut -c1-300 "$OUT/guard.jsonl" >&2
