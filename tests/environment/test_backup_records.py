@@ -145,3 +145,38 @@ def test_the_archive_is_scanned_before_it_reaches_dest(tree, tmp_path):
     done = run(("PYTHON", str(wrapper)))
     assert done.returncode == 0, done.stderr
     assert backups(dest)
+
+
+def test_a_key_the_archive_scan_finds_writes_nothing(tree, tmp_path):
+    """The second scan, of the archive as written, refuses on its own:
+    here the first scan of the sources is skipped."""
+    artifacts, _, dest, run = tree
+    (artifacts / "AIOS" / "run1" / "trace.log").write_text(f"key {KEY}\n")
+    wrapper = tmp_path / "python"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        'for a in "$@"; do case "$a" in *neurips-records-*)\n'
+        f'  exec {sys.executable} "$@" ;;\n'
+        "esac; done\n"
+        "exit 0\n")
+    wrapper.chmod(0o755)
+    done = run(("PYTHON", str(wrapper)))
+    assert done.returncode == 2
+    assert not dest.exists() or not any(dest.iterdir())
+
+
+@pytest.mark.parametrize("keep", ["0", "x"])
+def test_keep_must_be_a_positive_integer(tree, keep):
+    _, _, dest, run = tree
+    done = run(("KEEP", keep))
+    assert done.returncode == 1
+    assert "KEEP" in done.stderr
+
+
+def test_a_source_outside_base_is_an_error(tree, tmp_path):
+    _, _, dest, run = tree
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    done = run(("RESULTS", str(outside)))
+    assert done.returncode == 1
+    assert "is not under" in done.stderr
