@@ -244,14 +244,14 @@ def test_sitecustomize_guards_a_new_process(tmp_path):
 
 # --- --backend ------------------------------------------------------------
 
-def run_pytest(tmp_path, body, *args):
+def run_pytest(tmp_path, body, *args, env=None):
     (tmp_path / "test_some.py").write_text(textwrap.dedent(body))
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.ci.pytest_plugin",
          "-p", "no:cacheprovider", "-q", str(tmp_path), *args],
         cwd=AIOS, capture_output=True, text=True, timeout=120,
-        env={k: v for k, v in os.environ.items()
-             if k != "AIOS_NETWORK_GUARD"})
+        env={**{k: v for k, v in os.environ.items()
+                if k != "AIOS_NETWORK_GUARD"}, **(env or {})})
 
 
 BODY = """
@@ -527,3 +527,113 @@ def test_the_revoke_targets_come_from_the_dataset():
                            for k, v in targets.items() if v)
     # Each revoke names a statement other than itself.
     assert all(v and v != k for k, v in targets.items())
+
+
+# --- from the mutation run -------------------------------------------------
+
+def test_a_test_whose_request_would_leave_fails_though_it_caught_it(
+        tmp_path):
+    """The plugin installs the guard and fails the test, even when the
+    code under test swallows the refusal."""
+    body = f"""
+        import socket
+
+        def test_swallows():
+            try:
+                socket.create_connection({OUTSIDE!r}, timeout=1)
+            except OSError:
+                pass
+
+        def test_quiet():
+            pass
+    """
+    done = run_pytest(tmp_path, body, env={
+        "AIOS_NETWORK_GUARD": "1",
+        "AIOS_NETWORK_GUARD_LOG": str(tmp_path / "guard.jsonl")})
+    assert done.returncode == 1, done.stdout
+    assert "would have left the machine" in done.stdout
+    # An error at the swallowing test's teardown; the quiet test passes.
+    assert "2 passed, 1 error" in done.stdout
+    assert "ERROR" in done.stdout and "test_swallows" in done.stdout
+    assert run_pytest(tmp_path, body).returncode == 0  # switch off
+
+
+def test_the_guard_refuses_connect_ex_and_sendto_and_lets_local_through(
+        guarded, stub):
+    with socket.socket() as sock, pytest.raises(ConnectionRefusedError):
+        sock.connect_ex(OUTSIDE)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, \
+            pytest.raises(ConnectionRefusedError):
+        sock.sendto(b"x", 0, OUTSIDE)
+    kinds = [json.loads(line)["kind"]
+             for line in guarded.read_text().splitlines()]
+    assert kinds == ["connect", "sendto"]  # connect_ex logs as connect
+    port = stub[1].server_address[1]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.sendmsg([b"x"], [], 0, ("127.0.0.1", port))
+        sock.sendto(b"x", 0, ("127.0.0.1", port))  # the address is last
+    for host in (None, "LocalHost", "[::1]"):
+        try:
+            socket.getaddrinfo(host, 80)
+        except socket.gaierror:  # the resolver's own answer for "[::1]"
+            pass
+    assert len(guarded.read_text().splitlines()) == 2
+
+
+def test_the_guard_makes_uvloop_install_a_no_op(guarded):
+    import asyncio
+    uvloop = pytest.importorskip("uvloop")
+    uvloop.install()
+    assert not type(asyncio.get_event_loop_policy()).__module__.startswith(
+        "uvloop")
+
+
+def test_backend_selects_by_alias_and_by_a_make_fixture(tmp_path):
+    body = """
+        import pytest
+
+        @pytest.fixture(params=["inhouse", "mem0"])
+        def make(request):
+            return request.param
+
+        def test_pipeline(make):
+            pass
+
+        @pytest.mark.parametrize("provider", ["chroma_inhouse", "mem0"])
+        def test_contract(provider):
+            pass
+    """
+    done = run_pytest(tmp_path, body, "--backend", "inhouse")
+    assert done.returncode == 0, done.stdout
+    assert "2 passed, 2 deselected" in done.stdout
+
+
+def test_backend_fails_on_a_skip_at_setup(tmp_path):
+    """``needs_ollama`` and ``needs_neo4j`` skip at setup, beside a pass."""
+    body = """
+        import pytest
+
+        @pytest.mark.backend("mem0")
+        def test_ok():
+            pass
+
+        @pytest.mark.backend("mem0")
+        @pytest.mark.skipif(True, reason="needs a local Ollama")
+        def test_service():
+            pass
+    """
+    done = run_pytest(tmp_path, body, "--backend", "mem0")
+    assert done.returncode == 1, done.stdout
+    assert run_pytest(tmp_path, body, "--backend", "mem0",
+                      "--collect-only").returncode == 0
+
+
+def test_an_unowned_ollama_skip_is_an_orphan(tmp_path):
+    body = """
+        import pytest
+
+        @pytest.mark.skipif(True, reason="needs a local Ollama")
+        def test_unowned():
+            pass
+    """
+    assert run_pytest(tmp_path, body, "--orphan-skips").returncode == 1
