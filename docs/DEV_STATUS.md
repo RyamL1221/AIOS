@@ -4760,7 +4760,11 @@ before and after Tier 2). The reference is docs/CI.md.
   https://github.com/RyamL1221/Cerebrum/actions/runs/47721586026
   (`04624bb`, AIOS pinned at `92e23a6`), all five jobs green in 6 min
   17 s; its backend jobs run AIOS's backend tests and the end-to-end
-  test from the pinned commit.
+  test from the pinned commit. The final code: Cerebrum
+  https://github.com/RyamL1221/Cerebrum/actions/runs/47733563795
+  (`b2c6878`, AIOS pinned at `048be2e`, the mutation tests and this
+  record), all five jobs green in 5 min 25 s; AIOS's `cerebrum-pin`
+  then moved to `b2c6878`.
 - **A deliberate break per backend** (acceptance), each a one-line
   early return in one provider method, on `ci/break-<backend>`
   branches off `d54bda3` with the final workflow of that time, run
