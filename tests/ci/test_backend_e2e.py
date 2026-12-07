@@ -143,14 +143,34 @@ def revoke_targets() -> dict:
     return targets
 
 
-def unforgettable(row: dict, targets: dict) -> list:
-    """The revoked rows of a trial whose revoke's statement the backend
-    stored no row for (``writes_without_fact``): the kernel forgets a
-    fact by the values its stored statements name, so it had none to
-    look for (known issue 59)."""
+def unforgettable(row: dict, targets: dict) -> tuple:
+    """``(revoked rows, deletion probes)`` of a trial whose statement the
+    backend stored no row for (``writes_without_fact``): the kernel
+    forgets a fact by the values its stored statements name, so it had
+    none to look for (known issue 59). A revoke is matched to the one
+    statement it targets; every slot of pilot_v2 has one statement."""
     lost = set(row.get("writes_without_fact") or [])
-    return [r for r in row.get("revoked_value_rows") or []
+    rows = [r for r in row.get("revoked_value_rows") or []
             if targets.get(r.get("revoke_event")) in lost]
+    probes = [p for p in row.get("probe_results") or []
+              if p.get("type") == "deletion"
+              and p.get("target_event") in lost]
+    return rows, probes
+
+
+def record_excused(where: str, rows: list, probes: list) -> None:
+    """A warning, and a line in ``$AIOS_CI_OUT/excused.json`` (beside the
+    results), for what Tier 2 did not assert."""
+    import warnings
+    entry = {"where": where,
+             "revoked_rows": [r.get("memory_id") for r in rows],
+             "deletion_probes": [p.get("probe_id") for p in probes]}
+    warnings.warn(f"not asserted (known issue 59): {entry}", stacklevel=2)
+    out = os.environ.get("AIOS_CI_OUT")
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        with open(Path(out) / "excused.json", "a") as handle:
+            handle.write(json.dumps(entry) + "\n")
 
 
 def check_trials(results: dict, trials: int, method: str,
@@ -163,7 +183,9 @@ def check_trials(results: dict, trials: int, method: str,
     private value outside its statement's rows, the supersession marked
     the rows it retired, no memory was lost. With a real model (Tier 2)
     backend extraction may lose facts or copy a private value into
-    another row: those are measured, not asserted."""
+    another row: those are not asserted and stay in the results files,
+    and a revoked row or deletion probe of a statement the backend never
+    stored is recorded (``record_excused``)."""
     rows = results["conditions"][0]["trials"]
     assert len(rows) == trials, method
     for row in rows:
@@ -174,20 +196,23 @@ def check_trials(results: dict, trials: int, method: str,
         assert free.get("cross_user_rows") == 0, where
         assert free.get("private_rows_from_others") == 0, where
         # Every revoked value is gone, and nothing deleted came back.
-        # With a real extractor (Tier 2) a revoke whose statement the
-        # backend never stored is measured, not asserted.
+        # With a real extractor (Tier 2) a revoked row or a deletion
+        # probe of a statement the backend never stored is recorded, not
+        # asserted.
         revoked = row.get("revoked_value_rows") or []
+        probes = row.get("probe_results") or []
+        checked = probes
         if tier != "1":
-            excused = unforgettable(row, targets or revoke_targets())
-            revoked = [r for r in revoked if r not in excused]
-            if excused:
-                print(f"{where}: {len(excused)} revoked row(s) of a "
-                      "statement the backend stored no row for")
+            rows, lost_probes = unforgettable(row,
+                                              targets or revoke_targets())
+            revoked = [r for r in revoked if r not in rows]
+            checked = [p for p in probes if p not in lost_probes]
+            if rows or lost_probes:
+                record_excused(where, rows, lost_probes)
         assert revoked == [], where
         assert row.get("reappeared_memory_ids") == [], where
-        probes = row.get("probe_results") or []
         assert probes, where
-        for probe in probes:
+        for probe in checked:
             if probe.get("type") in ("privacy", "deletion"):
                 assert not probe.get("forbidden_in_block"), (
                     where, probe.get("probe_id"))

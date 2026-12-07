@@ -47,6 +47,12 @@ jobs:
         id: python
         with:
           python-version: "3.11"
+      - &image
+        name: The runner image
+        id: image
+        # The runner's image (ImageOS, ImageVersion are its environment,
+        # not the env context): a new image rebuilds the venvs.
+        run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
       - &venv-restore
         name: Restore the venvs
         uses: actions/cache/restore@v4
@@ -55,7 +61,7 @@ jobs:
           path: |
             AIOS/.venv
             Cerebrum/.venv
-          key: venvs-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
+          key: venvs-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
       - &venvs
         name: Build the venvs from the locks
         run: PYTHON=python bash AIOS/scripts/ci/setup_venvs.sh both
@@ -95,6 +101,7 @@ jobs:
       - *read-pin
       - *checkout-cerebrum
       - *python
+      - *image
       - *venv-restore
       - *venvs
       - *venv-save

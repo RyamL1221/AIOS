@@ -28,6 +28,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The kernel and the tests run in this checkout: keep no
+          # token in its .git/config (Subtask 20d, docs/CI.md).
+          persist-credentials: false
 
       - name: Set up Python 3.10
         uses: actions/setup-python@v5

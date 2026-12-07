@@ -88,7 +88,7 @@ fi
 # before the scan passes.
 WORK="$(mktemp -d)"
 PARTIAL="$WORK/$NAME"
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"; rm -f "$DEST/.$NAME.partial"' EXIT
 
 tar -czf "$PARTIAL" -C "$BASE" "${MEMBERS[@]}"
 

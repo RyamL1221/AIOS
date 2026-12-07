@@ -1,8 +1,8 @@
 # Tier 2 (docs/CI.md): the backend jobs on a real small model served by
 # Ollama on the runner, two users per method per backend, kernel and
 # replicated. Asserts completion and the judge-free invariants (no
-# private leak, forget complete for every statement the backend
-# stored), not scores; the result files are uploaded. Manual
+# other agent's private row in a block, no row across users, forget
+# complete for every statement the backend stored), not scores; the result files are uploaded. Manual
 # (workflow_dispatch: by the workflow's ID until this file is on the
 # default branch), nightly (the schedule fires only once this file is on
 # main), or a push to ci/tier2/**. No repository secret is defined or
@@ -34,7 +34,8 @@ concurrency:
 env:
   MODEL: ${{ inputs.model || 'qwen2.5:1.5b' }}
   TRIALS: ${{ inputs.trials || '2' }}
-  # The Ollama release the first green run used (docs/CI.md).
+  # The Ollama release the runner's installer gave on 2026-12-06
+  # (docs/CI.md), pinned.
   OLLAMA_VERSION: "0.40.21"
 
 jobs:
@@ -63,13 +64,18 @@ jobs:
         id: python
         with:
           python-version: "3.11"
+      - name: The runner image
+        id: image
+        # The runner's image (ImageOS, ImageVersion are its environment,
+        # not the env context): a new image rebuilds the venvs.
+        run: echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: venvs
         with:
           path: |
             AIOS/.venv
             Cerebrum/.venv
-          key: venvs-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
+          key: venvs-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('AIOS/requirements-lock.txt', 'Cerebrum/requirements-lock.txt', 'AIOS/scripts/ci/setup_venvs.sh') }}
       - name: Build the venvs from the locks
         run: PYTHON=python bash AIOS/scripts/ci/setup_venvs.sh both
       - uses: actions/cache/restore@v4
