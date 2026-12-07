@@ -74,7 +74,7 @@ do not describe this branch.
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
-| 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B not started |
+| 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B: Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
 
 ### Subtask 1
 
@@ -4328,11 +4328,11 @@ false.
 
 ### Subtask 20d
 
-Two parts (the user, 2026-12-04). Part A, this record: the work moves
-off iCloud Drive, Cerebrum imports the kernel's package by name, and
-every run records its local model server. Part B, CI on the four
-memory backends, is not started; its brief is at the end of this
-section.
+Two parts (the user, 2026-12-04). Part A: the work moves off iCloud
+Drive, Cerebrum imports the kernel's package by name, and every run
+records its local model server. Part B (2026-12-06): CI on the four
+memory backends, with no API key (docs/CI.md); its brief and its record
+are at the end of this section.
 
 - **The move** (2026-12-04). `~/dev/neurips/` holds `AIOS`, `Cerebrum`
   and `repo-artifacts`, outside any synced folder. Each repository is a
@@ -4622,7 +4622,7 @@ section.
   six `tail -F` processes on old paths are killed. `origin/HEAD` was
   already `main` in both clones.
 
-**Part B, not started: the user's brief** (2026-12-04, verbatim).
+**Part B: the user's brief** (2026-12-04, verbatim).
 
 > PART B: CI (after I reopen the session).
 > Goal: every push and PR runs integration tests against all four
@@ -4685,6 +4685,265 @@ section.
 > ci: integration tests on all four memory backends, no API keys
 
 Rule 6 and the usual rules apply to both parts, and no grid cell runs.
+
+**Part B: the record** (2026-12-06; the user's additions of that day:
+origin is the fork, CI also runs on pull requests into agiresearch's
+`main` with no secrets; the human rating runs in the backup; free disk
+before and after Tier 2). The reference is docs/CI.md.
+
+- **Read first** (step 1). Upstream's workflows: AIOS `test-ollama.yml`
+  and `test-qdrant.yml` (pushes to and pull requests into `main`;
+  `uv pip install -r requirements.txt`, unpinned; real Qwen 3 models,
+  Qdrant, Hugging Face downloads) and `cancel-workflow.yml`; Cerebrum
+  `test.yml` (cloned `agiresearch/AIOS` `main` with Cerebrum inside,
+  installed the unpinned requirements, pulled qwen2.5:7b, ran every
+  test file as a script). `fix/ollama-tests` is merged into the branch;
+  `feature/CI-test-expansion` (2026-08) is not, and predates the
+  provider contract (its Mem0 job needs real Ollama models). Kept: the
+  config-from-example and Ollama-install patterns. Cerebrum's
+  `test.yml` is replaced (step 6 needs AIOS pinned); upstream's two
+  AIOS workflows keep their triggers and gain `workflow_dispatch`; they
+  were not run (they pull real models), and `test-ollama.yml` is green
+  whatever its tests do (`unittest | tee`, no `pipefail`).
+- **Test doubles** (step 2; AIOS `tests/ci/`; docs/CI.md has the
+  detail): the stub model server on Ollama's port (Ollama's routes and
+  the OpenAI-compatible ones; 404 for a model it does not list),
+  deterministic embeddings, scripted Graphiti, A-MEM, Mem0 and
+  assistant replies (`scripted.py`; Graphiti's one function, shared with
+  `_graphiti_script.py`), and the network guard
+  (`guard/sitecustomize.py`): Python's `socket` connections, sends and
+  lookups to anything but loopback are refused and logged, uvloop is
+  replaced by asyncio's loop, and the test that made one fails (both
+  conftests) as does the job (its log). Not covered: C extensions'
+  sockets and non-Python processes (curl, Docker, Neo4j, Tier 2's
+  Ollama). Every backend's real code reaches the stub unchanged:
+  `memory.backend_llm` goes to the `ollama` provider
+  (`scripts/ci/ci_config.py`). One stub detail mattered: Mem0's LiteLLM
+  LLM refuses a model LiteLLM says cannot call functions, which LiteLLM
+  reads from the model template's "tools"; the stub's template names
+  them, as Qwen 2.5's does.
+- **Tier 1** (step 3; `ci.yml` in both repos, `key-scan.yml` beside
+  it): `unit`, and `backend` x 4 (`scripts/ci/backend_job.sh`): the
+  contract (`test_provider_contract.py`), the pipeline on the backend
+  (new `test_pipeline_backends.py`: visibility, the by-id user check,
+  forget with tombstones and the sweep of a later carrier, supersession
+  read by id, the write barrier, the quota; and, for in-house, Mem0 and
+  Graphiti, `test_forget_kernel.py`'s real-store forget), the backend's
+  own modules (tagged), Cerebrum's `test_native_<backend>.py` (A-MEM,
+  Graphiti), and the end-to-end test (`tests/ci/test_backend_e2e.py`:
+  one `kernel_shared` and one `replicated_<backend>` trial of `pilot_v2`
+  through the harness, in kernel sessions, no judge, benchmark v2
+  settings). `pytest --backend` fails a job none of whose tests passed
+  or one of which was skipped; the unit job's `--orphan-skips` fails a
+  service-gated test no backend owns. On the stub a trial stores 19 rows
+  (one private), the supersession retires 2, the revokes delete 2. Neo4j
+  runs as a `docker run` step, not a `services:` container (only the
+  Graphiti job needs it). The cache is of the built venvs, keyed by
+  runner image, Python and both locks, saved from `main` and the feature
+  branch.
+- **First green runs** (feature branch, no cache): AIOS
+  https://github.com/RyamL1221/AIOS/actions/runs/47712846001 (`d54bda3`,
+  Cerebrum pinned at `4c419e4`), 5 min 13 s; Cerebrum
+  https://github.com/RyamL1221/Cerebrum/actions/runs/47712889070
+  (`543b2e4`, AIOS pinned at `d54bda3`), 8 min 10 s (its unit suite is
+  the longest job). Each backend job took 3.5-5 min, of which the venv
+  step 2-3 min; with the cache restored (run 47713866295, `f0ed19e`) the
+  whole AIOS run took 2 min 31 s. At the review's fixes both were
+  green: AIOS https://github.com/RyamL1221/AIOS/actions/runs/47719129464
+  (`85c4b6b`), Cerebrum
+  https://github.com/RyamL1221/Cerebrum/actions/runs/47719143002
+  (`90e99f8`). Since 00:17 UTC on 2026-12-07 Actions on
+  RyamL1221/AIOS refuses every run ("Actions has been disabled for this
+  repository", HTTP 422 on a dispatch; the permissions API reports it
+  enabled), so no later AIOS commit has an AIOS run. The later AIOS code
+  ran on GitHub through Cerebrum's pin: Cerebrum
+  https://github.com/RyamL1221/Cerebrum/actions/runs/47721586026
+  (`04624bb`, AIOS pinned at `92e23a6`), all five jobs green in 6 min
+  17 s; its backend jobs run AIOS's backend tests and the end-to-end
+  test from the pinned commit.
+- **A deliberate break per backend** (acceptance), each a one-line
+  early return in one provider method, on `ci/break-<backend>`
+  branches off `d54bda3` with the final workflow of that time, run
+  once, then deleted (the feature branch never had them): in-house
+  `search` returns `[]` (run 47713404842: `backend (inhouse)` failed, 8
+  of its 18 tests); Mem0 `get` returns None (47713408134: `backend
+  (mem0)`, 9 of 18, and `unit`, 6 tests); Graphiti `delete` returns
+  False (47713409656: `backend (graphiti)`, 4 of 18); A-MEM `update`
+  returns False (47713411956: `backend (amem)`, 3 of 17). Every other
+  backend job passed in each. (The review's fixes since add each
+  backend's own modules to its job: 18 to 43 tests.)
+- **Tier 2** (step 4; AIOS `tier2.yml`): `MODEL_SERVER=ollama`, two
+  users per method, `AIOS_CI_TIER=2` (completion, no other agent's
+  private row in a block, no row across users, the privacy and deletion
+  probes, forget completeness for every revoke whose statement the
+  backend stored). The model is qwen2.5:1.5b, the smallest Qwen 2.5
+  that passes the Subtask 6 extraction check under this subtask's
+  criterion (no write stores nothing, no `add` raises), run on the Mac
+  with Cerebrum `results/native_extraction_check/check_ollama.py`
+  (`1990c75`; docs/CI.md has the table: 0.5b stored nothing on 5 and 14
+  of the 20 writes). GitHub dispatches a workflow by file name only
+  from the default branch: until `tier2.yml` is on `main` it runs by its
+  ID (443461717) or a push to `ci/tier2/**`. Runs: 47713500209 (the
+  first, by a `ci/tier2/run1` push at `d54bda3`), cancelled after a
+  minute as a duplicate of 47713559345 (the first dispatch), whose
+  in-house job failed at the Ollama step (no systemd on that image, so
+  no server; its other three jobs were cancelled); 47713865725 (`f0ed19e`, the job serving Ollama itself): in-house
+  passed (5 min 40 s); Mem0 failed on a revoked value whose statement
+  qwen2.5:1.5b's extraction never stored (known issue 59); Graphiti on
+  a call past LiteLLM's 600 s timeout, with the installer's systemd
+  service, not the job's server, holding the port (known issue 60);
+  A-MEM on the harness's 1,800 s limit. Since: the job stops the
+  service, serves Ollama 0.40.21 with a 16k default context, gives a
+  harness run 90 min, and Tier 2 records, instead of asserting, a
+  revoked row and a deletion probe of a statement the backend stored no
+  row for (a warning and `excused.json`). The last run, 47719177041
+  (`85c4b6b`, dispatched 23:56 UTC): in-house passed (7 min 20 s); Mem0,
+  Graphiti and A-MEM were cancelled at 00:17 UTC, still running, when
+  Actions on the repository was disabled (not by a timeout or by us).
+  **No green manual Tier 2 run exists**: the acceptance item is open
+  until Actions runs on RyamL1221/AIOS again (or `tier2.yml` runs from
+  another repository).
+- **Known failures** (step 5), all listed in docs/CI.md: AIOS
+  `test_memory.py` (import fixed; a live-kernel service,
+  `AIOS_LIVE_KERNEL_TESTS=1`; its agentic-memory test an expected
+  failure since G9) and `test_mem0_provider.py` (a script: `__test__ =
+  False`); Cerebrum's nine stale fakes fixed, four removed-path tests
+  and `test_kernel_write_barrier_bug_condition.py::test_e` `xfail(strict=True)`,
+  `test_write_barrier_bug_condition.py` (five simulator explorations)
+  not collected, two agent-hub tests `online` and `live_kernel`. Known
+  issue 35: Hypothesis runs with no deadline in both suites (a profile
+  in each conftest; it is speed, not correctness), and the barrier
+  timing tests keep their power with room for a loaded machine (AIOS
+  `test_disjoint_user_retrieval_is_not_delayed` 1 s against the 5 s
+  timeout a regression waits, which it asserts is over 2 s; Cerebrum
+  bounded wait 400 ms
+  timeout and a 560 ms bound below 1-2 s writes, determinism a 1 s
+  timeout over latencies of at most 400 ms).
+- **Pins** (step 6): `.github/cerebrum-pin`, `.github/aios-pin`
+  (`KEY=value`), `scripts/ci/pin.py` (refuses a dirty sibling and a
+  commit not on `origin`'s `main` or a `feature/*` branch). A change
+  both repositories need is pinned in two pushes (docs/CI.md, "Pins").
+- **Linux** (step 7; first run of the code on Linux, rehearsed in a
+  Debian container with `scripts/ci/local.sh`, then on the runners):
+  PyTorch's PyPI wheel needs CUDA packages the macOS locks lack, so
+  `setup_venvs.sh` takes torch from PyTorch's CPU index on Linux (AIOS
+  2.11.0+cpu, Cerebrum 2.15.0+cpu), and both lock tests read torch's
+  `+cpu`, and no other label, as a build of the locked release;
+  Cerebrum's venv needs its own checkout installed (editable), which
+  the lock leaves out. No script uses BSD-only `sed -i`, bash 4 syntax
+  or macOS-only commands (searched; the two `sed -i.bak` of
+  `install/install.sh` are portable); case-sensitive paths changed no
+  outcome.
+- **No secret** (acceptance): `gh secret list` is empty on both repos,
+  and no workflow has a `secrets.` expression. The workflows use only
+  GitHub's automatic token, to check out (every checkout with
+  `persist-credentials: false`, upstream's two since the verification
+  pass) and, in upstream's `cancel-workflow.yml`, to cancel runs. No pull request into
+  agiresearch's `main` has been run.
+- **The first CI commits**: AIOS `7ae23bd` has the brief's message;
+  Cerebrum's `543b2e4` reads "ci: integration tests on all four memory
+  backends, AIOS pinned".
+- **Review** (rule 6): one review, four lenses (the doubles and guard,
+  the workflows and scripts, the known-failure changes, the write-up):
+  16 errors and 39 imprecisions. The errors: the guard missed uvloop
+  (the kernel's loop), four lookups and `sendmsg`; about 53 backend
+  tests ran in no CI job; the e2e supersession check passed with
+  unmarked rows; the key scan never flagged a `PASSWORD` and skipped
+  the commits of a cancelled run and of a key added then removed;
+  `backend_job.sh` overwrote a developer's config; Tier 2's systemd
+  race; `test_ollama.py`'s opt-in could not pass; `test_memory.py`'s
+  agentic test fails against a default kernel; and six wrong values in
+  this record and docs/CI.md. Fixed in AIOS `19cb70c`, `3e62c38`,
+  `47a5a43`, `85c4b6b` and Cerebrum `14aadae`, `1990c75`, `90e99f8`,
+  with tests; the rest of the imprecisions fixed or stated. The
+  verification pass (two lenses, docs and code) found 9 errors: in the
+  docs, the block-token claim, Tier 2's deletion-probe rule, a
+  "reported" that was recorded, known issue 60's wording and 59's
+  evidence, the table row; in the code, the venv cache key read
+  `env.ImageOS` (empty: the env context does not hold the runner's
+  environment) and the determinism test's comment. Fixed in AIOS
+  `92e23a6` and Cerebrum `1813404`, `04624bb`. Rule 6 allows a third
+  pass after an error; none was run (the fixes are wording, one cache
+  key and one comment). The AIOS cache key fix has not run on GitHub
+  (Actions disabled); Cerebrum's identical step has.
+- **Suites, by name** (no kernel on :8000), on the final code: AIOS on
+  the Mac 1,167 passed, 14 skipped (with `--orphan-skips`; the set plus
+  `tests/ci`; before part B: 1,070 passed and the 7 errors). After the
+  mutation tests: AIOS (unit job's set, `--orphan-skips`) 1,202 passed, 14 skipped;
+  Cerebrum `tests/agents` 1,656 passed, 6 skipped, 5 xfailed. In the
+  Debian container (`local.sh`, before the review): AIOS 1,042 passed,
+  139 skipped (the services absent); Cerebrum 1,646 passed, 23 skipped,
+  5 xfailed. Rule 1's command names
+  `tests/modules/llm/test_ollama_context_window.py`, which exists only
+  on `feature/self-improving-memory`; on this branch the unit job's set
+  is the gate.
+- **Backups** (the user's addition): `backup_records.sh` also packs
+  `Cerebrum/benchmarks/human_rating/runs/` (`d54bda3`); its run wrote
+  `neurips-records-20261206-175904.tar.gz` (399 MB, 381 MiB; 11,783
+  files, all 10 human rating files; SHA256 checks). (Part A's backups
+  are 399 MB too, not the 385 MB said.)
+- **Disk** (the user's addition): free on the Mac 29 GiB at the start,
+  22 GiB after the Tier 2 attempts, 19 GiB at the end. No Tier 2 run
+  completed, so there is no "after Tier 2" figure. Part B added the
+  container volume `aios-ci-work` (4 GB), the two Qwen models (1.4 GB)
+  and the mutation clones in /private/tmp (330 MB).
+- **Not done**: `tier2.yml` and the schedule wait for `main`;
+  upstream's two workflows were not run; GitHub warns that its
+  `actions/*@v4` and `setup-python@v5` are forced onto Node 24 (Node 20
+  is deprecated), which changes nothing yet. Still open from part A's
+  list: the drivers' port and exit-status checks and the six AIOS
+  tests that skip silently without the sibling (CI always has it).
+  The `neurips-subtask-20d` tags: not set, because the green manual
+  Tier 2 run is missing (memory rule: a tag means every part ran).
+- **Mutation testing** (rule 6, once, on the final code; hand-made
+  mutants, each survivor rerun against the wider AIOS set with Ollama
+  and Neo4j up, and Cerebrum's against its whole `tests/agents`):
+  - CI doubles (scripted replies, stub, guard, plugin; AIOS `92e23a6`):
+    83 mutants, 38 killed. Pinned since (`efa3802`): the guard fails a
+    test whose request would leave even when the code swallows the
+    refusal; `connect_ex`, `sendto` refused, local sends, `None`,
+    `LocalHost`, `[::1]` let through; `uvloop.install` a no-op;
+    `--backend` selects a `make` fixture and the `chroma_inhouse`
+    alias, fails on a skip at setup, not under `--collect-only`; an
+    unowned Ollama skip is an orphan (16 of the 17 rerun killed; the
+    17th, the plugin's own install, is equivalent: the fixture's import
+    installs the guard before a test body runs). Equivalent: 9.
+    Unpinned (doubles' tuning, no CI outcome rests on them): the
+    embedding's digits, trigram length and weight, sign; the stub's
+    `system` field, a prompt without sections, `### Assistant:`, a
+    chunked POST, an unknown model on `/api/chat`, a string `input` to
+    `/api/embed`, `/v1` `total_tokens`, `/x/v1/` prefixes, `--model`;
+    the Graphiti reply's bracket prefix, blank lines, `!`/`?` splits,
+    the "user" entity, a bounds check; a `json` format answered as
+    text.
+  - CI scripts and checks (scan_keys, pin, ci_config, the end-to-end
+    checks, backup_records.sh): 122 mutants, 66 killed. Pinned since
+    (`6afd165`): the scanner's single markers, 16-character floor,
+    google, slack, groq and azure patterns, a key after a harmless
+    assignment, the commit id and line numbers, `--files`; every
+    refusal of `check_trials` and the Tier 2 excuse rules; the
+    backup's archive scan, `KEEP`, `BASE` (35 of the 56 survivors
+    killed). The scanner's template check was dead code and is gone
+    with its mutant. Equivalent or acceptable: 11 (an anthropic key is
+    also an openai match; `--no-merges`, the zero-id check, the
+    re-check of a just-written SHA256; ci_config's three on the shipped
+    example). Unpinned: `pin.py`'s SHA length, extra keys, empty values,
+    untracked files, `fetch --prune`, the aios-pin path and `main
+    --check`; `ci_config.py`'s `main` and its validation; the backup's
+    refusal of an existing name (two runs in one second).
+  - Part A code (Cerebrum `04624bb`): 126 mutants, 104 killed. Pinned
+    since (Cerebrum `6bf6d3e`): a server version or digest only one run
+    recorded is expected metadata, not a setting; a tags reply with no
+    models list or an empty digest is an error. Equivalent or
+    unreachable: 9. Unpinned: a relative `AIOS_ROOT` without the
+    package; `declared`'s duplicate roles; `bench_v2_compare`'s
+    alignment by `event_id`, and four classification corners
+    (`token_usage` and tokens outside it, a trial-level `passed`,
+    `injection_diagnostics`); labels of a swapped own/other pair and
+    the `<no trials>` count.
+  - The first pass of the scripts run read stale bytecode for
+    size-preserving mutants (three wrong results); every figure above
+    is from runs with `PYTHONDONTWRITEBYTECODE=1`.
 
 ## Notes for the paper
 
@@ -5707,6 +5966,36 @@ These fail on `workshop-postrun` too and are not caused by later work.
     iCloud synced; the kernel's default tombstone file had moved out of
     the synced folder in Subtask 20b (G17), the replicated ones had
     not.
+59. A forget is complete only for the slots whose statement the backend
+    stored: `MemoryPipeline.forget` finds a fact's values in the slot's
+    stored statements, and a request names only the slot. When a
+    backend's extraction stores no row for a statement
+    (`writes_without_fact`), the forget finds no value and deletes none
+    of its carriers. Seen in Subtask 20d's Tier 2 (qwen2.5:1.5b as Mem0's
+    extractor on a CI runner, run 47713865725): user 0's `chat_app`
+    statement (`u000-e02`) stored nothing, the revoke `u000-e17` logged
+    `values=0, deleted=0`, and the calendar echo carrying "Mattermost"
+    stayed (`revoked_value_rows`, in the store's history and in its
+    listing after the probes) and reached the deletion probe's block.
+    With gpt-4o as the extractor no archived kernel Mem0 cell since
+    Amendment 4 kept a revoked row (`bench_v2_*_a4` and later,
+    `decision_functional_s20_mem0`); a replicated Mem0 cell of
+    `stress_functional_f18b` kept one by another way (its
+    `writes_without_fact` empty), not examined here. Tier 2 does not
+    assert a revoked row or a deletion probe of a statement the backend
+    stored no row for; it records them (docs/CI.md). Not fixed: the fix would carry
+    the value, or the statement's text, with the forget request.
+60. `memory.backend_llm` on Ollama sends no `num_ctx`: on this branch
+    the kernel sets it only for the assistant (the adapter's `ollama/*`
+    calls, `aios/llm_core/decoding.py`, known issue 29), and Graphiti's
+    and A-MEM's LiteLLM calls (`cerebrum/utils/graphiti.py`, `amem.py`)
+    and Mem0's `litellm` LLM carry none, so Ollama uses its default
+    context and truncates a longer prompt silently. Only an
+    Ollama backend LLM is affected (the runs used Azure gpt-4o). Tier 2
+    serves Ollama with `OLLAMA_CONTEXT_LENGTH=16384`. In its first run
+    one of Graphiti's calls ran past LiteLLM's 600 s timeout on the
+    runner's CPU (the systemd service, with its defaults, was serving);
+    whether truncation caused it is not established.
 
 ## Fixed
 
