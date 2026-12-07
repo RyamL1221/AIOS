@@ -31,6 +31,14 @@ WORDS = "Zq8vX2mN4pL7rT9wK3"  # 18 characters, no word of a fake
     ("TEST_API_KEY=" + HEX, "assignment"),
     ("LOCAL_API_KEY=" + HEX, "assignment"),
     ('  openai: "' + HEX + '"', "provider_key"),
+    ('  azure: "' + HEX + '"', "provider_key"),
+    ("CLIENT_SECRET=" + WORDS, "assignment"),
+    ("API_KEY=" + WORDS[:16], "assignment"),  # the shortest value found
+    ("google " + "AIza" + "Ab3" * 11 + "Zq", "google"),
+    ("slack " + "xoxb-" + "Ab3" * 4, "slack"),
+    ("groq " + "gsk_" + "Ab3" * 14, "groq"),
+    # A harmless assignment before a key does not hide the key.
+    ("API_KEY=Zq8vX2mN4p-test-L7rT9 AZURE_API_KEY=" + HEX, "assignment"),
 ])
 def test_a_key_shaped_string_is_found(line, kind):
     found = hits(line)
@@ -47,6 +55,13 @@ def test_a_key_shaped_string_is_found(line, kind):
     '"ms_per_completion_token": 18.234567890123,',
     'NEO4J_PASSWORD="neo4j-password-123"',
     "    session_token = current_session_token()",
+    "API_KEY=" + WORDS[:15],  # under 16 characters
+    # Each marker alone passes a value.
+    "API_KEY=Zq8vX2mN4p-test-L7rT9",
+    "API_KEY=Zq8vX2mN4p-ci-L7rT9wK",
+    "API_KEY=Zq8v0123456789X2mN",
+    "ms_token: 1234567890123456",  # a number
+    "API_KEY=keys/example/abcdefgh",  # words split at "/" too
 ])
 def test_code_placeholders_and_hashes_pass(line):
     assert hits(line) == []
@@ -66,8 +81,12 @@ def test_main_scans_every_commit_and_prints_no_value(tmp_path, capsys):
     git = repo(tmp_path)
     (tmp_path / "a.txt").write_text("hello\n")
     git("add", "."), git("commit", "-qm", "one")
-    (tmp_path / "a.txt").write_text("hello\nAZURE_API_KEY=" + HEX + "\n")
+    (tmp_path / "a.txt").write_text(
+        "hello\nworld\nAZURE_API_KEY=" + HEX + "\n")
     git("commit", "-qam", "two: a key")
+    two = subprocess.run(["git", "-C", str(tmp_path), "rev-parse",
+                          "HEAD"], capture_output=True, text=True
+                         ).stdout.strip()
     (tmp_path / "a.txt").write_text("hello\n")
     git("commit", "-qam", "three: the key removed")
     cwd = os.getcwd()
@@ -77,7 +96,8 @@ def test_main_scans_every_commit_and_prints_no_value(tmp_path, capsys):
         # the commit that added it.
         assert main(["HEAD~2", "HEAD"]) == 1
         out = capsys.readouterr().out
-        assert ":a.txt:2: assignment, 36 characters" in out
+        # The commit that added it, and the key's own line.
+        assert f"{two[:12]}:a.txt:3: assignment, 36 characters" in out
         assert HEX[:4] not in out
         # A new branch (BASE all zeros, no origin/main): from HEAD's
         # parent, which no longer adds it.
@@ -93,3 +113,10 @@ def test_the_cli_runs_from_the_checkout():
          "scripts/ci/scan_keys.py"], cwd=AIOS, capture_output=True,
         text=True)
     assert done.returncode == 0, done.stdout
+
+
+def test_files_are_scanned_with_their_line_numbers(tmp_path, capsys):
+    path = tmp_path / "x.env"
+    path.write_text("x\nAZURE_API_KEY=" + HEX + "\n")
+    assert main(["--files", str(path)]) == 1
+    assert f"{path}:2: assignment" in capsys.readouterr().out

@@ -17,9 +17,10 @@ for their shapes instead:
 A value is passed only when the value itself says it is not a key: one
 of its words (split at ``-_./:``) is test, example, dummy, fake, stub,
 placeholder, redacted, changeme, synthetic, sample, password or the
-like; it holds ``0123456789``; it is a number, a template (``${{``,
-``${``, ``<...>``) or a code name (``config.get_api_key``,
-``current_session_token``). The setting's name never passes a value.
+like; it holds ``0123456789``; it is a number or a code name
+(``config.get_api_key``, ``current_session_token``). A template
+(``${{``, ``${``, ``<...>``) is never matched: a value holds none of
+``${<``. The setting's name never passes a value.
 A hit is printed as its file, line, pattern and length, never any part
 of the value.
 
@@ -66,7 +67,6 @@ HARMLESS_WORDS = {
     "your", "not", "none", "null", "ci", "password",
 }
 NUMBER = re.compile(r"^[0-9.eE+-]+$")
-TEMPLATE = re.compile(r"\$\{|\{\{|<")
 # Code, not a value: ``config.get_api_key``.
 IDENTIFIER = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$"  # a.b_c
@@ -76,7 +76,7 @@ ZERO = re.compile(r"^0*$")
 
 def harmless(value: str) -> bool:
     """Whether the value itself says it is not a key."""
-    if "0123456789" in value or TEMPLATE.search(value):
+    if "0123456789" in value:
         return True
     if IDENTIFIER.match(value) or NUMBER.match(value):
         return True

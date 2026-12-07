@@ -434,9 +434,40 @@ def test_check_trials_needs_the_retired_rows_marked():
                      1, "kernel_shared")
 
 
+FREE = {"cross_user_rows": 0, "private_rows_from_others": 0,
+        "memories_lost": 0}
+
+
+@pytest.mark.parametrize("tier, changes", [
+    ("1", {"failed": True}),
+    ("1", {"judge_free": {**FREE, "cross_user_rows": 1}}),
+    ("1", {"judge_free": {**FREE, "memories_lost": 1}}),
+    ("1", {"reappeared_memory_ids": ["m"]}),
+    ("1", {"probe_results": []}),
+    ("1", {"memory_counts": {"total": 0}}),
+    ("1", {"writer_failed": ["w"]}),
+    ("1", {"retired_rows": []}),
+    ("2", {"judge_free": {**FREE, "cross_user_rows": 1}}),
+    ("2", {"revoked_value_rows": [{"revoke_event": "u0-e17"}]}),
+])
+def test_check_trials_refuses_each_bad_outcome(tier, changes):
+    from tests.ci.test_backend_e2e import check_trials
+    targets = {"u0-e99": "u0-e98"}  # no statement of this trial
+    check_trials(trial(), 1, "kernel_shared", tier=tier, targets=targets)
+    with pytest.raises(AssertionError):
+        check_trials(trial(**changes), 1, "kernel_shared", tier=tier,
+                     targets=targets)
+
+
+def test_check_trials_counts_the_trials():
+    from tests.ci.test_backend_e2e import check_trials
+    with pytest.raises(AssertionError):
+        check_trials(trial(), 2, "kernel_shared")
+
+
 def test_tier_two_measures_store_carriers_and_asserts_leaks():
     from tests.ci.test_backend_e2e import check_trials
-    carriers = trial(private_value_rows=[{"memory_id": "m2"}], retired_rows=[])
+    carriers = trial(private_value_rows=[{"memory_id": "m2"}])
     check_trials(carriers, 1, "kernel_shared", tier="2")
     with pytest.raises(AssertionError):
         check_trials(carriers, 1, "kernel_shared", tier="1")
@@ -472,6 +503,19 @@ def test_tier_two_excuses_only_a_revoke_whose_statement_was_lost(
     leaked = trial(writes_without_fact=["u0-e05"], probe_results=[probe])
     with pytest.raises(AssertionError):
         check_trials(leaked, 1, "kernel_shared", tier="2", targets=targets)
+    # A privacy probe of the lost statement is still asserted.
+    private = dict(probe, probe_id="u0-p2-privacy", type="privacy")
+    exposed = trial(writes_without_fact=["u0-e02"], probe_results=[private])
+    with pytest.raises(AssertionError):
+        check_trials(exposed, 1, "kernel_shared", tier="2", targets=targets)
+    # Each excused trial adds a line; a revoked row alone is recorded.
+    (tmp_path / "excused.json").unlink()
+    alone = trial(revoked_value_rows=left, writes_without_fact=["u0-e02"])
+    for _ in range(2):
+        with pytest.warns(UserWarning, match="not asserted"):
+            check_trials(alone, 1, "kernel_shared", tier="2",
+                         targets=targets)
+    assert len((tmp_path / "excused.json").read_text().splitlines()) == 2
 
 
 def test_the_revoke_targets_come_from_the_dataset():
@@ -481,3 +525,5 @@ def test_the_revoke_targets_come_from_the_dataset():
     targets = revoke_targets()
     assert targets and all(k.split("-")[0] == v.split("-")[0]
                            for k, v in targets.items() if v)
+    # Each revoke names a statement other than itself.
+    assert all(v and v != k for k, v in targets.items())
