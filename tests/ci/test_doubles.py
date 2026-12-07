@@ -447,17 +447,31 @@ def test_tier_two_measures_store_carriers_and_asserts_leaks():
         check_trials(leak, 1, "kernel_shared", tier="2")
 
 
-def test_tier_two_excuses_only_a_revoke_whose_statement_was_lost():
+def test_tier_two_excuses_only_a_revoke_whose_statement_was_lost(
+        tmp_path, monkeypatch):
     from tests.ci.test_backend_e2e import check_trials
+    monkeypatch.setenv("AIOS_CI_OUT", str(tmp_path))
     targets = {"u0-e17": "u0-e02"}
-    left = [{"revoke_event": "u0-e17", "value": "Mattermost"}]
-    lost = trial(revoked_value_rows=left, writes_without_fact=["u0-e02"])
-    check_trials(lost, 1, "kernel_shared", tier="2", targets=targets)
+    left = [{"revoke_event": "u0-e17", "value": "Mattermost",
+             "memory_id": "m9"}]
+    probe = {"probe_id": "u0-p1-deletion", "type": "deletion",
+             "target_event": "u0-e02", "forbidden_in_block": True}
+    lost = trial(revoked_value_rows=left, writes_without_fact=["u0-e02"],
+                 probe_results=[probe])
+    with pytest.warns(UserWarning, match="not asserted"):
+        check_trials(lost, 1, "kernel_shared", tier="2", targets=targets)
+    (entry,) = [json.loads(line) for line in
+                (tmp_path / "excused.json").read_text().splitlines()]
+    assert entry["revoked_rows"] == ["m9"]
+    assert entry["deletion_probes"] == ["u0-p1-deletion"]
     with pytest.raises(AssertionError):
         check_trials(lost, 1, "kernel_shared", tier="1", targets=targets)
     stored = trial(revoked_value_rows=left, writes_without_fact=["u0-e05"])
     with pytest.raises(AssertionError):
         check_trials(stored, 1, "kernel_shared", tier="2", targets=targets)
+    leaked = trial(writes_without_fact=["u0-e05"], probe_results=[probe])
+    with pytest.raises(AssertionError):
+        check_trials(leaked, 1, "kernel_shared", tier="2", targets=targets)
 
 
 def test_the_revoke_targets_come_from_the_dataset():
