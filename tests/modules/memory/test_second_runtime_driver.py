@@ -1,0 +1,162 @@
+"""Subtask 22's step 4 driver (scripts/run_second_runtime.sh), run in a
+stub tree: the frozen tag, no kernel during a LangGraph cell, the
+sandbox, the cells and their order, the functional check's verdict, the
+AIOS reference cells and the one-server check."""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.modules.memory import test_bench_v2_driver as v2
+
+ROOT = Path(__file__).resolve().parents[3]
+DRIVER = ROOT / "scripts" / "run_second_runtime.sh"
+
+# The Cerebrum venv's python: the harness writes a results file with the
+# server and digests of $SIM_VERSION; the analysis writes its report
+# ($SIM_FC is the functional check's word); a script on stdin runs.
+HARNESS = """#!/bin/bash
+[ "$1" = "-" ] && exec python3 "$@"
+echo "$*" >> "$SIM_ARGS_LOG"
+if [ "$2" = "benchmarks.shared_memory.second_runtime" ]; then
+    while [ $# -gt 0 ]; do
+        [ "$1" = "--markdown" ] && md=$2
+        shift
+    done
+    echo "- FC1: ${SIM_FC:-PASS}" > "$md"
+    exit 0
+fi
+while [ $# -gt 0 ]; do
+    case $1 in
+        --method) method=$2; shift ;;
+        --output) out=$2; shift ;;
+    esac
+    shift
+done
+mkdir -p "$out"
+version=${SIM_VERSION:-0.40.16}
+case "$out" in */aios/*) version=${SIM_AIOS_VERSION:-$version} ;; esac
+printf '{"experiment_metadata": {"local_models": {"ollama_version": "%s", "models": {"ollama/qwen2.5:7b": {"roles": ["assistant"], "digest": "d1"}}}}}' "$version" > "$out/results_$method.json"
+"""
+CELL_DONE = """import sys
+from pathlib import Path
+sys.exit(0 if Path(sys.argv[1]).is_file() else 1)
+"""
+
+
+def tree(tmp_path: Path, sandbox=True, port_used=False) -> Path:
+    aios = v2.tree(tmp_path)
+    (aios / "scripts" / "pilot_cell_done.py").write_text(CELL_DONE)
+    v2.executable(tmp_path / "Cerebrum" / ".venv" / "bin" / "python",
+                  HARNESS)
+    shutil.copy(ROOT / "scripts" / "run_pilot_v1_graphiti.sh",
+                aios / "scripts")
+    if sandbox:
+        v2.executable(tmp_path / "bin" / "sandbox-exec", "#!/bin/bash\n")
+    if port_used:
+        v2.executable(tmp_path / "bin" / "lsof", "#!/bin/bash\nexit 0\n")
+    return aios
+
+
+def run(tmp_path, aios, **extra):
+    path = f"{tmp_path / 'bin'}:/usr/bin:/bin"
+    env = {"PATH": path, "HOME": str(tmp_path), "TAG": "t22",
+           "RUN_PREFIX": "r1", "OUTROOT": "results/s22",
+           "SIM_ARGS_LOG": str(tmp_path / "args.log"),
+           "MODE_LOG": str(tmp_path / "modes.log"), **extra}
+    return subprocess.run(["bash", str(DRIVER)], cwd=aios, env=env,
+                          capture_output=True, text=True, timeout=120)
+
+
+def harness_calls(tmp_path):
+    path = tmp_path / "args.log"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_the_functional_check_runs_the_six_cells_and_its_verdict(tmp_path):
+    aios = tree(tmp_path)
+    done = run(tmp_path, aios, STAGE="functional")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "FUNCTIONAL CHECK PASSED" in done.stdout
+    calls = harness_calls(tmp_path)
+    cells = [c for c in calls if "run_evaluation" in c]
+    assert len(cells) == 6
+    assert all("--no-judge" in c and "--trials 5" in c for c in cells)
+    methods = [c.split("--method ")[1].split()[0] for c in cells]
+    assert sorted(set(methods)) == ["lg_native_inhouse",
+                                    "lg_replicated_inhouse",
+                                    "lg_shared_inhouse"]
+    assert any("--functional" in c for c in calls)
+
+
+def test_a_failed_criterion_fails_the_functional_check(tmp_path):
+    aios = tree(tmp_path)
+    done = run(tmp_path, aios, STAGE="functional", SIM_FC="FAIL")
+    assert done.returncode == 1
+    assert "FUNCTIONAL CHECK FAILED" in done.stdout
+
+
+def test_the_cells_then_the_aios_cells_on_one_server(tmp_path):
+    aios = tree(tmp_path)
+    done = run(tmp_path, aios, STAGE="cells")
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = [c for c in harness_calls(tmp_path) if "run_evaluation" in c]
+    assert len(calls) == 12
+    assert all("--trials 30" in c and "--no-judge" in c for c in calls)
+    lg = [c for c in calls if "--method lg_" in c]
+    assert calls[:6] == lg
+    aios_methods = sorted(c.split("--method ")[1].split()[0]
+                          for c in calls[6:])
+    assert aios_methods == ["kernel_shared", "kernel_shared",
+                            "native_inhouse", "native_inhouse",
+                            "replicated_inhouse", "replicated_inhouse"]
+    assert "server and digests: 1 distinct over 12 files" in done.stdout
+    assert "SECOND RUNTIME CELLS DONE" in done.stdout
+
+
+def test_a_server_that_changed_between_the_runtimes_fails(tmp_path):
+    aios = tree(tmp_path)
+    done = run(tmp_path, aios, STAGE="cells", SIM_AIOS_VERSION="0.40.17")
+    assert done.returncode == 1
+    assert "SERVER OR DIGEST DIFFERS" in done.stdout
+
+
+def test_no_sandbox_stops_the_run(tmp_path):
+    aios = tree(tmp_path, sandbox=False)
+    done = run(tmp_path, aios, STAGE="functional",
+               SANDBOX_EXEC="no-such-sandbox-exec")
+    assert done.returncode == 1
+    assert "sandbox-exec is not available" in done.stderr
+    assert not harness_calls(tmp_path)
+
+
+def test_a_listening_kernel_stops_a_langgraph_cell(tmp_path):
+    aios = tree(tmp_path, port_used=True)
+    done = run(tmp_path, aios, STAGE="functional")
+    assert done.returncode == 1
+    assert "a LangGraph cell runs with no kernel" in done.stderr
+    assert not [c for c in harness_calls(tmp_path) if "run_evaluation" in c]
+
+
+@pytest.mark.parametrize("missing", ["TAG", "RUN_PREFIX", "OUTROOT"])
+def test_the_required_settings(tmp_path, missing):
+    aios = tree(tmp_path)
+    done = run(tmp_path, aios, STAGE="functional", **{missing: ""})
+    assert done.returncode == 1
+
+
+def test_heads_not_at_the_tag_stop_the_run(tmp_path):
+    aios = tree(tmp_path)
+    v2.executable(tmp_path / "bin" / "git", """#!/bin/bash
+case "$*" in
+    *rev-parse*HEAD*) echo bbb ;;
+    *rev-parse*) echo aaa ;;
+esac
+exit 0
+""")
+    done = run(tmp_path, aios, STAGE="functional")
+    assert done.returncode == 1
+    assert "is not at t22" in done.stderr
