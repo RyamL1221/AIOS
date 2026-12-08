@@ -193,6 +193,29 @@ def reply(messages: List[Dict[str, Any]],
         return json.dumps(amem_reply(user or prompt))
     if MEM0_EXTRACTION in prompt:
         return json.dumps(mem0_reply(user or prompt))
+    if isinstance(fmt, dict) and isinstance(fmt.get("properties"), dict):
+        fields = writer_reply(user, fmt["properties"])
+        if fields is not None:
+            return json.dumps(fields)
     if isinstance(fmt, dict) or fmt == "json":
         return "{}"
     return assistant_reply(messages)
+
+
+EMPTY = {"string": "", "array": [], "object": {}, "integer": 0,
+         "number": 0, "boolean": False}
+
+
+def writer_reply(user: str, properties: Dict[str, Any]) -> Optional[Dict]:
+    """A v1 writer's extraction (Subtask 22's LangGraph cells): its
+    input is the profile or task context as JSON; answer the schema's
+    fields from it, an empty value of the field's type for one it lacks.
+    None when the input is not a JSON object."""
+    try:
+        given = json.loads(user)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(given, dict):
+        return None
+    return {name: given.get(name, EMPTY.get(spec.get("type"), ""))
+            for name, spec in properties.items()}
