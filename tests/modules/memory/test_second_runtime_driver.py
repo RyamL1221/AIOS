@@ -182,3 +182,21 @@ def test_a_cell_run_again_gets_a_fresh_store_and_users(tmp_path):
     ids = [l.split("--run-id ")[1].split()[0] for l in runs]
     assert len(runs) == 3  # failed h0, then h0 and h2 again
     assert ids[0] != ids[1] and stores[0] != stores[1]
+
+
+def test_an_aios_cell_run_again_gets_a_new_prefix(tmp_path):
+    """The AIOS reference cells run under a prefix new for every launch
+    (known issue 36): a cell run again uses new stores and users."""
+    aios = tree(tmp_path)
+    extra = {"STAGE": "cells", "SIM_FAIL_METHOD": "native_inhouse",
+             "SIM_FAIL_ONCE": str(tmp_path / "failed-once")}
+    first = run(tmp_path, aios, **extra)
+    assert first.returncode == 1
+    import time
+    time.sleep(1.1)  # the prefix's clock is to the second
+    second = run(tmp_path, aios, **extra)
+    assert second.returncode == 0, second.stdout + second.stderr
+    runs = [l for l in harness_calls(tmp_path)
+            if "--method native_inhouse" in l]
+    ids = [l.split("--run-id ")[1].split()[0] for l in runs]
+    assert len(ids) == 3 and ids[0].split("-")[0] != ids[1].split("-")[0]
