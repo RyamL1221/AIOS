@@ -30,6 +30,9 @@ set -u
 AIOS="$(pwd)"
 CEREBRUM="$AIOS/../Cerebrum"
 "$AIOS/.venv/bin/python" "$AIOS/scripts/check_conflict_copies.py" || exit 1
+# Passed to the harness as every driver does (Subtask 20b, G6); a
+# LangGraph cell has no kernel: its sessions are the layer's.
+KERNEL_SESSIONS="${KERNEL_SESSIONS:-on}"
 STAGE="${STAGE:-functional}"
 case "$STAGE" in
     functional) TRIALS="${TRIALS:-5}" ;;
@@ -95,14 +98,15 @@ run_cell() {  # $1 = method, $2 = level, $3 = tree (functional|cells)
     # rows.
     local attempt; attempt=$(date +%Y%m%dT%H%M%S)-$$
     echo "$(date) start $name (attempt $attempt)"
-    (export AIOS_ROOT="$AIOS"
+    (unset LANGSMITH_TRACING LANGCHAIN_TRACING_V2
      export CEREBRUM_LANGGRAPH_SETTINGS="$SETTINGS"
      export CEREBRUM_LANGGRAPH_MEMORY_DIR="$CEREBRUM/.langgraph_memory/$RUN_PREFIX/$tree/h$level/$attempt"
      export CEREBRUM_LANGGRAPH_LOG_DIR="$LOGS"
      export CEREBRUM_LANGGRAPH_SANDBOX=on
-     unset LANGSMITH_TRACING LANGCHAIN_TRACING_V2
+     export AIOS_ROOT="$AIOS"
      cd "$CEREBRUM" && .venv/bin/python \
         -m benchmarks.shared_memory.run_evaluation \
+        --kernel-sessions "$KERNEL_SESSIONS" \
         --dataset "$DATASET" --trials "$TRIALS" --method "$method" \
         --assistant-model "qwen2.5:7b:ollama" --no-judge \
         --heterogeneity "$level" --schedule "$SCHEDULE" \
