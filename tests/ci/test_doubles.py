@@ -637,3 +637,44 @@ def test_an_unowned_ollama_skip_is_an_orphan(tmp_path):
             pass
     """
     assert run_pytest(tmp_path, body, "--orphan-skips").returncode == 1
+
+
+def test_a_writers_schema_request_is_answered_from_its_input():
+    """A v1 writer (Subtask 22's LangGraph cells run v1 on the stub)
+    sends its input, a profile or task context as JSON, with its
+    response format's schema; the stub answers the schema's fields from
+    the input, and an empty value of the field's type for a missing
+    one, so the writer's extraction validates."""
+    schema = {"type": "object", "properties": {
+        "user_name": {"type": "string"},
+        "preferred_tools": {"type": "array", "items": {"type": "string"}},
+        "preferred_language": {"type": "string"}}}
+    given = {"user_name": "Ada", "preferred_tools": ["vim"], "extra": 1}
+    messages = [{"role": "system", "content": "Extract the profile."},
+                {"role": "user", "content": json.dumps(given)}]
+    assert json.loads(scripted.reply(messages, schema)) == {
+        "user_name": "Ada", "preferred_tools": ["vim"],
+        "preferred_language": ""}
+    # Not JSON, or no schema: as before.
+    plain = [{"role": "user", "content": "hello"}]
+    assert scripted.reply(plain, schema) == "{}"
+    assert scripted.reply(messages, "json") == "{}"
+
+
+def test_backend_langgraph_selects_its_marked_tests(tmp_path):
+    """Subtask 22's LangGraph job: ``--backend langgraph`` runs the tests
+    marked for it and no other backend's."""
+    body = """
+        import pytest
+
+        @pytest.mark.backend("langgraph")
+        def test_cells():
+            pass
+
+        @pytest.mark.backend("inhouse")
+        def test_other():
+            pass
+    """
+    done = run_pytest(tmp_path, body, "--backend", "langgraph")
+    assert done.returncode == 0, done.stdout
+    assert "1 passed, 1 deselected" in done.stdout

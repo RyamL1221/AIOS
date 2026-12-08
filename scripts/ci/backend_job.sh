@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # One memory backend's CI job (docs/CI.md, Tier 1 and Tier 2).
 #
-#   bash scripts/ci/backend_job.sh inhouse|mem0|graphiti|amem
+#   bash scripts/ci/backend_job.sh inhouse|mem0|graphiti|amem|langgraph
+#
+# ``langgraph`` (Subtask 22, docs/SECOND_RUNTIME.md) is the library on
+# LangGraph, on the in-house store: its end-to-end test runs the three
+# LangGraph cells with no kernel (tests/ci/test_langgraph_e2e.py), and
+# Cerebrum's tests of the runtime run beside it.
 #
 # Runs, from the AIOS checkout, with the venvs built
 # (scripts/ci/setup_venvs.sh) and Cerebrum beside it:
@@ -21,7 +26,7 @@
 # results and kernel logs) is in $CI_OUT (default ci-out/<backend>).
 set -euo pipefail
 
-BACKEND="${1:?usage: backend_job.sh inhouse|mem0|graphiti|amem}"
+BACKEND="${1:?usage: backend_job.sh inhouse|mem0|graphiti|amem|langgraph}"
 AIOS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export CEREBRUM="${CEREBRUM:-$(dirname "$AIOS")/Cerebrum}"
 OUT="${CI_OUT:-$AIOS/ci-out/$BACKEND}"
@@ -30,7 +35,7 @@ export AIOS_CI_TIER="${AIOS_CI_TIER:-$([ "$MODEL_SERVER" = stub ] && echo 1 || e
 export AIOS_CI_MODEL="${AIOS_CI_MODEL:-qwen2.5:7b}"
 PY="$AIOS/.venv/bin/python"
 case "$BACKEND" in
-    inhouse|mem0|graphiti|amem) ;;
+    inhouse|mem0|graphiti|amem|langgraph) ;;
     *) echo "unknown backend $BACKEND" >&2; exit 1 ;;
 esac
 # It rewrites aios/config/config.yaml (ignored by git, so unrecoverable)
@@ -98,10 +103,15 @@ status=0
 # Cerebrum's tests of the backend's native locus need its service too
 # (Cerebrum tests/agents/test_native_<backend>.py): the same rule, one
 # passed and none skipped.
-CEREBRUM_TESTS="$CEREBRUM/tests/agents/test_native_$BACKEND.py"
-if [ -f "$CEREBRUM_TESTS" ]; then
+CEREBRUM_TESTS=("tests/agents/test_native_$BACKEND.py")
+[ "$BACKEND" = langgraph ] && CEREBRUM_TESTS=(
+    tests/agents/test_langgraph_runtime.py
+    tests/agents/test_second_runtime_analysis.py
+    tests/agents/test_writer_formats.py
+    tests/agents/test_assistant_chat_seam.py)
+if [ -f "$CEREBRUM/${CEREBRUM_TESTS[0]}" ]; then
     (cd "$CEREBRUM" && AIOS_ROOT="$AIOS" .venv/bin/python -m pytest \
-        "tests/agents/test_native_$BACKEND.py" -p no:cacheprovider -q -rs \
+        "${CEREBRUM_TESTS[@]}" -p no:cacheprovider -q -rs \
         --junitxml="$OUT/junit-cerebrum.xml") || status=$?
     "$PY" - "$OUT/junit-cerebrum.xml" <<'PYEOF' || status=1
 import sys
@@ -131,9 +141,15 @@ if [ "$MODEL_SERVER" = stub ]; then
         mem0) kind='"kind": "mem0"' ;;
         graphiti) kind='"kind": "graphiti:' ;;
         amem) kind='"kind": "amem"' ;;
+        langgraph) kind='"kind": "assistant"' ;;
     esac
     calls=$(grep -c "$kind" "$OUT/stub.jsonl" || true)
     echo "backend_job: $calls $BACKEND model call(s) reached the stub"
     [ "$calls" -gt 0 ] || status=1
+    if [ "$BACKEND" = langgraph ]; then  # and the store's embeddings
+        embeds=$(grep -c '"kind": "embed"' "$OUT/stub.jsonl" || true)
+        echo "backend_job: $embeds embedding call(s) reached the stub"
+        [ "$embeds" -gt 0 ] || status=1
+    fi
 fi
 exit "$status"
