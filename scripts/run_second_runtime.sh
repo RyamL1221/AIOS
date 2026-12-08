@@ -90,10 +90,14 @@ run_cell() {  # $1 = method, $2 = level, $3 = tree (functional|cells)
     local name="${tree}_${method}_h$level"
     cell_done "$file" && { echo "$(date) skip $name"; return 0; }
     no_kernel
-    echo "$(date) start $name"
+    # Each attempt at a cell its own store and run id (so its own users):
+    # a cell run again after a failure never reads the failed attempt's
+    # rows.
+    local attempt; attempt=$(date +%Y%m%dT%H%M%S)-$$
+    echo "$(date) start $name (attempt $attempt)"
     (export AIOS_ROOT="$AIOS"
      export CEREBRUM_LANGGRAPH_SETTINGS="$SETTINGS"
-     export CEREBRUM_LANGGRAPH_MEMORY_DIR="$CEREBRUM/.langgraph_memory/$RUN_PREFIX/$tree/h$level"
+     export CEREBRUM_LANGGRAPH_MEMORY_DIR="$CEREBRUM/.langgraph_memory/$RUN_PREFIX/$tree/h$level/$attempt"
      export CEREBRUM_LANGGRAPH_LOG_DIR="$LOGS"
      export CEREBRUM_LANGGRAPH_SANDBOX=on
      unset LANGSMITH_TRACING LANGCHAIN_TRACING_V2
@@ -102,7 +106,7 @@ run_cell() {  # $1 = method, $2 = level, $3 = tree (functional|cells)
         --dataset "$DATASET" --trials "$TRIALS" --method "$method" \
         --assistant-model "qwen2.5:7b:ollama" --no-judge \
         --heterogeneity "$level" --schedule "$SCHEDULE" \
-        --run-id "$RUN_PREFIX-$tree-$method-h$level" \
+        --run-id "$RUN_PREFIX-$tree-$method-h$level-$attempt" \
         --output "$cell" > "$LOGS/$name.log" 2>&1) || {
         echo "$(date) FAILED $name"; exit 1; }
     cell_done "$file" || { echo "$(date) INCOMPLETE $name"; exit 1; }
@@ -121,7 +125,7 @@ if [ "$STAGE" = functional ]; then
         done
     done
     analysis --functional --langgraph "$OUTROOT/functional" \
-        --november "$NOVEMBER" \
+        --november "$NOVEMBER" --users "$TRIALS" \
         --markdown "$OUTROOT/functional_check.md" \
         --json "$OUTROOT/functional_check.json" || exit 1
     if grep -q "FAIL" "$CEREBRUM/$OUTROOT/functional_check.md"; then
@@ -134,9 +138,11 @@ else
             run_cell "$method" "$level" cells
         done
     done
-    # The AIOS reference cells, the same tag and day.
+    # The AIOS reference cells, the same tag and day; a prefix new for
+    # every launch, so a cell run again uses new stores and users (known
+    # issue 36).
     BACKEND=inhouse LEVELS="$LEVELS" JUDGE=none TAG="$TAG" \
-        TRIALS="$TRIALS" RUN_PREFIX="${RUN_PREFIX}a" \
+        TRIALS="$TRIALS" RUN_PREFIX="${RUN_PREFIX}a$(date +%H%M%S)" \
         OUTROOT="$OUTROOT/aios" bash scripts/run_pilot_v1_graphiti.sh \
         || { echo "$(date) AIOS CELLS FAILED"; exit 1; }
     # One server version and one set of digests over every file.
@@ -159,7 +165,8 @@ sys.exit(0 if len(seen) == 1 else 1)
 PYEOF
         echo "$(date) SERVER OR DIGEST DIFFERS"; exit 1; }
     analysis --langgraph "$OUTROOT/cells" --aios "$OUTROOT/aios" \
-        --november "$NOVEMBER" --markdown "$OUTROOT/report.md" \
+        --november "$NOVEMBER" --users "$TRIALS" \
+        --markdown "$OUTROOT/report.md" \
         --json "$OUTROOT/report.json" || exit 1
     echo "$(date) SECOND RUNTIME CELLS DONE"
 fi
