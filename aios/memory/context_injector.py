@@ -5,7 +5,6 @@ Retrieves relevant memories from the configured memory provider and
 prepends them as a system message to the LLM query's message list,
 enabling personalized agent responses based on prior interactions.
 """
-import dataclasses
 import logging
 from typing import TYPE_CHECKING, Optional
 
@@ -15,6 +14,11 @@ from aios.memory.pipeline.facade import (
     MemoryPipeline,
     latest_user_message,
     serialize_messages,
+)
+from aios.memory.pipeline.host import (
+    CONSUMER_CONFIG_KEYS,
+    consumer_pipeline,
+    honors_consumer_config,
 )
 from aios.memory.pipeline.formatter import (
     Formatter,
@@ -151,9 +155,7 @@ class ContextInjector:
             # ablation consumer_config: honor (docs/ABLATION.md).
             pipeline = self.memory_manager.memory_pipeline()
             k, max_tokens = self.max_memories, self.max_tokens
-            applied = bool(consumer_config) and (
-                pipeline.settings.ablation.honors_consumer_config
-            )
+            applied = honors_consumer_config(pipeline, consumer_config)
             if applied:
                 pipeline, k, max_tokens = self._consumer_pipeline(
                     pipeline, consumer_config, k, max_tokens
@@ -242,43 +244,10 @@ class ContextInjector:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    # What a consumer's retrieval config may set, and the setting each
-    # replaces (as a replicated V4 consumer's own pipeline does).
-    CONSUMER_CONFIG_KEYS = (
-        "k", "relevance_threshold", "max_memory_tokens",
-    )
-
-    def _consumer_pipeline(self, pipeline, consumer_config: dict,
-                           k: int, max_tokens: int):
-        """The pipeline, k and token budget a consumer's own retrieval
-        config gives, as a replicated agent built with that config
-        would run (``dataclasses.replace`` of the settings, the
-        kernel's barrier, resolver, tombstones and quota kept). An
-        unknown key raises ``ValueError``."""
-        unknown = set(consumer_config) - set(self.CONSUMER_CONFIG_KEYS)
-        if unknown:
-            raise ValueError(
-                f"consumer retrieval config: unknown keys {sorted(unknown)}"
-            )
-        changes = {}
-        if consumer_config.get("k") is not None:
-            k = int(consumer_config["k"])
-            changes["max_injected_memories"] = k
-        if consumer_config.get("relevance_threshold") is not None:
-            changes["relevance_threshold"] = float(
-                consumer_config["relevance_threshold"]
-            )
-        if consumer_config.get("max_memory_tokens") is not None:
-            max_tokens = int(consumer_config["max_memory_tokens"])
-            changes["max_memory_tokens"] = max_tokens
-        settings = dataclasses.replace(pipeline.settings, **changes)
-        own = MemoryPipeline(
-            pipeline.provider, settings,
-            barrier=pipeline.barrier, resolver=pipeline.resolver,
-            tombstones=pipeline.tombstones, usage_tag=pipeline.usage_tag,
-            quota=pipeline.quota,
-        )
-        return own, k, max_tokens
+    # What a consumer's retrieval config may set, and the pipeline it
+    # gives: the library's (``MemoryHost``'s module, Subtask 22).
+    CONSUMER_CONFIG_KEYS = CONSUMER_CONFIG_KEYS
+    _consumer_pipeline = staticmethod(consumer_pipeline)
 
     # The library's helpers, kept under their old names.
     _extract_latest_user_message = staticmethod(latest_user_message)

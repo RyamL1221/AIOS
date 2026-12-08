@@ -1,8 +1,9 @@
 """Gives a fake memory manager the real kernel retrieval path."""
 from aios.memory.manager import MemoryManager
+from aios.memory.pipeline.host import MemoryHost
 
 
-class KernelRetrievalDouble:
+class KernelRetrievalDouble(MemoryHost):
     """Base for fake managers that only fake the registry or provider.
 
     ``ContextInjector`` swallows exceptions, so a fake without
@@ -11,6 +12,16 @@ class KernelRetrievalDouble:
     """
 
     relevance_threshold = 0.0
+    # The kernel's logger, usage tag and SDK responses (the rules are
+    # the library's MemoryHost, Subtask 22).
+    logger = MemoryManager.logger
+    usage_tag = MemoryManager.__dict__["usage_tag"]
+    _respond = staticmethod(MemoryManager._respond)
+    _forget_memory = MemoryManager._forget_memory
+    # Plain attributes, as before the host: fakes set them or define
+    # their own properties.
+    known_user_ids = None
+    latest_user_id = None
     retrieve_for_agent = MemoryManager.retrieve_for_agent
     memory_pipeline = MemoryManager.memory_pipeline
     pipeline_settings = MemoryManager.pipeline_settings

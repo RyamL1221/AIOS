@@ -627,10 +627,7 @@ def honored_session(session_token):
     manager = active_components.get("memory")
     if manager is None or not session_token:
         return session_token
-    ablation = getattr(manager, "ablation", None)
-    if ablation is not None and not ablation.binds_identity:
-        return None
-    return session_token
+    return manager.honored_session(session_token)
 
 
 def bind_memory_request(query, session_token):
@@ -643,7 +640,7 @@ def bind_memory_request(query, session_token):
     manager = active_components.get("memory")
     if manager is None:
         raise UnknownSession(session_token)
-    return manager.bind_session(query, session_token)
+    return manager.bind_request(query, session_token)
 
 
 def accept_memory_request(agent_name, query, session_token=None):
@@ -664,27 +661,28 @@ def bind_chat_request(request, query):
     snapshot taken now, when the kernel accepts it (Subtask 18). Raises
     ``UnknownSession``."""
     manager = active_components.get("memory")
-    user_id = request.user_id
-    session_token = honored_session(request.session_token)
-    if session_token:
-        if manager is None:
-            raise UnknownSession(session_token)
-        user_id, overridden = manager.bind_chat_user(
-            user_id, session_token
-        )
+    if manager is None:
+        if honored_session(request.session_token):
+            raise UnknownSession(request.session_token)
+        if request.session_token:
+            query._request_session_token = request.session_token
+        if request.user_id:
+            query._request_user_id = request.user_id
+        return
+    # The library's acceptance of a chat (MemoryHost.accept_chat): the
+    # session's user, the claim it overrode, the barrier snapshot taken
+    # now, and the key the stored turn counts to in the write quota (the
+    # token as sent, under identity: claim too; Subtask 20b, G21).
+    user_id, overridden, snapshot, quota_key = manager.accept_chat(
+        request.user_id, request.agent_name, request.session_token
+    )
+    if manager.honored_session(request.session_token):
         query._identity_overridden = overridden
-    if request.session_token:
-        # The chat's conversation turn counts in this session's write
-        # quota bucket, as the session's other writes do (Subtask 20b,
-        # G21): under identity: claim too, where the token is not
-        # checked but still keys the bucket.
-        query._request_session_token = request.session_token
+    if quota_key:
+        query._request_session_token = quota_key
     if user_id:
         query._request_user_id = user_id
-    if manager is not None:
-        query._barrier_snapshot = manager.arrival_snapshot(
-            user_id, agent_name=request.agent_name
-        )
+    query._barrier_snapshot = snapshot
 
 
 @app.get("/memory/audit")
@@ -723,10 +721,9 @@ async def get_memory_cost(user_id: str, wait: float = 5.0):
     manager = active_components.get("memory")
     barrier_wait = None
     if manager is not None:  # usage is tagged with canonical ids
-        user_id = manager.canonical_user_id(user_id)
-        barrier_wait = (
-            await off_loop(manager.await_writes, user_id)
-        ).name
+        user_id, barrier_wait = await off_loop(
+            manager.cost_user, user_id
+        )
     records = await off_loop(
         backend_usage.ACCUMULATOR.take, user_id, wait
     )
