@@ -75,6 +75,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
+| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 (decisions, pre-registered rule) written 2026-12-08; awaiting review |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
@@ -4965,6 +4966,43 @@ it is green. Done the same day:
 - `backup_records.sh`: `neurips-records-20261207-194202.tar.gz`, 381
   MB, SHA-256 `e66cbd5ffa4083abfcac5dd0671103117825951e41837e3af815c3b5d584fb2a`,
   11,893 files scanned, none holding a key.
+
+### Subtask 21
+
+The external benchmark: LongMemEval's histories and questions, split
+across three writer agents, answered through the three loci
+(`EXTERNAL_BENCHMARK.md`).
+
+**Step 1, decisions** (2026-12-08, doc only; AIOS `de7e9aa`, Cerebrum
+`3d64dbf`; free disk at the start 23 GiB).
+`EXTERNAL_BENCHMARK.md`, "Decisions (Subtask 21, step 1)":
+- the source re-read: the cleaned S file at Hub revision `98d7416c…`,
+  SHA-256 `d6f21ea9…`, MIT (code and data); the derived records of the
+  chosen questions to be committed with the licence notice, the 277 MB
+  source fetched and checked, not committed;
+- the decisions table (20 rows): 120 questions of four types by the
+  spec's seeded shuffle, user turns only cut at 300 words, the file's
+  order over v2's three writers, one memory type, v1's settings with
+  supersession off, the H = 2 schedule stratified by type (the pilot's
+  30-row design per 30 questions), V5's payload as the turn in JSON,
+  eight cells (six of the ruling, `no_memory`, a single-writer check);
+- the judge: LongMemEval's prompts, decoding and parse verbatim on our
+  Azure `gpt-4o-2024-11-20` (theirs is `gpt-4o-2024-08-06`; ours
+  serves 2024-11-20), with `gpt-5.4` and Claude Sonnet 5.5 beside it
+  on the rule's four cells; at most $3.77 (120 questions) or $6.60
+  (210), under the spec's $8.40;
+- the rule in `PILOT.md`'s form: SUPPORTED, NOT SUPPORTED or MIXED, on
+  the H = 0 tie (block identity and the paired accuracy interval),
+  kernel − replicated at H = 2 of at least +0.05 with its exact
+  conditional interval above 0, the kernel's leak rate 0 and its
+  evidence-lost rate below replicated's;
+- power: at the effect the schedule's mechanism predicts (about +0.10)
+  120 questions give the rule about 0.58; proposed for the user's
+  decision, 210 (all 30 single-session-preference, 60 of each other
+  type), about 0.86;
+- the functional check (FC1 to FC13), the procedure, the claims; and
+  the spec's passages that read the H = 0 tie on answer identity,
+  corrected in place (known issue 24).
 
 ### Subtask 22
 
