@@ -155,3 +155,89 @@ def test_archive_refuses_a_log_holding_a_key(tmp_path):
     assert "ARCHIVE REFUSED" in result.stdout
     assert v2.KEY not in result.stdout + result.stderr
     assert not (tmp_path / "artifacts" / "run1").exists()
+
+
+def _run(tmp_path, aios, **extra):
+    env = {**{k: v for k, v in os.environ.items()
+              if k not in ("BACKEND", "JUDGE", "TAG")},
+           "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+           "MODELS": "qwen", "TRIALS": "1", "RUN_PREFIX": "t1",
+           "OUTROOT": "results/sim",
+           "MODE_LOG": str(tmp_path / "modes.log"),
+           "SIM_ARGS_LOG": str(tmp_path / "args.log"), **extra}
+    return subprocess.run(["bash", str(DRIVER)], cwd=aios, env=env,
+                          capture_output=True, text=True, timeout=120)
+
+
+def _cells(tmp_path):
+    root = tmp_path / "Cerebrum" / "results" / "sim" / "qwen"
+    return sorted(f"{phase.name}/{cell.name}"
+                  for phase in root.iterdir() if phase.name != "logs"
+                  for cell in phase.iterdir())
+
+
+def test_backend_inhouse_runs_the_inhouse_cells(tmp_path):
+    """``BACKEND=inhouse`` (Subtask 22: the H = 2 pair before and after
+    the library move, and the AIOS reference cells) runs kernel_shared
+    on an in-house kernel and the replicated and native in-house
+    methods on an in-house kernel with memory off."""
+    aios = v2.tree(tmp_path)
+    v2.executable(aios / ".venv" / "bin" / "python", RECORDING)
+    result = _run(tmp_path, aios, BACKEND="inhouse", LEVELS="2")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _cells(tmp_path) == ["agent_inh/h2_native_inhouse",
+                                "agent_inh/h2_replicated_inhouse",
+                                "kinh/h2_kernel_shared"]
+    calls = (tmp_path / "modes.log").read_text().splitlines()
+    assert calls and all("--provider in-house" in c for c in calls), calls
+    assert "kernel_memory_ops=0" in result.stdout
+
+
+def test_judge_none_runs_the_cells_without_the_judge(tmp_path):
+    """``JUDGE=none`` passes ``--no-judge`` and no judge model."""
+    aios = v2.tree(tmp_path)
+    v2.executable(aios / ".venv" / "bin" / "python", RECORDING)
+    result = _run(tmp_path, aios, BACKEND="inhouse", LEVELS="0",
+                  JUDGE="none", METHODS="kernel_shared")
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = (tmp_path / "args.log").read_text().splitlines()
+    assert args and all("--no-judge" in a for a in args), args
+    assert not any("--judge-model" in a for a in args), args
+
+
+def test_the_default_judge_is_still_the_greedy_judge(tmp_path):
+    aios = v2.tree(tmp_path)
+    v2.executable(aios / ".venv" / "bin" / "python", RECORDING)
+    result = _run(tmp_path, aios, BACKEND="inhouse", LEVELS="0",
+                  METHODS="kernel_shared")
+    assert result.returncode == 0, result.stdout + result.stderr
+    args = (tmp_path / "args.log").read_text().splitlines()
+    assert args and all("--judge-model gpt-5.4:azure" in a
+                        for a in args), args
+
+
+# A git whose tag and HEAD differ: HEAD is $SIM_HEAD, the tag $SIM_TAG.
+TAGGED_GIT = """#!/bin/bash
+case "$*" in
+    *rev-parse*HEAD*) echo "$SIM_HEAD" ;;
+    *rev-parse*) echo "$SIM_TAG" ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.parametrize("head, code", [("aaa111", 0), ("bbb222", 1)],
+                         ids=["at_tag", "not_at_tag"])
+def test_tag_requires_both_heads_at_the_tag(tmp_path, head, code):
+    """``TAG`` (Subtask 22's frozen ``neurips-subtask-22-code``): the
+    driver runs only when both repos' HEAD is the tag's commit."""
+    aios = v2.tree(tmp_path)
+    v2.executable(aios / ".venv" / "bin" / "python", RECORDING)
+    v2.executable(tmp_path / "bin" / "git", TAGGED_GIT)
+    result = _run(tmp_path, aios, BACKEND="inhouse", LEVELS="0",
+                  METHODS="kernel_shared", TAG="t22",
+                  SIM_HEAD=head, SIM_TAG="aaa111")
+    assert result.returncode == code, result.stdout + result.stderr
+    if code:
+        assert "is not at t22" in result.stderr
+        assert not (tmp_path / "args.log").exists()

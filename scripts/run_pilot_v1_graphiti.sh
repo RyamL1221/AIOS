@@ -2,7 +2,10 @@
 # Subtask 16: the pilot_v1 smoke on Graphiti (docs/GRAPHITI_BACKEND.md),
 # the locus pattern of the Subtask 11 pilot (docs/PILOT.md) on a third
 # backend; BACKEND=amem (Subtask 17, docs/AMEM_BACKEND.md;
-# scripts/run_pilot_v1_amem.sh) runs it on A-MEM. For each model:
+# scripts/run_pilot_v1_amem.sh) runs it on A-MEM, and BACKEND=inhouse
+# (Subtask 22, docs/SECOND_RUNTIME.md) on the in-house backend (phases
+# kinh and agent_inh, methods replicated_inhouse and native_inhouse).
+# For each model:
 #   phase kgra:      Graphiti, kernel memory on: kernel_shared
 #   phase agent_gra: a Graphiti kernel with memory off: replicated_graphiti,
 #                    native_graphiti; 0 kernel memory ops checked
@@ -27,6 +30,10 @@
 # refuses the copy when a file holds a configured key value: then the
 # driver fails and nothing is copied (Subtask 17). The archived driver
 # log ends before the archive's own lines.
+# JUDGE=none runs the cells with --no-judge (Subtask 22's judge-free
+# cells); by default the greedy judge, as above.
+# TAG, when set, is a frozen tag both repos' HEAD must be at (Subtask
+# 22's neurips-subtask-22-code), besides having no tracked change.
 # Run from the AIOS repo, detached, the driver's log in OUTROOT:
 #   OUT=results/pilot_v1_graphiti; mkdir -p ../Cerebrum/$OUT
 #   RUN_PREFIX=pg16 OUTROOT=$OUT ARCHIVE=../repo-artifacts/Cerebrum/pilot_v1_graphiti nohup bash scripts/run_pilot_v1_graphiti.sh > ../Cerebrum/$OUT/driver.log 2>&1 &
@@ -51,15 +58,24 @@ LOGS="$CEREBRUM/$OUTROOT/logs"
 DATASET="pilot_v1"
 SCHEDULE="benchmarks/shared_memory/data/pilot_v1_schedule.json"
 TRIALS="${TRIALS:-30}"
-JUDGE="gpt-5.4:azure"
+JUDGE="${JUDGE:-gpt-5.4:azure}"
+if [ "$JUDGE" = none ]; then
+    JUDGE_ARGS=(--no-judge)
+else
+    JUDGE_ARGS=(--judge-model "$JUDGE")
+fi
 MODELS="${MODELS:-qwen}"
 LEVELS="${LEVELS:-0 2}"
 BACKEND="${BACKEND:-graphiti}"
 case "$BACKEND" in  # the kernel phase and the agent phase
     graphiti) KPHASE=kgra; APHASE=agent_gra ;;
     amem) KPHASE=kamem; APHASE=agent_amem ;;
-    *) echo "BACKEND must be graphiti or amem" >&2; exit 1 ;;
+    inhouse) KPHASE=kinh; APHASE=agent_inh ;;
+    *) echo "BACKEND must be graphiti, amem or inhouse" >&2; exit 1 ;;
 esac
+# The provider's name in the config; the methods' suffix is BACKEND.
+PROVIDER="$BACKEND"
+[ "$BACKEND" = inhouse ] && PROVIDER="in-house"
 MEMORY_OPS='add_memory: agent=|retrieve_memory result|Injection pipeline|Stored conversation memory|Injected [0-9]+ memories|MEMORY QUERY RECEIVED|forget_memory: agent=|list_memory: agent='
 KERNEL=""
 
@@ -70,6 +86,14 @@ clean() {  # $1 = repo: prints HEAD, or fails on tracked changes
 }
 HARNESS_COMMIT=$(clean "$CEREBRUM") || exit 1
 KERNEL_COMMIT=$(clean "$AIOS") || exit 1
+if [ -n "${TAG:-}" ]; then  # a frozen run: both HEADs at the tag
+    for repo in "$CEREBRUM" "$AIOS"; do
+        tagged=$(git -C "$repo" rev-parse "$TAG^{commit}" 2>/dev/null) || {
+            echo "no $TAG tag in $repo" >&2; exit 1; }
+        [ "$(git -C "$repo" rev-parse HEAD)" = "$tagged" ] || {
+            echo "$repo is not at $TAG" >&2; exit 1; }
+    done
+fi
 
 SAVED="$(mktemp)"
 cp "$CONFIG" "$SAVED"
@@ -134,7 +158,7 @@ run_cell() {  # $1 = model, $2 = phase, $3 = method, $4 = level, [$5 = provider]
         --kernel-sessions "$KERNEL_SESSIONS" \
         --dataset "$DATASET" --trials "$TRIALS" --method "$method" \
         ${check[@]+"${check[@]}"} --assistant-model "$(assistant_of "$model")" \
-        --judge-model "$JUDGE" --heterogeneity "$level" \
+        "${JUDGE_ARGS[@]}" --heterogeneity "$level" \
         --schedule "$SCHEDULE" \
         --run-id "$RUN_PREFIX-$model-$phase-$method-h$level" \
         --output "$cell" > "$LOGS/$name.log" 2>&1) || {
@@ -157,9 +181,9 @@ phase_needed() {  # model phase methods...: true if a cell is unfinished
 for model in $MODELS; do
     for phase in ${PHASES:-$KPHASE $APHASE}; do
         case $phase in
-            "$KPHASE") mode --provider "$BACKEND" --kernel-memory on
-                  provider=$BACKEND; methods="kernel_shared" ;;
-            "$APHASE") mode --provider "$BACKEND" --kernel-memory off
+            "$KPHASE") mode --provider "$PROVIDER" --kernel-memory on
+                  provider=$PROVIDER; methods="kernel_shared" ;;
+            "$APHASE") mode --provider "$PROVIDER" --kernel-memory off
                   provider=""
                   methods="replicated_$BACKEND native_$BACKEND" ;;
             *) echo "unknown phase $phase" >&2; exit 1 ;;
