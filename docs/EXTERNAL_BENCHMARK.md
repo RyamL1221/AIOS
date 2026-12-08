@@ -1615,6 +1615,66 @@ evidence did not reach the block.
 Nothing else about the design changes after the calibration without
 the user's word.
 
+### Before the calibration: the schedule's values (step 2)
+
+Recorded on 2026-12-08 from the committed schedule (Cerebrum
+`benchmarks/shared_memory/data/lme_v1_schedule.json`, SHA-256
+`e1ddb537…`, generator `lme_schedule.py`, seed 20261208) and the
+derived file (`MANIFEST.json`: `07aac111…`), before the calibration
+runs.
+
+**s = 33 / 210 = 0.157.** The questions whose evidence the schedule
+hides from replicated and not from the kernel, definite losses only;
+53 / 210 (0.252) counting a V4 consumer as losing it. By type
+(kernel keeps, replicated loses): single-session-user 12 of 60,
+single-session-preference 5 of 30, knowledge-update 9 of 60,
+multi-session 7 of 60.
+
+**This corrects step 1's power statement.** Step 1 took the share of
+questions that move as 0.2 to 0.3; that range was computed over the
+single-writer questions (here 24 of 124, 0.19; 35, 0.28, with V4
+consumers). Over all 210 the share is lower: a multi-writer question
+whose writers are not all hidden keeps some evidence in replicated
+too. With s = 0.157 and step 1's assumed gain of 0.45 the gap is
+0.071, and the rule's power at 210 is 0.60 (240: 0.67), not 0.86;
+at a gain of 0.60 it is 0.82 (0.87); at 0.35, 0.42 (0.48); at 0.25,
+the threshold, 0.24 (0.28) (computed with `lme_analysis.power`,
+p₀₁ = 0.06). The calibration's recomputation (above) uses s = 0.157.
+
+**The other predictions at H = 2** (scored; extension in brackets):
+the evidence lost in every locus in 26 of 210 (3 of 30); lost in
+replicated in 59 (6), and possibly in 20 more through a V4 consumer
+(3); native leaks in 21 (3), 0.10; a V5 writer in 63 (9). Per
+question in the schedule's `h2_prediction`.
+
+**Single-writer questions: 124, not 123.** By the writers of the
+flagged user turns (what the evidence-lost measure reads) 124 of the
+210 have one writer (32, 54 and 38 by writer); step 2's earlier count
+(123; 32, 53, 38) was by evidence session, and one knowledge-update
+question has an evidence session with no flagged user turn.
+
+**The functional check's 8 questions** (the schedule's order, first
+covering every variant on a writer and on the consumer): trials 0, 1
+(single-session-user 19b5f2b3, 8e9d538c), 60, 61
+(single-session-preference caf03d32, b0479f84), 92, 93
+(knowledge-update 0ddfec37, 4b24c848), 150, 168 (multi-session
+3c1045c8, c18a7dc8).
+
+**How the code reads the decisions** (Cerebrum `lme_run.py`,
+`lme_judge.py`, `lme_analysis.py`; AIOS `scripts/run_lme_v1.sh`):
+- the kernel's reply now names the model that served it
+  (`served_model`, for FC12), and an `llms` entry may carry
+  `max_tokens` (their judge's 10; `/query` drops `max_new_tokens`);
+- the judges' caps: the primary their 10 tokens; `gpt-5.4` 2,048
+  (its reasoning); Claude 1,024, thinking as our second judge's;
+- the judge window runs on a kernel with memory off, and a label is
+  refused if the kernel injected a block into its prompt;
+- FC5's prompt clause is read on Ollama's prompt token count beside
+  the block's bytes: the kernel builds the kernel cell's prompt
+  inside the kernel and does not return it;
+- each cell runs on a fresh kernel with a store directory of its own
+  per attempt (`set_memory_mode.py --inhouse-path`).
+
 ### Extension (R3)
 
 Pre-registered now. If, and only if, the 210-question outcome is
