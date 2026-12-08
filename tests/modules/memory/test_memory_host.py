@@ -396,3 +396,43 @@ def test_the_kernels_syscall_path_stamps_and_serves_through_the_host():
     manager.stamp_syscall(syscall)
     reply = manager.address_request(syscall)
     assert reply.success and seen == ["stamp_request", "serve_request"]
+
+
+# -- Mutation survivors pinned (rule 6) --------------------------------
+
+def test_a_background_write_is_stamped_before_its_thread_starts(
+        monkeypatch):
+    """H05: the thread cannot serve the write before its stamp."""
+    h = host()
+    w = write("alice")
+    at_start = []
+
+    class Recording(threading.Thread):
+        def start(self):
+            at_start.append(w.barrier_seq)
+            super().start()
+    monkeypatch.setattr(host_module.threading, "Thread", Recording)
+    write_in_background(h.stamp_request, h.serve_request,
+                        lambda req: None, w).join(5)
+    assert at_start and at_start[0] > 0
+
+
+def test_a_bound_write_naming_a_user_is_rewritten_too():
+    """H13: a write's ``params.user_id``, when it names one, becomes the
+    session's user, as its ``metadata.user_id`` does."""
+    h = host()
+    token = h.open_session("alice")
+    w = write("bob")
+    w.query.params["user_id"] = "bob"
+    h.bind_request(w.query, token)
+    assert w.query.params["user_id"] == "alice"
+
+
+def test_an_alias_of_the_sessions_user_is_no_override_in_a_chat():
+    """H14: the claim is canonicalized before it is compared."""
+    h = host(identity={"casefold": True,
+                       "email_domains": ["users.example"]})
+    token = h.open_session("alice")
+    user, overridden, _, _ = h.accept_chat("Alice@users.example",
+                                           "assistant", token)
+    assert (user, overridden) == ("alice", None)

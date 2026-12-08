@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "langgraph_settings.py"
 CONFIG = """\
 llms:
-  context_window: 16384
+  context_window: 8192
   models:
     - name: "qwen2.5:7b"
       backend: "ollama"
@@ -42,6 +42,8 @@ memory:
     user_id: "default"
   gate_policy:
     mode: "none"
+  ablate:
+    budget: "off"
 """
 
 
@@ -66,7 +68,9 @@ def test_the_settings_are_the_kernels_block_after_the_cells_switches(
                                   "email_domains": ["users.example"]}
     assert "mem0" not in memory and "gate_policy" not in memory
     assert settings["ollama_base_url"] == "http://localhost:11434"
-    assert settings["num_ctx"] == 16384
+    # The config's own context window and ablation switches (L01, L02).
+    assert settings["num_ctx"] == 8192
+    assert memory["ablate"]["budget"] == "off"
     # Every key kept is the switched config's own value.
     switched = tmp_path / "switched.yaml"
     switched.write_text(CONFIG)
