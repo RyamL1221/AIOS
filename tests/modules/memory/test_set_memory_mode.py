@@ -181,3 +181,17 @@ def test_write_quota_sets_only_its_enabled_line(tmp_path, value, enabled):
     changed = [line for line in changed_lines(original, text)
                if not line.startswith(MODE_KEYS)]
     assert changed == ([] if not enabled else ["    enabled: false"])
+
+
+def test_inhouse_path_sets_only_that_line(tmp_path):
+    """Subtask 21: each LongMemEval kernel cell gets a store directory
+    of its own (``memory.chroma_inhouse.path``)."""
+    before = EXAMPLE.read_text()
+    base = run(tmp_path)
+    after = run(tmp_path, "--inhouse-path", "/tmp/x y/store")
+    assert changed_lines(base, after) == [
+        '    path: ".aios_state/chroma_inhouse"']
+    assert '    path: "/tmp/x y/store"' in after.split("\n")
+    memory = yaml.safe_load(after)["memory"]
+    assert memory["chroma_inhouse"]["path"] == "/tmp/x y/store"
+    assert memory["mem0"] == yaml.safe_load(before)["memory"]["mem0"]

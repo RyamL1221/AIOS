@@ -224,3 +224,6 @@ Cerebrum/*
 
 # CI jobs' output (scripts/ci/backend_job.sh, docs/CI.md)
 ci-out/
+
+# Subtask 21: the LongMemEval cells' stores (scripts/run_lme_v1.sh)
+.lme_stores/

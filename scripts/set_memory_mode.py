@@ -35,6 +35,7 @@ the full kernel's; ``--ablate none`` is the full kernel.
 Run drivers call it between runs, never during one.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -194,6 +195,24 @@ def set_write_quota(text: str, enabled: bool) -> str:
     return text
 
 
+def set_inhouse_path(text: str, path: str) -> str:
+    """Set ``memory.chroma_inhouse.path``, the kernel's in-house store
+    directory (Subtask 21: a fresh one per LongMemEval kernel cell)."""
+    match = re.search(r"^  chroma_inhouse:\n((?:    .*\n|[ \t]*#.*\n)*)",
+                      text, flags=re.M)
+    if not match:
+        raise SystemExit("no memory.chroma_inhouse block")
+    block, count = re.subn(
+        r'^(    path: )("[^"]*")([ \t]*)(#.*)?$',
+        _keep_column(json.dumps(path)), match.group(1), flags=re.M,
+    )
+    if count != 1:
+        raise SystemExit(f"expected one chroma_inhouse path, got {count}")
+    text = text[:match.start(1)] + block + text[match.end(1):]
+    assert yaml.safe_load(text)["memory"]["chroma_inhouse"]["path"] == path
+    return text
+
+
 def _yaml_value(value) -> str:
     if value is None:
         return "null"
@@ -260,6 +279,8 @@ def main(argv=None) -> None:
     parser.add_argument("--budget", type=int)
     parser.add_argument("--supersession", choices=["off", "exclude"])
     parser.add_argument("--write-quota", choices=["on", "off"])
+    parser.add_argument("--inhouse-path",
+                        help="memory.chroma_inhouse.path (Subtask 21)")
     parser.add_argument(
         "--ablate", action="append",
         help="'none', or SWITCH[=VALUE], repeatable; switches: "
@@ -282,6 +303,8 @@ def main(argv=None) -> None:
         text = set_write_quota(text, args.write_quota == "on")
     if args.ablate:
         text = set_ablation(text, ablation_switches(args.ablate))
+    if args.inhouse_path:
+        text = set_inhouse_path(text, args.inhouse_path)
     with open(args.config, "w") as handle:
         handle.write(text)
 
