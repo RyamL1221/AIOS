@@ -2074,3 +2074,113 @@ a session), R03 (a discarded trial's extra call), G02. Unpinned: Y13
 (the cost read's record kinds; in-house has no backend LLM calls),
 C03 (the cell's refusal of an unarmed sandbox; FC6 reads the probe),
 C04 (closing the session after a trial).
+
+## Result (Subtask 22, step 4)
+
+The rule above is unchanged; this section reports the run. Code at the
+frozen tag `neurips-subtask-22-code` (AIOS `bbb305f`, Cerebrum
+`ae7c244`), Ollama 0.40.16, one server version and one set of model
+digests over all 12 results files (the driver's check).
+
+**The functional check** passed FC1 to FC11 on its first attempt
+(2026-12-07, 22:59 to 23:10 EST; `repo-artifacts/Cerebrum/s22_functional/`).
+
+**The six LangGraph cells and the six re-run AIOS cells** ran
+2026-12-07 23:10 to 2026-12-08 02:02 EST, 360 trials, none failed and
+none run again (`repo-artifacts/Cerebrum/s22_cells/`; the report is
+`report.md` and `report.json` there).
+
+**Outcome: REPRODUCED**, on both dimensions. Keyword score, shared −
+replicated, LangGraph, mean [95% CI], n = 30 paired users:
+
+| Dimension | H = 0 | H = 2 | H2 − H0 |
+|---|---|---|---|
+| Profile | +0.00 [+0.00, +0.00] | +0.53 [+0.05, +1.02] | +0.53 [+0.05, +1.02] |
+| Integration | +0.00 [+0.00, +0.00] | +0.73 [+0.27, +1.19] | +0.73 [+0.27, +1.19] |
+
+(a) holds (every user's H = 0 score is equal in the two loci, so the
+interval is a point); (b) and (c) hold on Profile and on Integration;
+(d) holds: the shared layer leaked in none of its 60 trials, and its
+`memories_missing` rate at H = 2 is 0.53 against replicated's 0.87.
+The Profile interval starts at +0.05: that dimension passes by a
+small margin, and the outcome rests on Integration as much as it did
+in AIOS.
+
+**Beside it** (reported, not part of the outcome):
+- The AIOS cells re-run the same day, kernel − replicated: H = 0
+  +0.07 [−0.07, +0.20] on both; H = 2 Profile +0.57 [−0.12, +1.26],
+  Integration +0.77 [+0.21, +1.33]; DiD Profile +0.50 [−0.16, +1.16],
+  Integration +0.70 [+0.16, +1.24]. The rule would say REPRODUCED,
+  through Integration only, as of the November cells (history: H = 2
+  Integration +0.80 [+0.25, +1.35]).
+- The LangGraph gap minus the AIOS gap, per user: H = 0 −0.07
+  [−0.20, +0.07], H = 2 −0.03 [−0.48, +0.41] (Profile) and −0.03
+  [−0.49, +0.42] (Integration). Not tested.
+- Shared − native (LangGraph): H = 2 Profile +0.77 [+0.29, +1.24],
+  Integration +0.87 [+0.42, +1.31]; H = 0 +0.23 [−0.38, +0.85] on
+  both; DiD intervals include 0.
+- H = 0 blocks byte-identical between shared and replicated: 30 of 30.
+- Every user's `memories_missing` equals the re-run AIOS cell's and
+  the November cell's of the same locus and H, in all six cells (16,
+  26 and 23 of 30 at H = 2 in shared, replicated and native; none at
+  H = 0), as pre-stated. Native leaked for users 5, 15 and 25 at
+  H = 2 only (0.10), as pre-stated; replicated and shared never.
+- Cell means (keyword; LangGraph, then re-run AIOS): at H = 0 shared
+  2.97 / 3.07, replicated 2.97 / 3.00, native 2.73 / 3.20 on both
+  dimensions; at H = 2 Profile shared 3.07 / 3.07, replicated 2.53 /
+  2.50, native 2.30 / 2.60, Integration shared 2.60 / 2.63, replicated
+  1.87 / 1.87, native 1.73 / 2.00. With the same block tokens in every
+  matching cell, LangGraph's consumer prompts were 21 tokens shorter
+  (the prompt's framing outside the block; not traced further) and its
+  answers shorter at H = 0 (54 to 64 fewer completion tokens); at
+  H = 2 equal in native and replicated (within 2) and 38 fewer in
+  shared. Not tested.
+- Wall time per trial 15 to 19 s on LangGraph, 15 to 22 s on the
+  re-run AIOS cells (not comparable between loci; Qwen's speed varies
+  with the laptop's heat, known issue 48).
+
+**Run notes.** The driver's archive step was refused at the end: the
+AIOS reference driver it calls inherited `ARCHIVE` and archived its
+own half to the top of the run's archive first. The run itself was
+not affected. Fixed (AIOS `877133a`, with a test); that copy, the same
+bytes as `aios/` in the results, was set aside, and the whole run was
+archived once. The analysis's judged scores dropped a judge of a
+subset whole (a user without its record raised): it now scores a
+judge over the users it scored (Cerebrum `0ab39ac`, with a test); no
+keyword number and no part of the rule reads it.
+
+**The judge's window** (R6; reported beside the rule, never in it;
+`repo-artifacts/Cerebrum/s22_judge/`, its PROVENANCE): k = 1, after
+the cells, through a kernel started for it; 2026-12-08 02:14 to 02:27
+EST; about 2.42 USD (gpt-5.4 2.01 for 360 answers; Claude Sonnet 5.5
+0.41 for 108, one Message Batch), against the 2.45 stated before it.
+No answer failed. LLM score, shared − replicated (LangGraph) and
+kernel − replicated (AIOS re-run):
+
+| Judge, runtime, dimension | H = 0 | H = 2 | H2 − H0 |
+|---|---|---|---|
+| gpt-5.4, LangGraph, Profile (n = 30) | +0.03 [−0.15, +0.22] | +0.70 [+0.22, +1.18] | +0.67 [+0.14, +1.19] |
+| gpt-5.4, LangGraph, Integration (n = 30) | +0.00 [−0.17, +0.17] | +0.77 [+0.33, +1.20] | +0.77 [+0.29, +1.24] |
+| gpt-5.4, AIOS, Profile (n = 30) | −0.07 [−0.34, +0.21] | +0.73 [+0.16, +1.30] | +0.80 [+0.14, +1.46] |
+| gpt-5.4, AIOS, Integration (n = 30) | −0.07 [−0.26, +0.13] | +0.77 [+0.20, +1.34] | +0.83 [+0.20, +1.46] |
+| Sonnet 5.5, LangGraph, Profile (n = 9) | −0.11 [−0.37, +0.15] | +0.22 [−0.12, +0.56] | +0.33 [−0.05, +0.72] |
+| Sonnet 5.5, LangGraph, Integration (n = 9) | −0.11 [−0.37, +0.15] | +0.56 [−0.00, +1.11] | +0.67 [+0.12, +1.21] |
+| Sonnet 5.5, AIOS, Profile (n = 9) | +0.00 [+0.00, +0.00] | −0.22 [−0.73, +0.29] | −0.22 [−0.73, +0.29] |
+| Sonnet 5.5, AIOS, Integration (n = 9) | +0.11 [−0.15, +0.37] | +0.33 [−0.44, +1.10] | +0.22 [−0.62, +1.06] |
+
+The primary judge agrees with the keyword score in direction and size
+on both runtimes. The second judge scores the grid's fixed subset, 9
+users (4, 5, 15, 16, 20, 25, 26, 27, 28); on the same 9, gpt-5.4 gives
+LangGraph +0.11 (Profile) and +0.33 (Integration) at H = 2 and AIOS
+−0.33 and −0.22, so the subset's gaps are small under either judge:
+the subset, not a disagreement between the judges, makes them small.
+Nine users decide nothing here; the numbers are reported because R6
+asked for both judges.
+
+**What the paper may claim** is the list under "What the paper may and
+may not claim from this run", "May claim", without change: the rule
+says REPRODUCED, on Profile and Integration (AIOS's own cells pass on
+Integration only). Within that list, the gap's size beside the re-run
+AIOS cells is a description: the per-user difference of the two gaps
+is −0.03 at H = 2 with an interval about ±0.45 wide, which does not
+show the runtimes alike (not tested; "May not claim").

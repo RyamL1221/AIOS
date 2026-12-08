@@ -75,7 +75,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Step 1 approved with rulings R1 to R6; steps 2 to 4 in progress |
+| 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
 
@@ -5041,6 +5041,43 @@ mutants, 51 killed, 33 survivors pinned since, 3 unpinned, 8 equivalent
 or acceptable; `repo-artifacts/AIOS/mutation22/`). Every fix and every
 pin is listed in `SECOND_RUNTIME.md`, "Review (rule 6)".
 
+**Step 4, the run** (2026-12-07 and 08; `SECOND_RUNTIME.md`, "Result").
+Frozen tag `neurips-subtask-22-code` (AIOS `bbb305f`, Cerebrum
+`ae7c244`); Ollama 0.40.16, one server and one set of digests over the
+12 results files.
+- The functional check passed FC1 to FC11 at its first attempt
+  (`repo-artifacts/Cerebrum/s22_functional/`).
+- The six LangGraph cells, then the six AIOS cells re-run (R3), 360
+  trials, none failed, none re-run (`repo-artifacts/Cerebrum/s22_cells/`).
+- **Outcome: REPRODUCED**, on both dimensions. Shared − replicated,
+  keyword: H = 0 +0.00 on both (every user equal); H = 2 Profile +0.53
+  [+0.05, +1.02], Integration +0.73 [+0.27, +1.19]; the DiD the same.
+  The shared layer leaked in no trial; `memories_missing` at H = 2 0.53
+  against replicated's 0.87. H = 0 blocks byte-identical in 30 of 30.
+  Every user's `memories_missing` equals the re-run and the November
+  AIOS cells', and native leaked for users 5, 15 and 25 at H = 2 only,
+  as pre-stated. The Profile interval starts at +0.05: a small margin.
+- The re-run AIOS cells (kernel − replicated) would be REPRODUCED
+  through Integration only (H = 2 +0.77 [+0.21, +1.33]), as the
+  November cells (history). LangGraph gap − AIOS gap at H = 2: −0.03,
+  interval about ±0.45, not tested.
+- The judge's window (R6), beside the rule: about 2.42 USD (stated
+  2.45; `repo-artifacts/Cerebrum/s22_judge/`). gpt-5.4 on all 360:
+  LangGraph H = 2 Profile +0.70 [+0.22, +1.18], Integration +0.77
+  [+0.33, +1.20]; AIOS +0.73 and +0.77, both above 0; H = 0 ties.
+  Claude Sonnet 5.5 on the grid's 9-user subset: small gaps, as
+  gpt-5.4 gives on the same 9 users.
+- Fixes found by the run, each with a test that fails without it: the
+  driver's AIOS reference run archived its half into the run's
+  `ARCHIVE` (AIOS `877133a`; the copy set aside, the run archived
+  once); `second_runtime.judged()` dropped a subset judge whole
+  (Cerebrum `0ab39ac`); rejudge's `--second-judge-subset` (Cerebrum
+  `8105aba`). The LangGraph stores directory is ignored (`0b56515`).
+- Suites: AIOS 1,291 passed, 19 skipped (the standing set with
+  `tests/ci`); Cerebrum 1,769 passed, 6 skipped, 5 xfailed.
+- Records backed up after each archive (`78cae19e…`, `26991d12…`).
+- The pre-registered extension (R2) did not run: it was for MIXED only.
+
 ## Notes for the paper
 
 What the paper must say, collected as found (Subtask 20 on; earlier
@@ -5355,6 +5392,13 @@ estimated). Call counts are from the LiteLLM log, two lines per call.
   results or logs were archived.
 - Subtasks 1, 2 and 4b archived no run; Subtask 19's runs called only
   local models.
+
+**After 2026-11-23** (not in the totals above; other runs after that
+date are not counted here): Subtask 22's judge window, 2026-12-08,
+$2.42: GPT-5.4 357,503 in / 74,274 out ($2.01), Claude Sonnet 5.5
+184,925 / 44,564 at the Batch API's rates ($0.41), from the judges'
+records (`repo-artifacts/Cerebrum/s22_judge/`). Subtask 22's other
+runs called only local models.
 
 ## Test baselines
 
