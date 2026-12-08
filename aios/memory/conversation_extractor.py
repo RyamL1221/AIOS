@@ -6,12 +6,13 @@ and stores them as memories through ``MemoryManager.address_request``.
 Runs asynchronously in a daemon thread so it never blocks LLM responses.
 """
 import logging
-import threading
+import threading  # noqa: F401  (tests patch threading.Thread here)
 from typing import TYPE_CHECKING
 
 from cerebrum.memory.apis import MemoryQuery
 
 from aios.memory.pipeline import conversation_request
+from aios.memory.pipeline.host import serve_or_release, write_in_background
 
 if TYPE_CHECKING:
     from aios.memory.manager import MemoryManager
@@ -94,17 +95,17 @@ class ConversationExtractor:
                 session, provenance_event,
             )
             syscall.session_token = session_token
-            # Stamp here, on the request thread, and not in the
-            # background: the chat response must not return before the
-            # write is pending, or a retrieval issued right after it
-            # could snapshot the barrier too early and miss the write.
-            self.memory_manager.stamp_syscall(syscall)
-            thread = threading.Thread(
-                target=self._store_conversation,
-                args=(syscall,),
-                daemon=True,
+            # Stamped here, on the request thread, and stored in the
+            # background (the library's ``write_in_background``): the
+            # chat response must not return before the write is
+            # pending, or a retrieval issued right after it could
+            # snapshot the barrier too early and miss the write.
+            write_in_background(
+                self.memory_manager.stamp_syscall,
+                self._store_conversation,
+                self._release,
+                syscall,
             )
-            thread.start()
         except Exception:
             logger.warning(
                 "Failed to spawn extraction thread",
@@ -164,7 +165,9 @@ class ConversationExtractor:
         """Synchronous storage called from the background thread."""
         metadata = syscall.query.params["metadata"]
         try:
-            response = self.memory_manager.address_request(syscall)
+            response = serve_or_release(
+                self.memory_manager.address_request, self._release, syscall
+            )
             if not response.success:
                 logger.warning(
                     "Conversation extraction failed for user_id=%s: %s",
