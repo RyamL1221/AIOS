@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [inhouse, mem0, graphiti, amem]
+        backend: [inhouse, mem0, graphiti, amem, langgraph]
     steps:
       - *checkout-aios
       - *read-pin

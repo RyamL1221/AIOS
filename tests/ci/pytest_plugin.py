@@ -22,7 +22,7 @@ import sys
 
 import pytest
 
-BACKENDS = ("inhouse", "mem0", "graphiti", "amem")
+BACKENDS = ("inhouse", "mem0", "graphiti", "amem", "langgraph")
 # The arguments through which tests are parametrized by backend.
 BACKEND_ARGUMENTS = ("provider", "backend", "make")
 # The skip reasons of the services the backend jobs provide.
@@ -31,7 +31,7 @@ SERVICE_SKIP = re.compile(
 ALIASES = {
     "inhouse": "inhouse", "chroma_inhouse": "inhouse",
     "in-house": "inhouse", "mem0": "mem0", "graphiti": "graphiti",
-    "amem": "amem",
+    "amem": "amem", "langgraph": "langgraph",
 }
 
 
