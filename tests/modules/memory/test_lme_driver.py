@@ -105,7 +105,7 @@ def calls(aios: Path, kind: str) -> list:
 def test_the_calibration_runs_its_two_cells_then_the_primary_judge(
         tmp_path):
     aios = tree(tmp_path)
-    result = launch(aios, "calibration")
+    result = launch(aios, "calibration", JUDGE_SPEND_APPROVED="1")
     assert result.returncode == 0, result.stdout + result.stderr
     runs = calls(aios, "lme_run")
     assert [r.split("--cell ")[1].split()[0] for r in runs] == [
@@ -121,7 +121,7 @@ def test_the_calibration_runs_its_two_cells_then_the_primary_judge(
     paths = [m.split("--inhouse-path ")[1].split()[0]
              for m in modes if "--inhouse-path" in m]
     assert len(paths) == 2 and len(set(paths)) == 2
-    judges = calls(aios, "lme_judge")
+    judges = [c for c in calls(aios, "lme_judge") if " judge --judge" in c]
     assert len(judges) == 1 and "--judge primary" in judges[0]
     assert "calibration: GO ON" in result.stdout
     assert (aios / "aios" / "config" / "config.yaml").read_text() == \
@@ -154,10 +154,10 @@ def test_the_functional_check_runs_its_questions(tmp_path):
 
 def test_a_resume_reruns_the_unfinished_cell_whole(tmp_path):
     aios = tree(tmp_path)
-    first = launch(aios, "calibration",
+    first = launch(aios, "calibration", JUDGE_SPEND_APPROVED="1",
                    SIM_FAIL_RUN="t1-no_memory_h0")
     assert first.returncode == 1 and "FAILED no_memory_h0" in first.stdout
-    second = launch(aios, "calibration")
+    second = launch(aios, "calibration", JUDGE_SPEND_APPROVED="1")
     assert second.returncode == 0, second.stdout
     assert "skip kernel_h0" in second.stdout
     assert "start no_memory_h0" in second.stdout
@@ -180,3 +180,21 @@ def test_a_run_needs_its_prefix_outroot_and_mode(tmp_path):
     assert launch(aios, "scored", prefix="").returncode == 1
     assert launch(aios, "scored", outroot="").returncode == 1
     assert launch(aios, "grid").returncode == 1
+
+
+def test_no_judge_runs_without_the_users_approval(tmp_path):
+    """Standing rule 7: no Azure (or other paid judge) call without the
+    user's yes for that window. Without JUDGE_SPEND_APPROVED=1 the
+    calibration runs its cells, states the judge's cost and stops."""
+    aios = tree(tmp_path)
+    result = launch(aios, "calibration")
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert calls(aios, "lme_judge") == [
+        c for c in calls(aios, "lme_judge") if " cost " in c]
+    assert any(" cost " in c for c in calls(aios, "lme_judge"))
+    assert "awaiting the user's approval" in result.stdout
+    assert len(calls(aios, "lme_run")) == 2
+    judge = launch(aios, "judge")
+    assert judge.returncode == 3
+    assert not any(" judge --judge" in c
+                   for c in calls(aios, "lme_judge"))
