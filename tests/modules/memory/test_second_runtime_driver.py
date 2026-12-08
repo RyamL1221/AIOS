@@ -21,6 +21,10 @@ DRIVER = ROOT / "scripts" / "run_second_runtime.sh"
 HARNESS = """#!/bin/bash
 [ "$1" = "-" ] && exec python3 "$@"
 echo "$*" >> "$SIM_ARGS_LOG"
+echo "store=$CEREBRUM_LANGGRAPH_MEMORY_DIR" >> "$SIM_ARGS_LOG"
+case "$*" in *"--method ${SIM_FAIL_METHOD:-none} "*)
+    [ -e "$SIM_FAIL_ONCE" ] || { touch "$SIM_FAIL_ONCE"; exit 1; } ;;
+esac
 if [ "$2" = "benchmarks.shared_memory.second_runtime" ]; then
     while [ $# -gt 0 ]; do
         [ "$1" = "--markdown" ] && md=$2
@@ -160,3 +164,21 @@ exit 0
     done = run(tmp_path, aios, STAGE="functional")
     assert done.returncode == 1
     assert "is not at t22" in done.stderr
+
+
+def test_a_cell_run_again_gets_a_fresh_store_and_users(tmp_path):
+    """A cell that failed is run again whole on a new store, under a new
+    run id (so new users): the failed attempt's rows are not read."""
+    aios = tree(tmp_path)
+    extra = {"STAGE": "functional", "SIM_FAIL_METHOD": "lg_native_inhouse",
+             "SIM_FAIL_ONCE": str(tmp_path / "failed-once")}
+    first = run(tmp_path, aios, **extra)
+    assert first.returncode == 1 and "FAILED" in first.stdout
+    second = run(tmp_path, aios, **extra)
+    assert second.returncode == 0, second.stdout + second.stderr
+    lines = harness_calls(tmp_path)
+    runs = [l for l in lines if "--method lg_native_inhouse" in l]
+    stores = [lines[lines.index(l) + 1] for l in runs]
+    ids = [l.split("--run-id ")[1].split()[0] for l in runs]
+    assert len(runs) == 3  # failed h0, then h0 and h2 again
+    assert ids[0] != ids[1] and stores[0] != stores[1]
