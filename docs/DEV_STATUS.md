@@ -74,7 +74,8 @@ do not describe this branch.
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
-| 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B: Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
+| 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
+| 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Step 1 (decisions, pre-registered pass rule) written; stopped for review |
 
 ### Subtask 1
 
@@ -4948,6 +4949,60 @@ before and after Tier 2). The reference is docs/CI.md.
   - The first pass of the scripts run read stale bytecode for
     size-preserving mutants (three wrong results); every figure above
     is from runs with `PYTHONDONTWRITEBYTECODE=1`.
+
+**Accepted except Tier 2** (2026-12-07). The user's instructions for
+what is left: when the user says Actions works on RyamL1221/AIOS again,
+dispatch Tier 2 by its workflow id (443461717), one backend at a time
+if the user says so, and tag `neurips-subtask-20d` in both repos once
+it is green. Done the same day:
+- The mutation run's records (the driver, its result files and logs,
+  the Part A full-suite logs and tools, each clone's last suite log;
+  107 files, none holding a key) archived to
+  `repo-artifacts/AIOS/mutation20d/` with `SHA256SUMS`; the clones
+  under `/private/tmp/claude-501/mut20d/` deleted.
+- Cerebrum's local branch `backup/partb-pre-rewrite` (`0779678`, never
+  pushed) deleted.
+- `backup_records.sh`: `neurips-records-20261207-194202.tar.gz`, 381
+  MB, SHA-256 `e66cbd5ffa4083abfcac5dd0671103117825951e41837e3af815c3b5d584fb2a`,
+  11,893 files scanned, none holding a key.
+
+### Subtask 22
+
+The second runtime: the pipeline library's shared memory layer on
+LangGraph, against agents that each run the library themselves, on
+the same benchmark and scorer (`SECOND_RUNTIME.md`). A modest
+reproduction, not a second grid.
+
+**Step 1, decisions** (2026-12-07, doc only; AIOS `62576a6`, Cerebrum
+`b2c6878`). `SECOND_RUNTIME.md`, "Decisions (Subtask 22, step 1)":
+- the decisions table, applying the user's rulings: the acceptance
+  rules move into the library (step 2), Qwen local through
+  `ChatOllama`, in-house only (Mem0 after Subtask 20c), six v1 cells
+  (shared, replicated, native at H = 0 and 2) on `pilot_v1`'s 30
+  users, judge-free primary;
+- the library move: ten rules that move (M1 to M10) and six parts that
+  stay in the kernel (K1 to K6), with the rule for the split;
+- the boundary: the layer in its own process, the agents' process in
+  an OS sandbox (`sandbox-exec`, checked on this Mac: a denied
+  directory and Ollama both refused inside it), the session channel
+  held by the harness only; and what one process would let an agent
+  do;
+- the pre-registered pass rule in `PILOT.md`'s form, on the keyword
+  score (Profile or Integration): H = 0 tie, H = 2 gap of at least
+  +0.25 with its CI above 0, a DiD above 0, the shared layer's leak
+  rate 0 and `memories_missing` below replicated's; what counts as not
+  reproduced; the functional check's criteria FC1 to FC10. The AIOS
+  pilot's in-house Qwen cells pass the same rule through Integration
+  only (+0.80 [+0.25, +1.35] at H = 2);
+- the judge's cost if approved: about 2.5 USD at k = 1, half of it
+  re-judging the six matching AIOS cells in the same window;
+- what the paper may and may not claim.
+
+Flagged for review: the ruling's "the spec's six" cells name a native
+cell and no v2 cell, where the spec's core six were four v1 and two v2
+cells with no native cell; the section follows the cells the ruling
+names. Also recorded there: the AIOS reference ran on Ollama 0.40.11,
+this run will use 0.40.16.
 
 ## Notes for the paper
 

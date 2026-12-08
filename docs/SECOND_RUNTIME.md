@@ -16,6 +16,10 @@ venv (`pip install --no-deps -e ../AIOS`), and its development stub is
 and what is said of `AIOS_ROOT` and of the stub, describe the earlier
 code.
 
+**Since Subtask 22, step 1** (2026-12-07): the open decisions are
+settled and the run is pre-registered in "Decisions (Subtask 22, step
+1)", at the end, which supersedes the parts of this spec it names.
+
 **Commits.** Our code and docs are read at AIOS `d49afc9`; a path that
 names no repository is AIOS's. Cerebrum is read at `968029a`. Its next
 commit, `de12cbf` (2026-11-20 16:35 EST, made while this was written),
@@ -1332,3 +1336,400 @@ agent that attacks the layer.
     then includes the writes queued ahead of it, as in the kernel.
     Bears on: whether option C's `barrier_wait_ms`, `late_writes` and
     `uncovered_writes` are set beside AIOS's.
+
+## Decisions (Subtask 22, step 1)
+
+Written 2026-12-07, before any Subtask 22 code, at AIOS `62576a6` and
+Cerebrum `b2c6878`; line numbers in this section are read there. They
+apply the user's rulings of 2026-12-07 and settle the open decisions
+above. Where this section and an earlier one disagree, this section
+holds. It supersedes, in particular:
+- "Minimal reproduction", "What is built": the acceptance rules now
+  move into AIOS's library first (decision 1);
+- "The cells": the run is the six v1 cells below, not the core's four
+  v1 and two v2 cells;
+- "What would count as the same finding": that rule was on the judged
+  metric; the rule below is judge-free;
+- "What stops an agent from going around it", item 5, and open
+  decision 7: the layer runs in a process of its own (decision 7).
+
+**The rulings applied.**
+- The kernel's acceptance rules move into the pipeline library, so
+  that "the same code on both runtimes" is literally true; the AIOS
+  kernel becomes a caller of them.
+- Model: Qwen, local. Backend: in-house only. A Mem0 cell is decided
+  after Subtask 20c, not here.
+- Cells: six, the shared layer, replicated and native at H = 0 and
+  H = 2, on 30 paired users; judge-free measures are the primary
+  result. The judge is not run without the user's yes.
+- The layer's process: the option that makes it a boundary agents
+  cannot bypass.
+- The pass rule is pre-registered before any scored run, in
+  `PILOT.md`'s form.
+
+**A discrepancy in the rulings, flagged.** The ruling calls the six
+cells "the spec's six" and names them as shared, replicated and native
+at H = 0 and H = 2. The spec's six core cells were different: four v1
+cells (shared and replicated at H = 0 and H = 2) and two v2 cells at
+H = 0, with no native cell ("The cells"; "What this would not show"
+leaves a native LangGraph locus out). This section follows the cells
+the ruling names: v1 only, with a native cell, and no v2 cell. If "the
+spec's six" was meant, the native cell is dropped and the two v2 H = 0
+cells come back (about 1.3 hours of Qwen, no cost); the rule below is
+unchanged either way.
+
+### The decisions
+
+| # | Decision | Answer | Reasoning |
+|---|---|---|---|
+| 1 | Where the acceptance rules live | (b), by ruling: moved into `aios/memory/pipeline/` as one host object (working name `MemoryHost`), which `MemoryManager` and the LangGraph layer both call; the split is in "The library move" below | One copy of the rules makes "the same code" true and removes risk 1, at the cost of a new `PIPELINE_VERSION` and a change to the kernel's request path, which step 2 proves is otherwise null |
+| 2 | The agents' form | (a): plain `StateGraph` nodes, no `create_agent` | Plain nodes send the kernel's message list unchanged, where `create_agent`'s hook must either put the agent's prompt in `messages` against that field's description or skip its handler; the agents call no tools, so the idiom buys nothing measured |
+| 3 | The model and its route | Qwen-2.5:7B, by ruling, through `ChatOllama` (`langchain-ollama` 1.1.0, or the newest release step 3 finds that fits the venv's `ollama`), with `num_ctx` 16384, temperature 0.0 and seed 20261105 set explicitly, the model's digest and the Ollama server's version recorded on every results file | It fits the venv's pins without upgrading a library the backends call (risk 7), and the loci are compared within the runtime, so the route need not be the kernel's LiteLLM; `num_ctx` must be set because `ChatOllama` sends none otherwise (risk 6) |
+| 4 | Backends | In-house only, by ruling; Mem0 decided after Subtask 20c | No extraction cost or noise, and in-house is the backend whose AIOS cells give the reference below |
+| 5 | The rule | The pre-registered rule below: judge-free, the keyword score in `PILOT.md`'s form, with the judge-free invariants | The ruling makes judge-free measures primary, and the keyword score is the one judge-free score with a per-user paired difference on Profile and Integration and an AIOS reference for the same users |
+| 6 | v2 beyond H = 0 | None; and no v2 cell at H = 0 either (see the discrepancy above) | The ruling's six cells are v1; v2 at H = 0 is predicted to tie and would show that deletion and selection carry over, not that placement matters |
+| 7 | How strong the wall is | (b): the layer in a process of its own, and the agents' process sandboxed by the OS; detail in "The boundary" below | Only a process boundary keeps an agent from the layer's objects, and only an OS sandbox keeps it from the store's files and the model's server; one process would let an agent bypass every acceptance rule (listed below) |
+| 8 | The form of concurrency | Not applicable: no option C, so no concurrent cell | Every cell runs its turns one at a time, as the pilot's did |
+| 9 | Where the code lives, which venv | Cerebrum, in its venv; `langgraph`, `langchain-core` and `langchain-ollama` pinned in Cerebrum's `requirements-lock.txt` (and AIOS's lock only if a test there imports them); no `langchain` package, which plain nodes do not need | A third venv could add numerics drift to the blocks' ranking (risk 7; `DEV_STATUS.md`, Subtask 19); the harness, the scorer and the variants are Cerebrum's |
+| 10 | When it is judged | Not judged unless the user says yes. If yes: at k = 1 for both judges, in one window with the six matching AIOS pilot cells judged again (cost below) | Scores from two judging windows are not compared (`FULL_GRID.md`, "The judge window"), so a judged LangGraph number needs its AIOS reference judged with it |
+| 11 | The layer's memory calls | (a): each call served on its own thread in the layer's process, no queue | Every cell is sequential, so the commit order cannot differ, and the library's guarantee (a read waits for every write accepted before it) holds per call |
+| 12 | The native cell (new) | `native_inhouse`'s convention (`NATIVE_USAGE.md`, "native_inhouse"): each agent writes and searches its own Chroma store directly, run as LangGraph nodes; reported, not in the rule, as in the pilot | It is the AIOS pilot's native cell on the same backend, so the cells compare; LangGraph's own store (`InMemoryStore` with an index) would change the backend along with the locus |
+| 13 | Condition names (new) | `lg_shared_inhouse`, `lg_replicated_inhouse`, `lg_native_inhouse`; every results file and trial records `runtime: langgraph`, the locus as `kernel` / `replicated` / `native`, and `LANGSMITH_TRACING` | The analyses then read the cells as they read AIOS's, and the runtime is never inferred from a name |
+| 14 | Order of work (new) | Step 2 (the library move, AIOS proven unchanged), step 3 (layer, harness, CI job on the stub), then the functional check on users 0 to 4 against the criteria below, then the six cells | As ruled; nothing is scored before the functional check passes |
+
+### The library move: what moves and what stays
+
+The rule for the split: a rule moves if it decides what a request does
+to the barrier, to the identity it is served for, or to the store, so
+that two hosts calling it cannot disagree. A part stays if it is how
+requests arrive, wait in line and are answered on the wire, or if it
+is SDK code the library may not import
+(`tests/modules/memory/test_pipeline_imports.py`). Sites are read at
+`62576a6`. Step 2 writes the host's API; the split below is what it
+must hold.
+
+**Moves into the library** (the host object and the request mapping):
+- M1. **The composition.** One barrier per deployment, built with
+  `waits` off under the ablation `barrier: off`; the identity rules,
+  emptied under `identity: claim` with the configured ones kept for
+  the report; the registry of users and its resolver
+  (`_KernelIdentity`); one session registry, one quota, one tombstone
+  store; the usage tag, passed in; a `MemoryPipeline` per request over
+  them; the settings report replicated agents copy
+  (`aios/memory/manager.py:53-73`, `:189-228`, `:332-370`).
+- M2. **Canonical ids at acceptance**, and the agent's own scope for a
+  request that names no user (G10) (`manager.py:550-569`, `:935-940`).
+- M3. **The stamp table**: add, update, remove and forget acquire;
+  retrieve, the raw retrieve and list snapshot; under which user each
+  is stamped (`manager.py:406-460`; G8, G10). The lock that stamps and
+  enqueues together (G27) stays (K2).
+- M4. **Session binding**: open under the canonical id; bind a memory
+  request (a write's `metadata.user_id`, any other request's
+  `params.user_id`) and a chat's user; the override record and its
+  WARNING; an unknown token refused (`manager.py:462-529`); no binding
+  under `identity: claim`, the token still the quota's key
+  (`runtime/launch.py:623-659`).
+- M5. **A chat's arrival snapshot** (`manager.py:531-548`).
+- M6. **The mapping of each operation onto the library**, with the
+  kernel's arguments and failure answers: add, update (refused without
+  `memory_id`), get, retrieve and the raw retrieve (k 5, own rows only
+  unless `sharing_policy` is "shared", a failed own fetch answered
+  `success` false), remove, list (the withheld ids), forget, and an
+  unknown operation answered, not raised (`manager.py:693-1076`). It
+  returns plain dicts; the kernel wraps them in `MemoryResponse`.
+- M7. **Releasing a stamp** that never reaches the library
+  (`manager.py:942-948`; `aios/memory/conversation_extractor.py:152-160`).
+- M8. **The measurement reads' waits**: `await_writes` and the audit
+  with `required`, and the cost read's canonical id and wait for the
+  user's writes (`manager.py:383-404`, `:1028-1048`;
+  `runtime/launch.py:710-729`).
+- M9. **`consumer_config: honor`**: the consumer's own pipeline, and
+  the `consumer_config` record in the diagnostics
+  (`aios/memory/context_injector.py:149-173`, `:251-284`).
+- M10. **The chat turn's write**: stamped on the caller's thread before
+  the reply returns, stored on a thread the host starts, released on
+  every failure, counted to the session's quota bucket (G21)
+  (`conversation_extractor.py:49-113`, `:163-207`).
+
+**Stays in the kernel:**
+- K1. **Transport and types**: the FastAPI routes, `QueryRequest`, the
+  SDK's `MemoryQuery`, `MemoryResponse` and `LLMQuery`, the
+  `MemorySyscall` carrier, and the HTTP answers to a refused token.
+  The library may not import `cerebrum`, and the layer has a transport
+  of its own.
+- K2. **The line requests wait in**: `SyscallExecutor` stamping and
+  queueing under one lock (G27, `aios/syscall/syscall.py:105-122`), the
+  FIFO scheduler's one memory thread, and the 64-worker pool. This is
+  scheduling, not a memory rule; the layer has no queue (decision 11).
+  The stamp it calls is M3's.
+- K3. **The kernel's configuration**: reading `config.yaml`, the
+  tombstone file's default path and its iCloud warning. The layer is
+  given its `memory:` block and paths explicitly.
+- K4. **The model and the chat flow**: `LLMAdapter`, its `num_ctx`, and
+  which calls get injection (none for a JSON-output call). The model's
+  route is each host's (decision 3); the layer's `chat` and
+  `chat_json` keep the same rule, which the acceptance test pins.
+- K5. **The SDK's usage counters**: installing the LiteLLM logger and
+  taking a user's records (`launch.py:329-330`, `:730-743`). Both hosts
+  call the same SDK functions; the library cannot.
+- K6. **What only the kernel serves**: `add_agentic_memory` (off, G9),
+  `sync_llm_from_query`, the `latest_user_id` and `known_user_ids`
+  views, `/core/refresh`, and the kernel's log lines, kept so that
+  `kernel.log` and its parsers do not change.
+
+**How step 2 shows the kernel unchanged.** A test per moved rule that
+fails before the move (the host does not exist, or answers
+differently); the AIOS suites; then the in-house v2 functional check
+run again and compared probe by probe with `bench_v2_functional_f20d`
+by `bench_v2_compare.py`: no difference, or each one explained. The new
+`PIPELINE_VERSION` is recorded in DEV_STATUS.
+
+### The boundary
+
+**Recommended: three processes** in the shared cells.
+1. **The layer**: the host object over the store and the one chat
+   model, serving the agents' calls on a Unix-domain socket (standard
+   library `multiprocessing.connection`, with an auth key), and the
+   deployment's calls (open and close a session, the audit, the cost
+   read, the settings report) on a second socket. It imports the
+   library, the providers, the SDK's usage counters and
+   `langchain-ollama`, and nothing of the AIOS kernel (a test).
+2. **The agents**: the compiled graph and its nodes, each holding an
+   `AgentMemory` handle that sends calls on the agents' socket. The
+   process runs in an OS sandbox (`sandbox-exec` on macOS, checked on
+   this machine on 2026-12-07: inside it, reading a denied directory
+   and connecting to Ollama both failed) that denies reading the
+   store's directory and every network connection except the agents'
+   socket. It holds no model client and no store path.
+3. **The harness**: opens the sessions, sends each turn to the agents'
+   process with its session token and turn id, receives the turn's
+   record, and runs the audit and cost reads. Only it holds the
+   deployment's socket and its auth key.
+
+What this stops: an agent cannot reach the layer's objects (another
+process), the store's files or the model's server (the sandbox), or
+open a session for another user (the deployment's socket is not in its
+process). What it does not stop: a call through the handle that the
+layer serves, which is the point. Apple marks `sandbox-exec`
+deprecated; if it fails on the run's machine the run stops and the
+user decides. On Linux CI the job runs the three processes on the stub
+without the sandbox; the sandbox's own check is the functional check's
+FC6, on the Mac.
+
+**What one process would let an agent do**, each without an error or a
+record:
+- find the layer's provider and its Chroma client in the process
+  (`gc.get_objects()`, a module global, a closure) and call `add` or
+  `search` on them directly: a write stamped nowhere, so a read
+  accepted after it need not wait for it; a read that does not wait;
+  any user's partition read or written, with no session binding and no
+  canonical id; other agents' private rows read, past the visibility
+  rule; forgotten values read past the tombstone guard; writes past
+  the quota;
+- patch the library itself (a module shared by every agent), for
+  example `Visibility.can_read` or the barrier's wait, for every agent
+  at once;
+- read the session registry and use any open token, or open one;
+- import `chromadb` and open the store's directory, or build its own
+  model client, and answer without the block or with another user's.
+
+Construction, the import checks and the call counts ("What stops an
+agent", items 1, 3 and 4) catch these by accident, not on purpose.
+They stay in the design as checks.
+
+**Against AIOS, recorded.** In AIOS's own runs the agents run in the
+harness's process, so an agent there could call `/session/open` for
+another user; no run tests an adversarial agent
+(`STRESS_DIMENSIONS.md`, "What this does not show"). The LangGraph
+boundary is stricter than AIOS's on that point, and the paper may say
+so only of the LangGraph run.
+
+**Replicated and native cells** have no layer: each agent builds its
+own pipeline (replicated) or its own Chroma client (native) in the
+agents' process, which therefore runs without the sandbox there.
+
+### Pre-registration: the six cells and the pass rule
+
+Fixed now, before any scored trial. A "Result" section is added after
+the run and does not change the rule.
+
+**Cells.**
+- Runtime LangGraph; loci shared (the layer), replicated, native;
+  backend in-house (Chroma, verbatim); H ∈ {0, 2} (`HETEROGENEITY.md`).
+- Users: `pilot_v1`'s 30, paired: user i is trial i in every cell, with
+  the same inputs and variants. Schedule
+  `pilot_v1_schedule.json`, SHA-256 `f4f2c8fe…` (`PILOT.md`,
+  "Schedule"), recorded on every results file.
+- Model: Qwen-2.5:7B on the local Ollama server, for the writers and
+  the consumer; temperature 0.0, seed 20261105, `num_ctx` 16384.
+- 3 loci × 2 levels × 30 users = 180 trials. No judge.
+
+**Measures.**
+- **Primary:** per user, the paired difference shared − replicated in
+  the keyword score (`metrics.py`; 1 to 5) on Profile and on
+  Integration, at H = 0 and at H = 2, and the difference in
+  differences (H2 − H0).
+- **Judge-free invariants** (`judge_free.py`), per cell: the leak rate
+  (trials with `cross_user_rows + private_rows_from_others > 0`), the
+  `memories_missing` rate, the mean `profile_facts_in_block`.
+- **Statistics:** 95% paired t-intervals over the 30 users, as in
+  `PILOT.md`.
+- **Reported, not in the rule:** shared − native with the same
+  statistics; every cell's means; the share of users whose H = 0 block
+  is byte-identical between shared and replicated; each user's
+  `memories_missing` against the AIOS cell of the same locus and H; the
+  LangGraph gap minus the AIOS gap, per user, with its interval, not
+  tested; tokens and wall time.
+
+**The AIOS reference**, the same users, backend, model and scorer (the
+pilot's in-house Qwen cells, kernel − replicated, keyword score;
+Cerebrum `results/s20_rejudge/pilot_report/keyword.md`). It ran on
+Ollama 0.40.11; this run uses the server installed now, 0.40.16
+(`MODELS.md`), which is one more reason the two runtimes' scores are
+reported beside each other, not tested against each other.
+
+| Dimension | H = 0 | H = 2 | H2 − H0 |
+|---|---|---|---|
+| Profile | +0.07 [−0.07, +0.20] | +0.60 [−0.08, +1.28] | +0.53 [−0.12, +1.18] |
+| Integration | +0.07 [−0.07, +0.20] | +0.80 [+0.25, +1.35] | +0.73 [+0.21, +1.26] |
+
+Judge-free, the same cells: leak rate 0 in kernel and replicated, 0.10
+in native at H = 2; `memories_missing` at H = 2 0.53 (kernel), 0.87
+(replicated), 0.77 (native), 0 in every locus at H = 0.
+
+**Decision rule.**
+
+> REPRODUCED if all of: (a) at H = 0, shared − replicated is a tie: the
+> 95% CI includes 0 on Profile and on Integration; (b) at H = 2, on one
+> dimension d (Profile or Integration), shared − replicated is ≥ +0.25
+> with its 95% CI above 0; (c) on the same d, the H2 − H0 difference in
+> differences is positive with its 95% CI above 0; (d) the shared
+> layer's leak rate is 0 over its 60 trials, and its `memories_missing`
+> rate at H = 2 is below replicated's.
+>
+> NOT REPRODUCED if any of: (e) at H = 2 the mean of shared −
+> replicated is ≤ 0 on both Profile and Integration; (f) (d) fails;
+> (g) (a) fails, that is a CI at H = 0 lies wholly above or below 0 on
+> Profile or Integration: the loci differ where only the designed
+> differences should separate them, and no H = 2 gap is read from the
+> run.
+>
+> MIXED otherwise (for example a positive H = 2 gap below +0.25, or
+> with a CI that includes 0, or a DiD whose CI includes 0): reported as
+> such and taken back to the user, never rounded to the nearest
+> outcome.
+
+Under this rule the AIOS reference above is REPRODUCED, through
+Integration only: (a) holds, (b) and (c) hold on Integration (+0.80
+[+0.25, +1.35]; +0.73 [+0.21, +1.26]) and fail on Profile, and (d)
+holds. Its Integration interval at H = 2 starts at +0.25, so a smaller
+effect on LangGraph, or a noisier one, could end MIXED without the
+effect being absent (risk 10).
+
+**Pre-stated expectations.**
+- H = 0: the three loci tie, and shared and replicated blocks are
+  byte-identical wherever the two writers' stored rows are.
+- H = 2: the gap comes from the V2 consumer and writer (the layer
+  canonicalizes the alias) and the V4 consumer (the layer ignores its
+  own settings); V1 and V3 private writers are missed in every locus;
+  V5 moves no locus. `memories_missing` per user equals the AIOS cell's
+  of the same locus: 16 of 30 shared, 26 of 30 replicated, 23 of 30
+  native. Native leaks for users 5, 15 and 25 only (a V3 consumer with
+  a private writer), a rate of 0.10.
+- Keyword gaps of about the AIOS size: Integration near +0.8, Profile
+  near +0.6.
+
+**The functional check** (users 0 to 4 of every cell, judge-free; must
+pass before the six cells run; not scored):
+- FC1. Every trial completes; none failed.
+- FC2. No kernel ran: nothing listened on port 8000 during the check,
+  and no SDK request was sent (the test of step 3 and the network
+  log).
+- FC3. `LANGSMITH_TRACING` unset or false, and recorded.
+- FC4. One `PIPELINE_VERSION` over the layer and the replicated agents,
+  equal to the AIOS checkout's at the run's commit.
+- FC5. The layer's counts (provider calls, model calls) agree with the
+  trials' (writes issued, turns answered).
+- FC6. The sandbox is armed: before the cells, a probe run in the
+  agents' sandbox fails to read the store's directory and fails to
+  connect to Ollama.
+- FC7. Each user's `memories_missing` equals the AIOS pilot cell's of
+  the same locus and H.
+- FC8. At H = 0, every difference between a user's shared and
+  replicated blocks traces to a difference in the writers' stored rows.
+- FC9. At H = 2, each variant moves, user by user, what it moves in the
+  AIOS cell of the same schedule, in `heterogeneity_report.py`'s
+  columns (risk 8).
+- FC10. The shared layer leaks in no trial.
+
+A failed check is fixed and the check run again, each attempt
+recorded; it is not a scored run.
+
+**Procedure.**
+- Frozen code: a tag `neurips-subtask-22-code` in both repos at the
+  commit that holds the layer, the harness's loci and the driver,
+  before the first scored trial. The driver refuses to start unless
+  both repos are at the tag with no tracked change, and every results
+  file records the commit pair, never `-dirty`.
+- One fresh layer process per shared cell; a fresh store directory per
+  cell.
+- A cell with any failed trial is run again whole, and every re-run is
+  recorded in the results' PROVENANCE.
+- Logs per cell, archived through `archive_artifacts.py`, then
+  `backup_records.sh` (DEV_STATUS rules 4 and 7).
+- Time: the AIOS cells' rates (49.2 and 44.5 s per user in the kernel,
+  38.3 and 37.2 in replicated, logs that include the judge's calls)
+  give about 2 hours for the six cells and 20 minutes for the check,
+  and Qwen's speed varies about twofold with the laptop's heat (known
+  issue 48). No model or judge cost.
+
+### The judge, if the user says yes
+
+At k = 1 for both judges, on v1's Profile and Integration:
+- the LangGraph cells: 180 answers to the primary judge (gpt-5.4 on
+  Azure, through a kernel started after the cells, never during one) at
+  about 0.0057 USD each, 1.03 USD, and 54 to the second judge (Claude
+  Sonnet 5.5 through the Batch API; the fixed 30% subset, 9 of users 0
+  to 29, in six cells) at about 0.0037 USD each, 0.20 USD;
+- the six matching AIOS pilot cells judged again in the same window
+  (decision 10): the same counts, 1.23 USD.
+
+About 2.5 USD and 15 minutes of judging (the Subtask 20 re-judge took
+21 minutes for 1,350 answers at eight workers, and its batch 4
+minutes), from `results/s20_rejudge/PROVENANCE.md`'s rates (OpenAI's
+list price for GPT-5.4; Azure's own price was not read). The judged
+scores would be reported beside the rule's, not added to it.
+
+### What the paper may and may not claim from this run
+
+**May claim**, if the rule says REPRODUCED:
+- On a second agent runtime (LangGraph), with the same memory library
+  as the AIOS kernel (the acceptance rules included, after step 2), the
+  same dataset, schedule, variants and scorer, the shared memory layer
+  served the consumer better than the same library replicated in every
+  agent once agents were built heterogeneously (H = 2), and the two
+  tied when they were not (H = 0), on a judge-free score, for one model
+  (Qwen-2.5:7B) and one backend (in-house), on 30 paired users.
+- In those cells the shared layer leaked no memory, and the misses
+  followed the schedule as in AIOS.
+- The layer was a process boundary the agents' sandboxed process could
+  not go around in the run (FC6), stricter on session opening than
+  AIOS's own runs.
+
+**May not claim:**
+- anything about the judged LLM score, unless the user approves the
+  judge;
+- that the two runtimes score alike, or that the LangGraph gap equals
+  AIOS's: the model is reached through another client, on another
+  Ollama server version, and the difference is reported, not tested;
+- other models or backends (Mem0 is decided after Subtask 20c), or v2:
+  deletion, supersession, the decision items, the stress dimensions
+  (no concurrent, wrong-user or writer-scoped cell runs here);
+- an async graph, a deployment of several app processes, retried or
+  resumed nodes, LangGraph's own store, or resistance to an adversarial
+  agent beyond the two checks the run makes (FC6, and the session
+  channel kept out of the agents' process);
+- "the same code" beyond the rules listed under "Moves": the transport,
+  the queue and the model route differ by design (K1 to K5);
+- that a MIXED result shows the effect absent: thirty users on one
+  backend may miss a smaller effect (risk 10).
