@@ -12,7 +12,9 @@ Azure/OpenAI; Azure treats it as best effort).
 """
 from typing import Any, Dict, List, Optional
 
-DECODING_KEYS = ("temperature", "seed")
+# ``max_tokens`` (Subtask 21): the /query handler drops the query's
+# ``max_new_tokens`` too; LongMemEval's judge caps its reply at 10.
+DECODING_KEYS = ("temperature", "seed", "max_tokens")
 
 # Ollama's context window (known issue 29). Without ``num_ctx`` Ollama
 # runs at its own default and drops the start of a longer prompt without

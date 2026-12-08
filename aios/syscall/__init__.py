@@ -59,6 +59,8 @@ class Syscall(Thread):
         # set_token_usage(); only populated for LLM syscalls whose backend
         # surfaces usage (e.g. LiteLLM).
         self.token_usage: Optional[dict] = None
+        # The model the provider says served an LLM call (Subtask 21).
+        self.served_model: Optional[str] = None
         # Milliseconds spent in the model call itself (LLM syscalls).
         self.llm_ms: Optional[float] = None
         
