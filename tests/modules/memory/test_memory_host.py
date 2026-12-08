@@ -335,3 +335,64 @@ def test_the_host_reports_the_settings_replicated_agents_copy():
     assert settings.max_injected_memories == 7
     assert settings.supersession == "exclude"
     assert isinstance(h.memory_pipeline(), MemoryPipeline)
+
+
+# -- The kernel's request path is the host's (Subtask 22 review) -----------
+
+def _calls_in(function_name: str) -> set:
+    """The ``name.attribute`` references in a launch.py function."""
+    import ast
+    tree = ast.parse((ROOT / "runtime" / "launch.py").read_text())
+    node = next(n for n in ast.walk(tree)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.name == function_name)
+    # Calls and references (``off_loop(manager.cost_user, ...)``).
+    return {f"{a.value.id}.{a.attr}" for a in ast.walk(node)
+            if isinstance(a, ast.Attribute)
+            and isinstance(a.value, ast.Name)}
+
+
+@pytest.mark.parametrize("function, call", [
+    ("honored_session", "manager.honored_session"),
+    ("bind_memory_request", "manager.bind_request"),
+    ("bind_chat_request", "manager.accept_chat"),
+    ("get_memory_cost", "manager.cost_user"),
+    ("open_session", "manager.open_session"),
+])
+def test_the_kernels_handlers_call_the_hosts_rules(function, call):
+    assert call in _calls_in(function)
+
+
+def test_the_kernels_syscall_path_stamps_and_serves_through_the_host():
+    """``stamp_syscall`` (the executor's stamp) is ``stamp_request``, and
+    ``address_request`` serves through ``serve_request``: the calls the
+    LangGraph layer makes."""
+    from aios.memory.manager import MemoryManager
+    from aios.syscall.memory import MemorySyscall
+    from cerebrum.memory.apis import MemoryQuery
+
+    seen = []
+
+    class Spy(MemoryManager):
+        def stamp_request(self, request):
+            seen.append("stamp_request")
+            return super().stamp_request(request)
+
+        def serve_request(self, request):
+            seen.append("serve_request")
+            return super().serve_request(request)
+
+    manager = Spy.__new__(Spy)
+    manager._known_user_ids = {}
+    from collections import OrderedDict
+    manager._known_user_ids = OrderedDict()
+    manager.provider = _Slow()
+    manager.configure({})
+    from aios.memory.pipeline import TombstoneStore
+    manager.tombstones = TombstoneStore()
+    syscall = MemorySyscall("writer", MemoryQuery(
+        operation_type="add_memory",
+        params={"content": "x", "metadata": {"user_id": "u"}}))
+    manager.stamp_syscall(syscall)
+    reply = manager.address_request(syscall)
+    assert reply.success and seen == ["stamp_request", "serve_request"]
