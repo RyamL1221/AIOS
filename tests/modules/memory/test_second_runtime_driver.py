@@ -200,3 +200,17 @@ def test_an_aios_cell_run_again_gets_a_new_prefix(tmp_path):
             if "--method native_inhouse" in l]
     ids = [l.split("--run-id ")[1].split()[0] for l in runs]
     assert len(ids) == 3 and ids[0].split("-")[0] != ids[1].split("-")[0]
+
+
+def test_a_resumed_run_skips_its_finished_cells(tmp_path):
+    """S02: a cell already finished is not run again on resume."""
+    aios = tree(tmp_path)
+    assert run(tmp_path, aios, STAGE="functional").returncode == 0
+    before = len([l for l in harness_calls(tmp_path)
+                  if "run_evaluation" in l])
+    again = run(tmp_path, aios, STAGE="functional")
+    assert again.returncode == 0
+    after = len([l for l in harness_calls(tmp_path)
+                 if "run_evaluation" in l])
+    assert before == after == 6
+    assert again.stdout.count(" skip ") == 6

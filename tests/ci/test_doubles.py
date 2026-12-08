@@ -655,6 +655,15 @@ def test_a_writers_schema_request_is_answered_from_its_input():
     assert json.loads(scripted.reply(messages, schema)) == {
         "user_name": "Ada", "preferred_tools": ["vim"],
         "preferred_language": ""}
+    # A missing field of another type gets that type's empty value, and
+    # a JSON input that is not an object is not a writer's (W01, W02).
+    listed = {"type": "object", "properties": {
+        "goals": {"type": "array"}, "n": {"type": "integer"}}}
+    assert json.loads(scripted.reply(
+        [{"role": "user", "content": "{}"}], listed)) == {"goals": [],
+                                                          "n": 0}
+    assert scripted.reply([{"role": "user", "content": "[1]"}],
+                          listed) == "{}"
     # Not JSON, or no schema: as before.
     plain = [{"role": "user", "content": "hello"}]
     assert scripted.reply(plain, schema) == "{}"
