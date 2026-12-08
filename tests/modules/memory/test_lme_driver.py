@@ -1,0 +1,182 @@
+"""The LongMemEval driver (scripts/run_lme_v1.sh; NeurIPS Subtask 21):
+decision 8's settings, a fresh kernel and store per cell, the
+calibration's judge window, the frozen tag for the scored cells, and
+resumes that re-run an unfinished cell whole.
+
+The real script runs in a temporary tree, with stubs for git, lsof,
+curl, the kernel, set_memory_mode.py and the Cerebrum harness.
+"""
+import json
+import os
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+DRIVER = Path(__file__).resolve().parents[3] / "scripts" / "run_lme_v1.sh"
+
+KERNEL = """#!/bin/bash
+if [ "$1" = "scripts/set_memory_mode.py" ]; then
+    echo "$*" >> "$SIM_LOG"; exit 0
+fi
+if [ "$1" = "-m" ] && [ "$2" = "uvicorn" ]; then
+    [ -n "${SIM_KERNEL_LINE:-}" ] && echo "$SIM_KERNEL_LINE"
+    exec sleep 600
+fi
+exit 0
+"""
+
+HARNESS = """#!/bin/bash
+echo "harness $*" >> "$SIM_LOG"
+if [ "$1" = "-c" ]; then echo "3,4"; exit 0; fi
+mod=$2; shift 2
+case $mod in
+benchmarks.shared_memory.lme_run)
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --cell) cell=$2; shift ;; --h) h=$2; shift ;;
+            --output) out=$2; shift ;; --run-id) run=$2; shift ;;
+        esac
+        shift
+    done
+    [ "$run" = "${SIM_FAIL_RUN:-}" ] && { mkdir -p "$out"; exit 1; }
+    mkdir -p "$out"
+    echo '{"complete": true, "failed_trials": [], "commits": {"harness": "0123abc", "kernel": "0123abc"}}' > "$out/results_${cell}_h$h.json" ;;
+benchmarks.shared_memory.lme_analysis)
+    while [ $# -gt 0 ]; do
+        case $1 in --out) out=$2; shift ;; esac; shift
+    done
+    echo '{"decision": "GO ON", "g": 0.4, "f": 0.7, "power": {"210": 0.5}, "passed": true, "rule": {"outcome": "MIXED"}}' > "$out" ;;
+esac
+exit 0
+"""
+
+STUBS = {
+    "git": 'case "$*" in *rev-parse*) echo 0123abc ;; esac\nexit 0\n',
+    "lsof": "exit 1\n",
+    "curl": "exit 0\n",
+}
+
+
+def executable(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def tree(tmp_path: Path) -> Path:
+    aios = tmp_path / "AIOS"
+    config = aios / "aios" / "config" / "config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("memory: {}\n")
+    (aios / ".env").write_text("")
+    executable(aios / ".venv" / "bin" / "python", KERNEL)
+    (aios / "scripts").mkdir()
+    executable(tmp_path / "Cerebrum" / ".venv" / "bin" / "python",
+               HARNESS)
+    for name, body in STUBS.items():
+        executable(tmp_path / "bin" / name, "#!/bin/bash\n" + body)
+    return aios
+
+
+def launch(aios: Path, mode: str, prefix="t1", outroot="results/sim",
+           **extra) -> subprocess.CompletedProcess:
+    time.sleep(1.1)
+    env = {**os.environ,
+           "PATH": f"{aios.parent / 'bin'}:{os.environ['PATH']}",
+           "MODE": mode, "SIM_LOG": str(aios.parent / "sim.log"),
+           **extra}
+    for key, value in (("RUN_PREFIX", prefix), ("OUTROOT", outroot)):
+        if value:
+            env[key] = value
+        else:
+            env.pop(key, None)
+    return subprocess.run(["bash", str(DRIVER)], cwd=aios, env=env,
+                          capture_output=True, text=True, timeout=120)
+
+
+def calls(aios: Path, kind: str) -> list:
+    lines = (aios.parent / "sim.log").read_text().splitlines()
+    if kind == "mode":
+        return [x for x in lines if x.startswith("scripts/set_memory_mode")]
+    return [x for x in lines if f"-m benchmarks.shared_memory.{kind}" in x]
+
+
+def test_the_calibration_runs_its_two_cells_then_the_primary_judge(
+        tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "calibration")
+    assert result.returncode == 0, result.stdout + result.stderr
+    runs = calls(aios, "lme_run")
+    assert [r.split("--cell ")[1].split()[0] for r in runs] == [
+        "kernel", "no_memory"]
+    assert all("--role calibration" in r for r in runs)
+    assert not any("--require-tag" in r for r in runs)
+    modes = calls(aios, "mode")
+    assert all("--k 10 --budget 2000" in m and "--supersession off" in m
+               and "--ablate none" in m and "--provider in-house" in m
+               for m in modes), modes
+    assert "--kernel-memory on --extract off" in modes[0]
+    assert "--kernel-memory off" in modes[-1]  # the judge window
+    paths = [m.split("--inhouse-path ")[1].split()[0]
+             for m in modes if "--inhouse-path" in m]
+    assert len(paths) == 2 and len(set(paths)) == 2
+    judges = calls(aios, "lme_judge")
+    assert len(judges) == 1 and "--judge primary" in judges[0]
+    assert "calibration: GO ON" in result.stdout
+    assert (aios / "aios" / "config" / "config.yaml").read_text() == \
+        "memory: {}\n"
+
+
+def test_the_scored_cells_need_the_frozen_tag(tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "scored")
+    assert result.returncode == 0, result.stdout + result.stderr
+    runs = calls(aios, "lme_run")
+    assert len(runs) == 8
+    assert all("--require-tag neurips-subtask-21-code" in r
+               and "--role scored" in r for r in runs)
+    modes = calls(aios, "mode")
+    agent = [m for m, r in zip(modes, runs)
+             if "--cell replicated" in r or "--cell native" in r]
+    assert len(agent) == 4
+    assert all("--kernel-memory off" in m for m in agent)
+
+
+def test_the_functional_check_runs_its_questions(tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "fc")
+    assert result.returncode == 0, result.stdout + result.stderr
+    runs = calls(aios, "lme_run")
+    assert len(runs) == 8 and all("--trials 3,4" in r for r in runs)
+    assert "functional check: passed=True" in result.stdout
+
+
+def test_a_resume_reruns_the_unfinished_cell_whole(tmp_path):
+    aios = tree(tmp_path)
+    first = launch(aios, "calibration",
+                   SIM_FAIL_RUN="t1-no_memory_h0")
+    assert first.returncode == 1 and "FAILED no_memory_h0" in first.stdout
+    second = launch(aios, "calibration")
+    assert second.returncode == 0, second.stdout
+    assert "skip kernel_h0" in second.stdout
+    assert "start no_memory_h0" in second.stdout
+    out = aios.parent / "Cerebrum" / "results" / "sim"
+    attempts = (out / "attempts.log").read_text()
+    assert "unfinished attempt moved" in attempts
+    assert list(out.glob("no_memory_h0.attempt-*"))
+
+
+def test_an_agent_cell_with_kernel_memory_ops_stops(tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "scored",
+                    SIM_KERNEL_LINE="add_memory: agent=x")
+    assert result.returncode == 1
+    assert "MEMORY OPS IN KERNEL LOG" in result.stdout
+
+
+def test_a_run_needs_its_prefix_outroot_and_mode(tmp_path):
+    aios = tree(tmp_path)
+    assert launch(aios, "scored", prefix="").returncode == 1
+    assert launch(aios, "scored", outroot="").returncode == 1
+    assert launch(aios, "grid").returncode == 1
