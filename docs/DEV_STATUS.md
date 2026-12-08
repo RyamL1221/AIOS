@@ -5014,6 +5014,33 @@ LangGraph cells use the server installed now (0.40.16 on 2026-12-07).
 Stop conditions: a second failed functional check, `sandbox-exec`
 failing, or a MIXED outcome.
 
+**Step 2, the library move** (2026-12-07; `SECOND_RUNTIME.md`,
+"Implementation"). The kernel's acceptance rules are the library's
+`MemoryHost` (`aios/memory/pipeline/host.py`); `MemoryManager`
+subclasses it and redefines none of them (a test per name); the
+injector, the extractor and `launch.py` call it. Replicated agents
+build no host (a test). `PIPELINE_VERSION` `26ddc4fcc29d059a` →
+`1f62ed606cf786f5`. AIOS unchanged: the H = 2 pair before and after,
+user by user (kernel identical in all 30; replicated identical but for
+the written-at minute in 3 legacy-format blocks and 2 answers that
+follow it), and the v2 functional check against `f20d` (0 differences
+of any kind; 2 answers' text with identical prompts, known issue 24).
+
+**Step 3, the layer and the harness** (2026-12-07). Cerebrum
+`cerebrum/runtimes/langgraph/` (the layer in a process of its own, the
+agents' process in macOS's sandbox, the harness holding the session
+socket), the conditions `lg_shared_inhouse`, `lg_replicated_inhouse`,
+`lg_native_inhouse`, the analysis `second_runtime.py`, the 150-user
+schedule (`856337be…`); AIOS `scripts/langgraph_settings.py`,
+`scripts/run_second_runtime.sh`, CI's `langgraph` backend job (Tier 1,
+the stub, no kernel). LangGraph 1.2.25, `langchain-core` 1.9.2,
+`langchain-ollama` 1.1.0, `ollama` held at 0.6.2, in Cerebrum's lock.
+Rule 6: one review (16 findings), one verification (errors found), a
+third pass (one claim narrowed, fixed); mutation testing once (95
+mutants, 51 killed, 33 survivors pinned since, 3 unpinned, 8 equivalent
+or acceptable; `repo-artifacts/AIOS/mutation22/`). Every fix and every
+pin is listed in `SECOND_RUNTIME.md`, "Review (rule 6)".
+
 ## Notes for the paper
 
 What the paper must say, collected as found (Subtask 20 on; earlier
