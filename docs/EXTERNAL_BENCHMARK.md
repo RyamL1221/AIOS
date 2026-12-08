@@ -5,15 +5,20 @@ asks whether a published long-term-memory benchmark, built for one
 assistant, can be replayed through our three loci as a multi-agent
 benchmark: which one, how its sessions are split across writer agents,
 how its questions map to our probes, what is scored, and what it
-costs. Nothing in it has run: no kernel, no model, no judge. It is not
-a pre-registration: the subtask that runs it writes its cells and its
-rules first, as `FULL_GRID.md` says of the grid.
+costs. Nothing in it has run: no kernel, no model, no judge. It was
+not a pre-registration: Subtask 21's step 1 writes the cells and the
+rule, in "Decisions (Subtask 21, step 1)" at the end, which holds where
+it and an earlier section disagree.
 
 **Since Subtask 20d** (2026-12-04, after this was written): Qwen's
 answers to one prompt are not byte-identical from call to call (8 of
 180 and 4 of 210 differ in two recorded pairs of runs, with every block
-equal; `MODELS.md`). The H = 0 tie below is therefore read on block
-identity; answer identity holds for most questions, not all.
+equal; `MODELS.md`; DEV_STATUS known issue 24). Every passage below
+that read the H = 0 tie on answer identity, or assumed greedy decoding
+repeats an answer, was corrected in Subtask 21's step 1 (2026-12-08):
+the tie is read on block identity and on the paired accuracy
+difference, never on answer identity ("Decisions (Subtask 21, step
+1)", "Passages corrected").
 
 **How to read the numbers.** "Counted" means counted here, on
 2026-11-20, from the released file named with it (its sha256 is given
@@ -729,8 +734,10 @@ the three-writer kernel cell, unjudged. Both are cells of the subset.
   "Diagnostics parity"). In 143 of the 287 histories of the four types
   that are not abstention questions, some user turn's text occurs more
   than once (391 extra rows, many of them "continue"; counted). The
-  prediction is about rows: with the other header, a greedy answer,
-  and so its label, can differ even on the same rows.
+  prediction is about rows: an answer, and so its label, can differ
+  on the same rows, with the other header or with the same one, since
+  Qwen does not repeat its answer to one prompt every time (known issue
+  24).
 - **H = 2.** Re-derived here from the schedule's code (Cerebrum
   `cerebrum/example/agents/variants/schedule.py`, seed 20261106), over
   one cycle of 15 users (users 0 to 14, by trial index): evidence that
@@ -791,14 +798,15 @@ distinct (question, answer) text once, with their prompt for the
 question's type, and every cell with that answer gets that label; at
 this size the second judge needs no 30% subset. Two cells that give
 the consumer the same block under the same header give it the same
-prompt, so with greedy decoding they should give the same answer (the
-three `no_memory` cells of Amendment 10's functional check gave the
-same ten), and labels judged apart could differ. So the H = 0 tie is
-read judge-free, on block and answer identity. Reported: accuracy
-per type with a Wilson interval under each judge; the two judges'
-agreement on the label (the share of equal labels and Cohen's kappa);
-every paired difference under each judge, and whether the two give it
-the same direction.
+prompt, and the same answer for most questions but not all (known
+issue 24); identical answers judged apart could get different labels,
+which one label per distinct answer avoids. So the H = 0 tie is read
+on block identity, judge-free, and on the paired accuracy difference,
+never on answer identity (corrected in Subtask 21's step 1).
+Reported: accuracy per type with a Wilson interval under each judge;
+the two judges' agreement on the label (the share of equal labels and
+Cohen's kappa); every paired difference under each judge, and whether
+the two give it the same direction.
 - It is their prompt with another judge model, so not their metric to
   the letter. Their agreement with human experts (more than 97% on
   average, 0.90 at worst, on single-session-preference and on
@@ -864,10 +872,10 @@ Amendment 7) where their reader is asked for a short phrase.
   (counted).
 - **Cells**, 8: kernel, replicated and native, in-house, at H = 0 and
   H = 2; the single-writer kernel cell at H = 0, read on block
-  identity and not judged; and `no_memory` once. In Amendment 10's
-  functional check the three `no_memory` cells gave the same ten
-  answers, since the consumer sees no memory and Qwen decodes greedily
-  (`BENCHMARK_V2.md`, Amendment 10).
+  identity and not judged; and `no_memory` once, since without memory
+  the locus has nothing to change (Amendment 10's functional check:
+  its three `no_memory` cells gave the same ten answers; that answers
+  repeat is not assumed, known issue 24).
 - **One consumer model**: Qwen (`qwen2.5:7b`), local.
 
 **Its size and cost.**
@@ -906,7 +914,8 @@ and 131 ms a token within one run (`BENCHMARK_V2.md`, Amendment 7).
 **What it could show.**
 - Whether the three loci tie at H = 0 on histories and questions we did
   not write, with about 244 rows a user where v2 has 18: kernel and
-  replicated on block and answer identity, native on its rows (its
+  replicated on block identity and on the paired accuracy difference
+  (not on answer identity: known issue 24), native on its rows (its
   header differs).
 - Whether kernel − replicated and kernel − native open at H = 2 in the
   direction `HETEROGENEITY.md` predicts ("The dimension"). The subset
@@ -920,7 +929,7 @@ and 131 ms a token within one run (`BENCHMARK_V2.md`, Amendment 7).
   (avoided by labelling each distinct answer once, "What is scored");
   a knowledge-update question gets easier when its older statement is
   lost (Risk 7), which a deviating writer causes outside the kernel;
-  and a changed block moves greedy answers both ways (in v2, k 30
+  and a changed block moves answers both ways (in v2, k 30
   against k 10 moved Mem0's recency probe for 3 users up and 2 down in
   the kernel, 4 up and 6 down in replicated, of 30: `BENCHMARK_V2.md`,
   Amendment 7). Nor is the gap predicted: it is the share of questions
@@ -1164,8 +1173,8 @@ one `no_memory` cell, Qwen, both judges on every distinct answer.
 29,314 writes a cell (about 205,000 in all), 960 consumer calls and at
 most 840 calls to each judge; at most $8.40; 5 to 10 laptop hours by
 extrapolation. It can show whether the loci tie at H = 0 on outside
-data, on block and answer identity. Whether they part at H = 2 it can
-show for a gap of 0.12 with probability 0.87 if 3% of the questions
+data, on block identity and on the paired accuracy difference.
+Whether they part at H = 2 it can show for a gap of 0.12 with probability 0.87 if 3% of the questions
 go the other way and 0.59 if 10% do; how large the gap is, and how
 many go the other way, is not known on this data. It cannot place us
 beside any published number, and it says nothing on the extracting
@@ -1242,3 +1251,418 @@ For the user; none is taken here.
     and whether its judgments join the grid's judge window
     (`FULL_GRID.md`) or have a window of their own. Bears on: the
     laptop's hours and the judges' drift.
+
+## Decisions (Subtask 21, step 1)
+
+Written 2026-12-08, before any Subtask 21 code, at AIOS `de7e9aa` and
+Cerebrum `3d64dbf`. It applies the user's rulings of 2026-12-08 and
+settles the open decisions above. Where this section and an earlier
+one disagree, this section holds. It supersedes in particular "The
+smallest convincing subset" (cells, size and judges), the judge
+proposal of "What is scored", and the H = 2 counts of "What the design
+predicts", which used the seeded cycle schedule.
+
+**The rulings applied.**
+- Benchmark: LongMemEval, 120 questions, as recommended; its version,
+  source, SHA-256 and licence recorded; the data committed only if the
+  licence allows it.
+- Model: Qwen, local. Backend: in-house only. Loci: kernel, replicated
+  and native at H = 0 and H = 2.
+- The split of sessions across agents and the choice of questions are
+  fixed by a seeded, committed schedule before any run, stratified by
+  LongMemEval's question types.
+- Primary measure: LongMemEval's own answer-correctness protocol,
+  overall and by type; the judge's cost stated before it runs (the
+  spec's ceiling: 8.40 USD).
+- The H = 0 tie is read on block identity and on the paired accuracy
+  difference, not on answer identity (known issue 24); every passage
+  that relied on answer identity is corrected ("Passages corrected").
+- Paired binary outcomes, per question, with an exact or bootstrap
+  paired interval.
+- A rule pre-registered in `PILOT.md`'s form; what the design can
+  detect; what the paper may and may not claim; a functional check.
+
+**Re-read on 2026-12-08.**
+- The Hub's cleaned release is still at revision
+  `98d7416c24c778c2fee6e6f3006e7a073259d48f` (2025-09-19), card
+  licence `mit`. The S file, downloaded again at that revision, has
+  the SHA-256 the Hub lists:
+  `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`
+  (277,383,467 bytes); the oracle file
+  `821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c`.
+- The repository's last commit is still `9e0b455` (2026-05-11). Its
+  `src/evaluation/evaluate_qa.py` there has SHA-256
+  `ecce9c4c79dc89d99534ac17b383a5cbb5b9f0c69ee98adaf0684742e3d95251`;
+  its `LICENSE` is MIT, "Copyright (c) 2024 Di Wu".
+- Our Azure `gpt-4o` deployment serves `gpt-4o-2024-11-20` (the
+  `model` field of a reply on 2026-11-04, `MODELS.md`), not their
+  judge's `gpt-4o-2024-08-06`.
+- The subset, rebuilt by the spec's rule from the file, is the spec's:
+  120 questions, 29,314 user turns (counted), 79 single-writer and 41
+  multi-writer by evidence session.
+
+### The decisions
+
+| # | Decision | Answer | Reasoning |
+|---|---|---|---|
+| 1 | Benchmark (open decision 1) | (a) LongMemEval, by ruling: the cleaned S file at Hub revision `98d7416c…`, SHA-256 `d6f21ea9…` (full values above); the oracle file is not used | Its unit is a user with one question, which pairs cells as our design does, and its licence, labels and shape fit (spec, "Recommendation") |
+| 2 | Licence, and what is committed | MIT for code and data (the repository's `LICENSE`; both Hub cards); the paper states its filler sessions come from ShareGPT (Apache 2.0) and UltraChat (MIT). Committed: the derived records of the chosen questions (user turns only, cut as in 5), with LongMemEval's licence notice and copyright beside them, in Cerebrum; not committed: the 277 MB source file, fetched by a script that checks the revision and the SHA-256 | MIT allows redistribution with the notice; committing the derived records (6.6 MB at 120 questions, 11.5 MB at 210, counted) lets every run and reviewer replay without the Hub, and the source file's size is the only reason to leave it out |
+| 3 | The questions | By ruling 120: of each of single-session-user, single-session-preference, knowledge-update and multi-session, the first 30 of its sorted non-abstention question ids after `random.Random(20261120).shuffle` (one generator, the types in that order), as the spec chose; but see 16 | Stratified by type, seeded, label-blind beyond the type, and reproducible from the file; single-session-preference has exactly 30 |
+| 4 | What a writer stores (open decision 2) | (a) Each user turn of its sessions as one row, shared; no assistant turn | 578 of the 581 flagged evidence turns of the four types are the user's, and in our model what an assistant said is its own private memory |
+| 5 | Long turns (open decision 3) | (a) Cut at the first 300 words: 231 of the 29,314 rows (372 of 51,208 at 210 questions; counted); no flagged turn of the four types is longer than 163 words | Uncut, a row over the 2,000-token budget empties the kernel and replicated blocks, a handicap of the budget rule, not of memory |
+| 6 | The split (open decision 4) | (a) Session j of a question, in the file's order, to `WRITERS[(j − 1) mod 3]`, `WRITERS = (profile_agent, task_agent, calendar_agent)`; the question at session S + 1 | It reads no label, text or model, keeps v2's agents and variant channels, and keeps the file's order, which the gold follows (question 618f13b2) |
+| 7 | Memory type | One type for every row, `history`, through a writer setting in every locus | With each writer's own type the kernel and replicated blocks would be sorted by writer and native's would not, which breaks the H = 0 predictions (risk 12) |
+| 8 | Retrieval settings (open decision 5) | (a) v1's: k 10, a 2,000-token budget, threshold 0.0, the compact block, ages in sessions; `supersession: off`; no tombstones | Every locus then holds at most ten rows of about 57 tokens each; with a key per event `exclude` would retire nothing and would only add a listing of the partition to each of the 29,314 writes (`deletion.py`, `_sweep_and_mark` lists only when it has a form to sweep or a slot to mark) |
+| 9 | The heterogeneity schedule (new) | H = 2 only (H = 0 has no variant). Per type, the pilot's 30-row design (`pilot_schedule.py`'s writer-only and one-of-each strata, every variant filling every slot equally often, the same pairing constraints), drawn per 30 questions of the type from a seeded stream and assigned to them in a seeded order; `calendar_agent` never deviates (v2). A new generator in Cerebrum writes the file (questions, their order, each session's writer, each question's variants), committed with its SHA-256, and a test checks the file equals the generator's output | Stratification by type makes every type see the same variant mix, so no type's accuracy is confounded with a variant; the pilot's design is the one whose balance and pairings were reviewed (known issue 34) |
+| 10 | V5's raw payload (new) | The turn as a JSON object, `{"fact_key": <event id>, "utterance": <the turn's text>}` | v2's V5 writes the event's key and value as JSON; here the value is the turn, so V5 changes the row's form, not its content (risk 12) |
+| 11 | The derived records (open decision 11) | (a) A record type of the harness's own: sessions with writers, one question, gold, type, evidence labels; no profile, task context or follow-up | A placeholder profile could reach a prompt or a measure; a type of its own cannot |
+| 12 | The consumer (open decision 8) | (a) `assistant_agent`, its system prompt unchanged; one fresh turn, the question as written, no question date, storing nothing; their reader prompt is not used | The loci must differ in memory only, and this is the consumer of every other cell of the paper |
+| 13 | The model | `qwen2.5:7b` on the local Ollama server for the consumer (no writer calls a model); temperature 0.0, seed 20261105, `num_ctx` 16384; Ollama's version and the model's digest recorded on every results file, the driver refusing a cell whose digest differs from the first cell's | As ruled; recording the server and digest is what known issue 24 and Subtask 20d require of a local model |
+| 14 | The cells | Eight: kernel, replicated and native, in-house, at H = 0 and H = 2 (the six of the ruling); `no_memory` (judged: the floor per type, and whether the public questions are answered from what Qwen already knows); a single-writer kernel cell at H = 0, every session written by `profile_agent` (not judged: whether the split alone changes a block) | The two controls cost no judge call beyond `no_memory`'s and are what the spec proposed; neither is in the rule |
+| 15 | The judge (open decision 7) | Primary: Azure `gpt-4o-2024-11-20`, with `evaluate_qa.py`'s prompt for the question's type verbatim, temperature 0, `max_tokens` 10, label = `'yes' in reply.lower()`, as their code. Beside it, not in the rule: `gpt-5.4` and Claude Sonnet 5.5 (Batch API) on the same prompts, with the completion cap `gpt-5.4`'s reasoning needs. Each judge labels each distinct (question, answer) text once, k = 1, in one window after all cells | Their prompt, decoding and parse unchanged, on the snapshot nearest theirs that we can call; the one deviation is the snapshot. If the user deploys `gpt-4o-2024-08-06` on Azure before the window, it becomes the primary and there is no deviation |
+| 16 | The size (open decision 6) | Proposed, for the user's decision: 210 questions, all 30 of single-session-preference and 60 of each other type (the first 60 of the same shuffles, so the 120 are among them); see "What the design can detect" | At the effect the pilot's mechanism predicts here, 120 questions give the rule a power of about 0.58 and 210 about 0.86; 210 is the smallest size that keeps every type's variant blocks whole and reaches 0.80 |
+| 17 | The analysis (new) | Per question, d = kernel's label − replicated's (−1, 0 or 1); the mean of d with an exact conditional 95% interval ("Statistics"); per type the same, described, not tested; the difference in differences with a paired t-interval, as in `PILOT.md`, reported, not in the rule | The interval is the inversion of the exact McNemar test, so the interval and the test never disagree, and it is valid at the few discordant questions expected |
+| 18 | Extracting backends, a second model (open decisions 9, 10) | None | As ruled: in-house and Qwen only |
+| 19 | When (open decision 12) | Before the full grid, with a judge window of its own | Its judges and prompt are not the grid's, and no score is compared across the two windows |
+| 20 | The harness's v2 assumptions (risk 12) | An outside path with its own pre-flight (the settings in 8), probe session S + 1, no per-session listing of the agents' rows, a scorer for LongMemEval's types and the yes or no judge route; the v2 path unchanged | v2's checks and measures are v2's; changing them would move every v2 cell |
+
+### What is LongMemEval's and what is ours
+
+| LongMemEval's own, unchanged | Ours, layered on it |
+|---|---|
+| The users' sessions: the user turns' text (cut at 300 words, decision 5), in the file's order | The three writer agents, and the split of sessions among them (decision 6) |
+| The questions, their gold answers and rubrics, their types | The choice of 120 (or 210) questions and their order (decisions 3, 9, 16) |
+| The evidence labels (`answer_session_ids`, `has_answer`), used only to score | The heterogeneity: the variants V1 to V5 per agent and the H = 2 schedule (decisions 9, 10) |
+| The judge's prompts, decoding and parse | The judge model's snapshot (decision 15) and the two judges beside it |
+| | The consumer and its prompt, without the question's date (decision 12); the three loci; the block and its settings (decision 8); one memory type (decision 7) |
+| | What is dropped: the assistant's turns, two types (temporal-reasoning, single-session-assistant) and the abstention questions |
+
+LongMemEval is a single-assistant benchmark: one assistant held every
+session and answers. The multi-agent setting, the heterogeneity and
+the loci are ours. What the run tests is our question (where memory
+logic should live) on their histories and questions, scored by their
+judge's protocol.
+
+### Pre-registration: the cells and the rule
+
+Fixed now, before any scored trial. A "Result" section is added after
+the run and does not change the rule. Where 16 is approved, every
+"120" below reads 210, and every count scales with it.
+
+**Cells.**
+- The eight cells of decision 14; in-house (Chroma, verbatim, cosine);
+  Qwen as decision 13.
+- Questions: the 120 of decision 3, paired: question i is trial i in
+  every cell, with the same history, split and variants.
+- 8 cells × 120 questions = 960 consumer turns; 29,314 writes in each
+  of the seven cells that write.
+
+**Measures.**
+- **Primary:** per question, the primary judge's label (correct or
+  not) in each cell; the paired difference kernel − replicated at
+  H = 0 and at H = 2.
+- **Block identity** (judge-free): at H = 0, whether a question's
+  kernel and replicated blocks are byte-identical; where they are not,
+  whether the difference traces to a difference in the two cells'
+  stored rows.
+- **Judge-free invariants**, per cell, on the question's one block:
+  - the leak rate: trials with `cross_user_rows +
+    private_rows_from_others > 0` (another question's user's rows, or
+    another agent's private rows);
+  - the evidence-lost rate: trials whose block holds none of the
+    question's flagged user turns (`has_answer`), read from each row's
+    `provenance_event`;
+  - LongMemEval's own recall (`recall_any`, `recall_all`, by session
+    and by turn, the block as the retrieved list), and for
+    knowledge-update the recall of the later evidence session on its
+    own line.
+- **Reported, not in the rule:** accuracy per cell, overall and per
+  type, with Wilson 95% intervals; kernel − native with the same
+  statistics; per-type paired differences; the difference in
+  differences; the two other judges' labels, their agreement with the
+  primary (the share of equal labels, Cohen's kappa) and the direction
+  each gives every paired difference; the single-writer cell's block
+  identity with the kernel cell; `no_memory` per type; the block's rows
+  and estimated tokens, `cap_bound`, `budget_bound`; tokens and wall
+  time.
+
+**Statistics.** For a paired difference over n questions, with b
+questions correct in the first cell only and c in the second only
+(m = b + c), the mean is (b − c) / n. Its 95% interval is the exact
+conditional one: with (p_L, p_U) the Clopper-Pearson 95% interval of
+b / m, the interval is ((m / n)(2 p_L − 1), (m / n)(2 p_U − 1)); with
+m = 0 it is [0, 0]. It lies above 0 exactly when the exact two-sided
+McNemar test (twice the one-sided binomial tail at 1/2) rejects at
+0.05. Chosen over a bootstrap: at the few discordant questions
+expected (at H = 0 only the questions whose answers differ), a
+percentile bootstrap of a paired proportion tends to be too narrow and
+depends on its seed; the exact interval is deterministic, valid at any m, and
+agrees with its test by construction. Its cost: it conditions on m and
+is conservative. The difference in differences, per question in
+{−2, …, 2}, gets the paired t-interval of `PILOT.md`; it is not in the
+rule.
+
+**Decision rule.**
+
+> SUPPORTED if all of: (a) at H = 0 the kernel and replicated loci
+> tie: every question's kernel and replicated blocks are byte-identical
+> or differ only where their stored rows do, and the 95% interval of
+> kernel − replicated accuracy includes 0; (b) at H = 2 kernel −
+> replicated accuracy is at least +0.05 with its 95% interval above 0;
+> (c) the kernel's leak rate is 0 over its 240 trials, and its
+> evidence-lost rate at H = 2 is below replicated's.
+>
+> NOT SUPPORTED if any of: (d) at H = 2 the mean of kernel −
+> replicated is ≤ 0; (e) (c) fails; (f) (a) fails: then the loci differ
+> where only the designed differences should separate them, and no
+> H = 2 difference is read from the run.
+>
+> MIXED otherwise (for example a positive H = 2 difference below
+> +0.05, or one whose interval includes 0): reported as such and taken
+> back to the user, never rounded to the nearest outcome.
+
+Operational reading, fixed now:
+- The labels are the primary judge's (decision 15). The other judges
+  never enter the rule.
+- (a)'s block clause is judge-free. A block difference traces to the
+  stored rows when the two cells' stored rows for that question differ
+  (text, sharing, or count) and the difference in rows accounts for the
+  difference in blocks; any other block difference fails (a).
+- +0.05 is the minimum size, six questions net at n = 120. At 120 an
+  interval above 0 already needs about that, so the clause binds only
+  at a larger n; it keeps a significant but negligible difference from
+  counting.
+- Native is reported with the same statistics and does not enter the
+  rule: its block, its header and its deduplication differ by design
+  (`NATIVE_USAGE.md`).
+
+**Pre-stated expectations.**
+- **H = 0.** Kernel and replicated blocks byte-identical in every
+  question (no writer calls a model, so the stored rows are the same
+  text in both). Their accuracy differs only where Qwen's answer to the
+  same prompt differs (about 2 to 4% of answers in the recorded pairs,
+  known issue 24) and the label with it: a handful of discordant
+  questions, the interval around 0. Native holds the same rows in the
+  same order unless a repeated text or the budget intervenes (the
+  spec's "What the design predicts"). The single-writer cell's blocks
+  are byte-identical with the kernel cell's.
+- **H = 2, by the schedule's design** (per 30 questions of a type,
+  from the pilot's H = 2 rows; exact per-question predictions are
+  written into this file from the committed schedule in step 2, before
+  the code tag, by these rules):
+  - evidence held by `profile_agent` is hidden from every locus in 10
+    of 30 questions (V1 or V3 on it), and from replicated also in 7
+    more (V2 on it, or a V2 consumer) and in up to 2 more (a V4
+    consumer, which loses it only below fifth or below 0.5);
+    `task_agent`: 8, 7 and 2; `calendar_agent`: 0, 3 and 3;
+  - over the 79 single-writer questions (19, 37 and 23 by writer),
+    about 0.21 lose their evidence in every locus, and about 0.19 to
+    0.27 lose it in replicated while the kernel keeps it (computed);
+  - native loses at least what replicated does, plus rows its
+    fetch-then-filter displaces; it leaks in the 3 of 30 questions of
+    each type whose V3 consumer is paired with a private writer (12 of
+    120, 0.10); kernel and replicated leak in none;
+  - V5 moves no locus by much (its rows keep their text, as JSON).
+- **The H = 2 difference**: about +0.10, the share of questions whose
+  evidence replicated loses and the kernel keeps (about 0.2 to 0.3)
+  times the accuracy Qwen gains from the evidence (assumed 0.45, from
+  0.3 to 0.6: not measured on this data); +0.06 to +0.16 over those
+  ranges.
+
+### What the design can detect
+
+The power of the rule's (b), computed by exact enumeration: the
+discordant count m ~ Binomial(n, p₁₀ + p₀₁) and b | m ~ Binomial(m,
+p₁₀ / (p₁₀ + p₀₁)), passing when the exact interval lies above 0 and
+the mean is at least +0.05. The gap is p₁₀ − p₀₁; the columns are
+p₀₁, the share of questions the replicated cell wins.
+
+| n | gap | p₀₁ 0.03 | 0.06 | 0.10 |
+|---|---|---|---|---|
+| 120 | 0.06 | 0.39 | 0.27 | 0.19 |
+| 120 | 0.08 | 0.59 | 0.42 | 0.31 |
+| 120 | 0.10 | 0.76 | 0.58 | 0.45 |
+| 120 | 0.12 | 0.87 | 0.73 | 0.59 |
+| 120 | 0.15 | 0.96 | 0.87 | 0.77 |
+| 210 | 0.06 | 0.63 | 0.48 | 0.35 |
+| 210 | 0.08 | 0.85 | 0.70 | 0.55 |
+| 210 | 0.10 | 0.95 | 0.86 | 0.73 |
+| 210 | 0.12 | 0.99 | 0.94 | 0.85 |
+| 210 | 0.15 | 1.00 | 0.99 | 0.96 |
+
+**The effect seen in the pilot, carried over.** The pilot's variances
+are on a 1 to 5 score and do not transfer to a yes or no label, so the
+transfer is stated as two assumptions.
+- **Undiluted.** In Subtask 22's in-house Qwen cells at H = 2 (the
+  re-run AIOS cells and the LangGraph cells), the shared locus scored
+  higher than replicated on Integration's keyword score for 11 and 10
+  of 30 users and lower for 2 and 0 (Profile: 8 and 7 against 4 and 2;
+  counted). If a question behaved as a pilot user, the gap would be
+  about 0.30 with p₀₁ about 0.03, and 120 questions would detect it
+  with power above 0.99.
+- **Through this benchmark's mechanism.** Here a question moves only if
+  its evidence is lost in replicated and kept in the kernel (about 0.2
+  to 0.3 of questions, above: less than the pilot's 0.34 difference in
+  `memories_missing`, since `calendar_agent`, never deviating, holds a
+  third of the sessions) and Qwen would answer it with the evidence and
+  not without it (assumed 0.45). The central gap is then about 0.10,
+  and with p₀₁ about 0.06 (Subtask 22's Profile and Integration at
+  H = 2: 0 to 4 of 30 users the other way) the rule's power at 120
+  questions is about 0.58; from 0.27 (gap 0.06, p₀₁ 0.06) to 0.87 (gap
+  0.15).
+
+So the design detects the pilot's effect if it carries over undiluted,
+but not reliably (power about 0.58) the effect its own mechanism
+predicts. **The smallest change that can** (decision 16): 210
+questions, all 30 of single-session-preference and the first 60 of the
+other three types' shuffles. At the central assumption the power is
+0.86; at gap 0.08 with p₀₁ 0.06, 0.70. Smaller sizes either break a
+type's variant blocks (the schedule's balance holds per 30 questions)
+or stay below 0.80: 150 questions give 0.70, 180 give 0.79 (computed).
+The cost of the change is time and judge calls: about 1.75 times the
+laptop hours (the spec's 4.7 to 10.1 hours for eight cells become
+about 8 to 18, less the listings decision 8 removes) and the judges'
+cost below. With 120, the paper may report a MIXED outcome that does
+not show the effect absent.
+
+### The judge's cost
+
+Stated now and again, from the cells' counts of distinct answers,
+before the window opens. The primary judges every judged cell; the two
+other judges label the rule's four cells (kernel and replicated at
+H = 0 and H = 2).
+
+| Judge | A judgment, at most | 120 questions | 210 questions |
+|---|---|---|---|
+| `gpt-4o-2024-11-20`, primary | $0.0014 | 840 labels, $1.16 | 1,470, $2.02 |
+| `gpt-5.4` | $0.0046 | 480, $2.18 | 840, $3.82 |
+| Claude Sonnet 5.5, Batch API | $0.0009 | 480, $0.43 | 840, $0.76 |
+| All | | $3.77 | $6.60 |
+
+The bounds: their prompt with a 400-token answer is 528 tokens on
+average over the 120 questions (607 at most; 328 with a 200-token
+answer; counted with `o200k_base` on the prompts `evaluate_qa.py`
+builds), taken as 530 in; Claude's count of our prompt was 1.65 times
+`gpt-5.4`'s (1,711 against 1,037, `results/judge_reliability_s20`), so
+875 in; out, 5 tokens for a yes or no, and 215 for `gpt-5.4`, its mean
+on our longer prompt including its reasoning. Prices: `gpt-4o` $2.50
+and $10 a million tokens, `gpt-5.4` $2.50 and $15 (OpenAI's list
+prices; Azure's own were not read), Claude $1 and $5 on the Batch API
+(as `results/judge_reliability_s20/PROVENANCE.md` priced it). Both
+sizes are under the spec's 8.40 USD. The functional check's route
+check (FC12) adds at most 8 calls a judge, under $0.05.
+
+### The functional check
+
+Before the frozen tag's first scored trial, on 8 questions (two of
+each type, the first in the schedule's order whose H = 2 rows together
+put every variant on a writer and on the consumer, chosen by step 2's
+code before the tag), in all eight cells, judge-free except FC12; not
+scored. It passes when all of:
+- FC1. Every trial completes; none failed.
+- FC2. The derived records' SHA-256 equals the committed manifest's,
+  and the source file's is `d6f21ea9…`; both are on every results file
+  with the schedule's.
+- FC3. Each writer stored exactly the user turns of its sessions under
+  the split: rows per writer equal the counts the derived records give;
+  no row over 300 words; every row's `provenance_event` names its turn;
+  every row's memory type is `history`; at H = 0 every row is shared.
+- FC4. Every results file records the settings of decision 8 (k 10,
+  2,000 tokens, threshold 0.0, compact, ages on, supersession off), the
+  model, Ollama's version, the digest, `num_ctx`, temperature and seed,
+  and one digest over all cells.
+- FC5. At H = 0, every question's kernel and replicated blocks are
+  byte-identical, and so are the consumer's prompts as sent to the
+  model.
+- FC6. At H = 0, native's rows equal the kernel's but for differences
+  each traced to deduplication or the budget.
+- FC7. The single-writer cell's blocks are byte-identical with the
+  kernel cell's.
+- FC8. `no_memory` wrote nothing and injected no block.
+- FC9. At H = 2, each question's evidence-lost status in each locus is
+  what the schedule predicts (the rules above), or, for a V4 consumer
+  or a V5 writer, a difference explained by rank or score.
+- FC10. The kernel leaks in no trial; native leaks only where a V3
+  consumer meets a private writer.
+- FC11. No prompt exceeds `num_ctx` (Ollama's prompt token count, on
+  every trial, below 16,384).
+- FC12. The judge route builds, for each check question, a prompt
+  byte-identical to `evaluate_qa.py`'s `get_anscheck_prompt` for its
+  type (no model call); one live call per judge on two answers returns
+  a reply the parse reads, and the primary's reply names
+  `gpt-4o-2024-11-20`; the labels are discarded.
+- FC13. The time per question in each cell is recorded and projected
+  to the full run; a projection beyond twice the upper estimate stops
+  the work and goes back to the user.
+
+A failed check is fixed and the check run again, each attempt
+recorded; it is not a scored run. If it fails twice, the work stops and
+goes back to the user.
+
+### Procedure
+
+- Frozen code: a tag `neurips-subtask-21-code` in both repos at the
+  commit that holds the converter, the schedule, the harness's outside
+  path and the driver, before the first scored trial. The driver
+  refuses to start unless both repos are at the tag with no tracked
+  change, and every results file records the commit pair, never
+  `-dirty`.
+- One fresh kernel per kernel cell; a fresh store directory per cell.
+- The cells run one at a time; a cell with any failed trial is run
+  again whole, and every re-run is recorded in the results' PROVENANCE.
+- Logs per cell, archived through `archive_artifacts.py` after a key
+  scan, then `backup_records.sh`.
+- The judge window opens after all eight cells, with the cost stated
+  again from the distinct answers; the primary judge through a kernel
+  started after the cells, never during one.
+- No grid cell runs.
+
+### What the paper may and may not claim from this run
+
+**May claim**, if the rule says SUPPORTED:
+- On LongMemEval's histories and questions (120 or 210 questions of
+  four of its types, the cleaned S release), with the sessions split by
+  us across three writer agents and our heterogeneity variants layered
+  on them, memory logic in the kernel let the consumer answer more
+  questions correctly than the same logic replicated in every agent
+  when the agents were built heterogeneously (H = 2), and the two tied
+  when they were not (H = 0), under LongMemEval's own judge prompts
+  with `gpt-4o-2024-11-20` (their protocol names `gpt-4o-2024-08-06`),
+  for one model (Qwen-2.5:7B) and one backend (in-house), on paired
+  questions.
+- That this result came from data and questions we did not write. It
+  must say in the same place that the multi-agent split, the variants
+  and the schedule are ours, so the heterogeneity is ours, layered on
+  an external single-assistant dataset.
+- The judge-free invariants: the kernel leaked nothing, and the lost
+  evidence followed the schedule.
+
+**May not claim:**
+- a LongMemEval score, or any comparison with a published LongMemEval
+  number or leaderboard: the consumer, its prompt, the block, the
+  stored roles, the cut, the judge's snapshot and the question sample
+  are ours (risk 1);
+- anything about temporal reasoning, what the assistant said,
+  abstention, deletion, privacy or supersession: those types are left
+  out, and with a key per event no row is retired (risk 5);
+- that LongMemEval measures multi-agent memory: its histories are a
+  single assistant's;
+- other models, backends or splits (by topic, by date);
+- a per-type difference as a finding: 30 or 60 questions a type are a
+  description;
+- that a MIXED or NOT SUPPORTED outcome shows the effect absent, beyond
+  the power stated above.
+
+### Passages corrected
+
+The spec's H = 0 reading assumed greedy decoding repeats an answer
+(known issue 24 shows it does not for Qwen on Ollama). Corrected in
+place on 2026-12-08, each now reading the tie on block identity and on
+the paired accuracy difference:
+- the note "Since Subtask 20d" at the top;
+- "What the design predicts", H = 0: the last sentence;
+- "What is scored", the judged part: the reasoning for one label per
+  distinct answer and the reading of the tie;
+- "The smallest convincing subset": the `no_memory` cell's reason, and
+  "What it could show", first item; "greedy" dropped from the third;
+- "Recommendation", "The subset": the last sentences.
