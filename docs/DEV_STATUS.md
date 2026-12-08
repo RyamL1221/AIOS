@@ -75,7 +75,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Step 1 (decisions, pre-registered pass rule) written; stopped for review |
+| 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Step 1 approved with rulings R1 to R6; steps 2 to 4 in progress |
 
 ### Subtask 1
 
@@ -4998,11 +4998,21 @@ reproduction, not a second grid.
   re-judging the six matching AIOS cells in the same window;
 - what the paper may and may not claim.
 
-Flagged for review: the ruling's "the spec's six" cells name a native
-cell and no v2 cell, where the spec's core six were four v1 and two v2
-cells with no native cell; the section follows the cells the ruling
-names. Also recorded there: the AIOS reference ran on Ollama 0.40.11,
-this run will use 0.40.16.
+**Review of step 1** (2026-12-07): approved at `d1a7755`, with six
+rulings (R1 to R6, `SECOND_RUNTIME.md`, "Rulings on review"): the six
+cells as written (the ruling's "the spec's six" was wrong wording, not
+wrong cells); a pre-registered extension of the shared and replicated
+cells to `users_v1`'s 150 users if, and only on the user's word after,
+the outcome is MIXED; the six AIOS reference cells re-run the same day
+at the same tag, server and digests, the November cells kept as
+history; the replicated agents' path unchanged by the move, proved as
+in Subtask 20b; the three-process boundary with FC11 (one recorded
+model configuration, byte-identical H = 0 prompts where blocks are);
+the judge approved at about 2.5 USD, reported beside the rule. Also
+recorded: the November cells ran on Ollama 0.40.11; the re-run and the
+LangGraph cells use the server installed now (0.40.16 on 2026-12-07).
+Stop conditions: a second failed functional check, `sandbox-exec`
+failing, or a MIXED outcome.
 
 ## Notes for the paper
 

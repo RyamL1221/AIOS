@@ -1361,22 +1361,39 @@ holds. It supersedes, in particular:
   after Subtask 20c, not here.
 - Cells: six, the shared layer, replicated and native at H = 0 and
   H = 2, on 30 paired users; judge-free measures are the primary
-  result. The judge is not run without the user's yes.
+  result. The judge was not to run without the user's yes, given on
+  review (R6).
 - The layer's process: the option that makes it a boundary agents
   cannot bypass.
 - The pass rule is pre-registered before any scored run, in
   `PILOT.md`'s form.
 
-**A discrepancy in the rulings, flagged.** The ruling calls the six
-cells "the spec's six" and names them as shared, replicated and native
-at H = 0 and H = 2. The spec's six core cells were different: four v1
-cells (shared and replicated at H = 0 and H = 2) and two v2 cells at
-H = 0, with no native cell ("The cells"; "What this would not show"
-leaves a native LangGraph locus out). This section follows the cells
-the ruling names: v1 only, with a native cell, and no v2 cell. If "the
-spec's six" was meant, the native cell is dropped and the two v2 H = 0
-cells come back (about 1.3 hours of Qwen, no cost); the rule below is
-unchanged either way.
+**The ruling's wording, corrected** (the user, 2026-12-07). The
+ruling called the six cells "the spec's six"; the spec's core six were
+four v1 and two v2 cells with no native cell. The wording was wrong,
+not the cells: the run is the six cells the ruling names, shared,
+replicated and native at H = 0 and H = 2, v1, in-house, Qwen. No v2
+cell.
+
+**Rulings on review** (the user, 2026-12-07, approving step 1 at
+`d1a7755`), applied below:
+- R1. The cells, as above.
+- R2. If the outcome is MIXED, the shared and replicated cells are
+  extended to all 150 users of `users_v1` and the same rule applied to
+  them ("The extension, if MIXED"); no other extension.
+- R3. The AIOS reference is re-run, not reused: the six matching AIOS
+  cells, judge-free, at the same frozen tag, on the same day, with the
+  same Ollama version and model digest as the LangGraph cells. The
+  November cells are reported beside them as history.
+- R4. The library move leaves the replicated agents' code path
+  unchanged: each still builds its own `MemoryPipeline`, with no host
+  object. Proved as in Subtask 20b ("How step 2 shows the kernel
+  unchanged").
+- R5. The boundary is the three processes with the sandbox, and the
+  functional check gains FC11.
+- R6. The judge runs, as costed, in one window over the LangGraph cells
+  and the re-run AIOS cells, reported beside the rule and never part of
+  it; the cost is stated again before it runs.
 
 ### The decisions
 
@@ -1387,15 +1404,15 @@ unchanged either way.
 | 3 | The model and its route | Qwen-2.5:7B, by ruling, through `ChatOllama` (`langchain-ollama` 1.1.0, or the newest release step 3 finds that fits the venv's `ollama`), with `num_ctx` 16384, temperature 0.0 and seed 20261105 set explicitly, the model's digest and the Ollama server's version recorded on every results file | It fits the venv's pins without upgrading a library the backends call (risk 7), and the loci are compared within the runtime, so the route need not be the kernel's LiteLLM; `num_ctx` must be set because `ChatOllama` sends none otherwise (risk 6) |
 | 4 | Backends | In-house only, by ruling; Mem0 decided after Subtask 20c | No extraction cost or noise, and in-house is the backend whose AIOS cells give the reference below |
 | 5 | The rule | The pre-registered rule below: judge-free, the keyword score in `PILOT.md`'s form, with the judge-free invariants | The ruling makes judge-free measures primary, and the keyword score is the one judge-free score with a per-user paired difference on Profile and Integration and an AIOS reference for the same users |
-| 6 | v2 beyond H = 0 | None; and no v2 cell at H = 0 either (see the discrepancy above) | The ruling's six cells are v1; v2 at H = 0 is predicted to tie and would show that deletion and selection carry over, not that placement matters |
+| 6 | v2 beyond H = 0 | None; and no v2 cell at H = 0 either (R1) | The ruling's six cells are v1; v2 at H = 0 is predicted to tie and would show that deletion and selection carry over, not that placement matters |
 | 7 | How strong the wall is | (b): the layer in a process of its own, and the agents' process sandboxed by the OS; detail in "The boundary" below | Only a process boundary keeps an agent from the layer's objects, and only an OS sandbox keeps it from the store's files and the model's server; one process would let an agent bypass every acceptance rule (listed below) |
 | 8 | The form of concurrency | Not applicable: no option C, so no concurrent cell | Every cell runs its turns one at a time, as the pilot's did |
 | 9 | Where the code lives, which venv | Cerebrum, in its venv; `langgraph`, `langchain-core` and `langchain-ollama` pinned in Cerebrum's `requirements-lock.txt` (and AIOS's lock only if a test there imports them); no `langchain` package, which plain nodes do not need | A third venv could add numerics drift to the blocks' ranking (risk 7; `DEV_STATUS.md`, Subtask 19); the harness, the scorer and the variants are Cerebrum's |
-| 10 | When it is judged | Not judged unless the user says yes. If yes: at k = 1 for both judges, in one window with the six matching AIOS pilot cells judged again (cost below) | Scores from two judging windows are not compared (`FULL_GRID.md`, "The judge window"), so a judged LangGraph number needs its AIOS reference judged with it |
+| 10 | When it is judged | Approved (R6): at k = 1 for both judges, in one window over the six LangGraph cells and the six re-run AIOS cells (R3), after all twelve have run (cost below) | Scores from two judging windows are not compared (`FULL_GRID.md`, "The judge window"), so a judged LangGraph number needs its AIOS reference judged with it |
 | 11 | The layer's memory calls | (a): each call served on its own thread in the layer's process, no queue | Every cell is sequential, so the commit order cannot differ, and the library's guarantee (a read waits for every write accepted before it) holds per call |
 | 12 | The native cell (new) | `native_inhouse`'s convention (`NATIVE_USAGE.md`, "native_inhouse"): each agent writes and searches its own Chroma store directly, run as LangGraph nodes; reported, not in the rule, as in the pilot | It is the AIOS pilot's native cell on the same backend, so the cells compare; LangGraph's own store (`InMemoryStore` with an index) would change the backend along with the locus |
 | 13 | Condition names (new) | `lg_shared_inhouse`, `lg_replicated_inhouse`, `lg_native_inhouse`; every results file and trial records `runtime: langgraph`, the locus as `kernel` / `replicated` / `native`, and `LANGSMITH_TRACING` | The analyses then read the cells as they read AIOS's, and the runtime is never inferred from a name |
-| 14 | Order of work (new) | Step 2 (the library move, AIOS proven unchanged), step 3 (layer, harness, CI job on the stub), then the functional check on users 0 to 4 against the criteria below, then the six cells | As ruled; nothing is scored before the functional check passes |
+| 14 | Order of work (new) | Step 2 (the library move, AIOS and the replicated path proven unchanged), step 3 (layer, harness, CI job on the stub, the 150-user schedule), the frozen tag, then on one day: the functional check on users 0 to 4 against the criteria below, the six LangGraph cells and the six AIOS reference cells; then the judge's window | As ruled; nothing is scored before the functional check passes |
 
 ### The library move: what moves and what stays
 
@@ -1479,10 +1496,24 @@ must hold.
 
 **How step 2 shows the kernel unchanged.** A test per moved rule that
 fails before the move (the host does not exist, or answers
-differently); the AIOS suites; then the in-house v2 functional check
-run again and compared probe by probe with `bench_v2_functional_f20d`
-by `bench_v2_compare.py`: no difference, or each one explained. The new
+differently); the AIOS suites; then, as in Subtask 20b:
+- the in-house `pilot_v1` H = 2 pair (`kernel_shared` and
+  `replicated_inhouse`, Qwen, 30 users, no judge) run on the commit
+  before the move and again after it, the blocks and the judge-free
+  records compared user by user;
+- the in-house v2 functional check run again and compared probe by
+  probe with `bench_v2_functional_f20d` by `bench_v2_compare.py`.
+No difference of any kind, or each one explained. The new
 `PIPELINE_VERSION` is recorded in DEV_STATUS.
+
+**The replicated agents' path is not touched** (R4). A replicated
+agent still builds its own `MemoryPipeline` over its own provider,
+barrier, resolver and quota (Cerebrum
+`cerebrum/example/agents/replicated/agents.py`), and constructs no host
+object: the host is the kernel's and the layer's only. A test builds a
+replicated agent and fails if a host object exists in it or if its
+pipeline shares a barrier, resolver or quota with any other; the H = 2
+pair above shows its blocks unchanged.
 
 ### The boundary
 
@@ -1581,12 +1612,22 @@ the run and does not change the rule.
   LangGraph gap minus the AIOS gap, per user, with its interval, not
   tested; tokens and wall time.
 
-**The AIOS reference**, the same users, backend, model and scorer (the
-pilot's in-house Qwen cells, kernel − replicated, keyword score;
-Cerebrum `results/s20_rejudge/pilot_report/keyword.md`). It ran on
-Ollama 0.40.11; this run uses the server installed now, 0.40.16
-(`MODELS.md`), which is one more reason the two runtimes' scores are
-reported beside each other, not tested against each other.
+**The AIOS reference is re-run** (R3): the six matching AIOS cells,
+`kernel_shared` (in-house), `replicated_inhouse` and `native_inhouse`
+at H = 0 and H = 2, on the same 30 users and schedule, judge-free, at
+the same frozen tag and on the same day as the LangGraph cells, on the
+same Ollama server version and model digests (every results file
+records them; the driver refuses a run whose digests differ from the
+LangGraph cells'). The LangGraph numbers are reported beside these,
+with the same statistics, and the per-user difference of the two gaps
+with its interval, not tested. The rule is the LangGraph run's; what it
+would say of the re-run AIOS cells is reported, not part of the
+outcome.
+
+**History: the November cells** (the pilot's in-house Qwen cells,
+2026-11-07 and 08, Ollama 0.40.11, kernel − replicated, keyword score;
+Cerebrum `results/s20_rejudge/pilot_report/keyword.md`), reported
+beside the re-run as history.
 
 | Dimension | H = 0 | H = 2 | H2 − H0 |
 |---|---|---|---|
@@ -1619,7 +1660,7 @@ in native at H = 2; `memories_missing` at H = 2 0.53 (kernel), 0.87
 > such and taken back to the user, never rounded to the nearest
 > outcome.
 
-Under this rule the AIOS reference above is REPRODUCED, through
+Under this rule the November cells are REPRODUCED, through
 Integration only: (a) holds, (b) and (c) hold on Integration (+0.80
 [+0.25, +1.35]; +0.73 [+0.21, +1.26]) and fail on Profile, and (d)
 holds. Its Integration interval at H = 2 starts at +0.25, so a smaller
@@ -1632,8 +1673,8 @@ effect being absent (risk 10).
 - H = 2: the gap comes from the V2 consumer and writer (the layer
   canonicalizes the alias) and the V4 consumer (the layer ignores its
   own settings); V1 and V3 private writers are missed in every locus;
-  V5 moves no locus. `memories_missing` per user equals the AIOS cell's
-  of the same locus: 16 of 30 shared, 26 of 30 replicated, 23 of 30
+  V5 moves no locus. `memories_missing` per user equals the AIOS cells'
+  (November and re-run) of the same locus: 16 of 30 shared, 26 of 30 replicated, 23 of 30
   native. Native leaks for users 5, 15 and 25 only (a V3 consumer with
   a private writer), a rate of 0.10.
 - Keyword gaps of about the AIOS size: Integration near +0.8, Profile
@@ -1653,17 +1694,24 @@ pass before the six cells run; not scored):
 - FC6. The sandbox is armed: before the cells, a probe run in the
   agents' sandbox fails to read the store's directory and fails to
   connect to Ollama.
-- FC7. Each user's `memories_missing` equals the AIOS pilot cell's of
-  the same locus and H.
+- FC7. Each user's `memories_missing` equals the November AIOS cell's
+  of the same locus and H (the re-run runs after the check).
 - FC8. At H = 0, every difference between a user's shared and
   replicated blocks traces to a difference in the writers' stored rows.
 - FC9. At H = 2, each variant moves, user by user, what it moves in the
   AIOS cell of the same schedule, in `heterogeneity_report.py`'s
   columns (risk 8).
 - FC10. The shared layer leaks in no trial.
+- FC11. The layer's model client and every replicated (and native)
+  agent's are built from one recorded configuration (model, digest,
+  `num_ctx`, temperature, seed), which every results file holds; and
+  at H = 0 the consumer's prompt, as sent to the model, is
+  byte-identical between shared and replicated for every user whose
+  blocks are.
 
 A failed check is fixed and the check run again, each attempt
-recorded; it is not a scored run.
+recorded; it is not a scored run. If it fails twice, the work stops
+and goes back to the user.
 
 **Procedure.**
 - Frozen code: a tag `neurips-subtask-22-code` in both repos at the
@@ -1677,22 +1725,56 @@ recorded; it is not a scored run.
   recorded in the results' PROVENANCE.
 - Logs per cell, archived through `archive_artifacts.py`, then
   `backup_records.sh` (DEV_STATUS rules 4 and 7).
+- The AIOS reference cells run through `run_pilot_v1.sh`'s phases (an
+  in-house kernel for `kernel_shared`, a kernel with memory off for
+  the agent cells, 0 kernel memory operations checked), from the same
+  tag, after the LangGraph cells, the same day.
+- If `sandbox-exec` fails on this machine, the run stops and goes back
+  to the user.
 - Time: the AIOS cells' rates (49.2 and 44.5 s per user in the kernel,
   38.3 and 37.2 in replicated, logs that include the judge's calls)
-  give about 2 hours for the six cells and 20 minutes for the check,
-  and Qwen's speed varies about twofold with the laptop's heat (known
-  issue 48). No model or judge cost.
+  give about 2 hours for the six LangGraph cells, about 2 for the six
+  AIOS cells, and 20 minutes for the check; Qwen's speed varies about
+  twofold with the laptop's heat (known issue 48). No model cost; the
+  judge's below.
 
-### The judge, if the user says yes
+### The extension, if MIXED (R2)
 
-At k = 1 for both judges, on v1's Profile and Integration:
+Fixed now, before any scored run. If, and only if, the 30-user outcome
+is MIXED:
+- `lg_shared_inhouse` and `lg_replicated_inhouse` at H = 0 and H = 2,
+  and the AIOS `kernel_shared` (in-house) and `replicated_inhouse`
+  cells at the same levels, are run on all 150 users of `users_v1`
+  (`pilot_v1` is its first 30), under a schedule generated by
+  `pilot_schedule.py` for 150 users. The schedule is generated and its
+  SHA-256 recorded in this file before the first scored trial
+  (`pilot_schedule.py` gains a user-count option for it; the 30-user
+  file is unchanged). Its assignment of variants differs from
+  `pilot_v1`'s, so all 150 users are run, the first 30 included, in
+  cells of their own.
+- The same rule, (a) to (g), is applied to the 150 LangGraph users
+  ((d)'s leak rate over the shared layer's 300 trials). The AIOS cells
+  are reported beside them, as above.
+- The 30-user outcome is still reported as MIXED, beside the
+  extension's.
+- It runs only on the user's word, after the MIXED result is reported.
+  No other extension, and none after REPRODUCED or NOT REPRODUCED.
+- Its cost: 600 LangGraph and 600 AIOS trials, no judge (the judge's
+  window covers the 30-user cells only), about 8 hours of Qwen at the
+  rates above.
+
+### The judge (approved, R6)
+
+At k = 1 for both judges, on v1's Profile and Integration, in one
+window after the twelve cells have run. The cost is stated again,
+from the cells' answer counts, before the window opens:
 - the LangGraph cells: 180 answers to the primary judge (gpt-5.4 on
   Azure, through a kernel started after the cells, never during one) at
   about 0.0057 USD each, 1.03 USD, and 54 to the second judge (Claude
   Sonnet 5.5 through the Batch API; the fixed 30% subset, 9 of users 0
   to 29, in six cells) at about 0.0037 USD each, 0.20 USD;
-- the six matching AIOS pilot cells judged again in the same window
-  (decision 10): the same counts, 1.23 USD.
+- the six re-run AIOS cells (R3) in the same window: the same counts,
+  1.23 USD.
 
 About 2.5 USD and 15 minutes of judging (the Subtask 20 re-judge took
 21 minutes for 1,350 answers at eight workers, and its batch 4
@@ -1715,13 +1797,16 @@ scores would be reported beside the rule's, not added to it.
 - The layer was a process boundary the agents' sandboxed process could
   not go around in the run (FC6), stricter on session opening than
   AIOS's own runs.
+- Beside the re-run AIOS cells of the same day, server and model
+  digests, the gap was of the size reported (a description, not a
+  test).
 
 **May not claim:**
-- anything about the judged LLM score, unless the user approves the
-  judge;
+- a judged result as the finding: the judged LLM scores are reported
+  beside the rule's, never in it;
 - that the two runtimes score alike, or that the LangGraph gap equals
-  AIOS's: the model is reached through another client, on another
-  Ollama server version, and the difference is reported, not tested;
+  AIOS's: the model is reached through another client, and the
+  difference against the re-run AIOS cells is reported, not tested;
 - other models or backends (Mem0 is decided after Subtask 20c), or v2:
   deletion, supersession, the decision items, the stress dimensions
   (no concurrent, wrong-user or writer-scoped cell runs here);
