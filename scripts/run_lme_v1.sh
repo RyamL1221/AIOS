@@ -11,6 +11,8 @@
 #   MODE=fc: the eight cells on the functional check's 8 questions
 #     (the schedule's ``functional_check``), then FC1-FC11, FC13; FC12
 #     (the judge route, live) with JUDGE=fc12.
+#   MODE=fc12: FC12's live judge-route check (one call per judge on two
+#     of the FC run's answers; OUTROOT is the FC run's).
 #   MODE=scored: the eight cells on the 210, refused unless both repos
 #     are at the tag neurips-subtask-21-code (TAG).
 #   MODE=extension: the rule's four cells on the extension's 30 (R3).
@@ -65,8 +67,8 @@ case "$MODE" in
     extension)
         CELLS="kernel_h0 replicated_h0 kernel_h2 replicated_h2"
         ROLE=extension; REQUIRE_TAG=(--require-tag "$TAG") ;;
-    judge) CELLS="" ;;
-    *) echo "MODE must be calibration, fc, scored, extension or judge" >&2
+    judge|fc12) CELLS="" ;;
+    *) echo "MODE must be calibration, fc, fc12, scored, extension or judge" >&2
        exit 1 ;;
 esac
 
@@ -247,6 +249,24 @@ EOF
     fc)
         analysis fc fc.json $CELLS || true
         echo "$(date) functional check: passed=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['passed'])" "$OUT/fc.json")" ;;
+    fc12)  # FC12's live judge-route check, on the FC run's answers
+        fc12_run() {
+            (set -a; . "$AIOS/.env"; set +a; export AIOS_ROOT="$AIOS"
+             cd "$CEREBRUM" && .venv/bin/python -m benchmarks.shared_memory.lme_judge \
+                fc12 --cells "$OUT/kernel_h0/results_kernel_h0.json" \
+                --out "$OUT/fc12") >> "$LOGS/fc12.log" 2>&1
+        }
+        if [ "${JUDGE_SPEND_APPROVED:-}" != 1 ]; then
+            fc12_run; tail -2 "$LOGS/fc12.log"
+            echo "$(date) fc12: awaiting the user's approval (JUDGE_SPEND_APPROVED=1)"
+            exit 3
+        fi
+        mode --kernel-memory off
+        start_kernel fc12
+        fc12_run; status=$?
+        stop_kernel
+        echo "$(date) fc12: $([ $status -eq 0 ] && echo passed || echo FAILED)"
+        [ $status -eq 0 ] || exit 1 ;;
     judge)
         judged="kernel_h0 replicated_h0 native_h0 no_memory_h0 kernel_h2 replicated_h2 native_h2"
         judge_window "$judged" "kernel_h0 replicated_h0 kernel_h2 replicated_h2"

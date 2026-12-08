@@ -198,3 +198,17 @@ def test_no_judge_runs_without_the_users_approval(tmp_path):
     assert judge.returncode == 3
     assert not any(" judge --judge" in c
                    for c in calls(aios, "lme_judge"))
+
+
+def test_fc12_states_its_cost_and_needs_approval(tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "fc12")
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "awaiting the user's approval" in result.stdout
+    assert not calls(aios, "lme_run")
+    assert not [m for m in calls(aios, "mode")]  # no kernel set up
+    approved = launch(aios, "fc12", JUDGE_SPEND_APPROVED="1")
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+    fc12 = [c for c in calls(aios, "lme_judge") if " fc12 " in c]
+    assert len(fc12) == 2 and "kernel_h0/results_kernel_h0.json" in fc12[1]
+    assert "--kernel-memory off" in calls(aios, "mode")[-1]
