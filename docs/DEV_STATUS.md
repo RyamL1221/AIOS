@@ -47,6 +47,16 @@ do not describe this branch.
    through `scripts/archive_artifacts.py` (a driver's `ARCHIVE`, or by
    hand for a mutation run's outputs), which refuses a copy when any
    file holds a configured key value or a fragment of one.
+8. From 2026-12-08 (the user's rule): no spending on Azure, or on any
+   other paid model API (the Anthropic judge included), without
+   asking the user first and waiting for a yes, for each window: a
+   judge window, a live judge check, any cell whose model or memory
+   backend is Azure. State what it is and its cost, then stop. A cost
+   ceiling, a stated cost or "go on without stopping" is not that
+   yes. Local work (Qwen on Ollama, local embeddings) runs without
+   asking. The LongMemEval driver and judge enforce it: they judge
+   only with `JUDGE_SPEND_APPROVED=1`, set for a window the user
+   approved, and otherwise state the cost and stop (exit 3).
 
 ## Subtasks
 

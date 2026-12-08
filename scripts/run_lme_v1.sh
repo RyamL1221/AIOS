@@ -14,6 +14,8 @@
 #   MODE=scored: the eight cells on the 210, refused unless both repos
 #     are at the tag neurips-subtask-21-code (TAG).
 #   MODE=extension: the rule's four cells on the extension's 30 (R3).
+#   Every judge window states each judge's cost and stops (exit 3)
+#     unless JUDGE_SPEND_APPROVED=1: the user approves each paid window.
 #   MODE=judge: a fresh kernel with memory off, then each judge on the
 #     cells of OUTROOT (the primary on every judged cell, gpt-5.4 and
 #     Claude on the rule's four), then the rule. JUDGES picks judges.
@@ -184,15 +186,30 @@ judge_cells() {  # $1 = judge, $2... = cells: label their answers
     echo "$(date) judge $judge done"
 }
 
+cells_of() {  # $1 = judge, $2 = judged cells, $3 = the rule's cells
+    case $1 in primary) echo "$2" ;; *) echo "$3" ;; esac
+}
+
 judge_window() {  # $1 = judged cells, $2 = the rule's cells
+    # Standing rule 7: every judge here is paid (Azure, Anthropic). The
+    # window states each judge's cost (no call) and runs only with the
+    # user's yes for this window: JUDGE_SPEND_APPROVED=1.
+    local judge c files
+    for judge in ${JUDGES:-primary gpt54 claude}; do
+        files=()
+        for c in $(cells_of "$judge" "$1" "$2"); do
+            files+=("$OUT/$c/results_$c.json")
+        done
+        (cd "$CEREBRUM" && .venv/bin/python -m benchmarks.shared_memory.lme_judge \
+            cost --judge "$judge" --cells "${files[@]}") | tail -1
+    done
+    [ "${JUDGE_SPEND_APPROVED:-}" = 1 ] || {
+        echo "$(date) judge window: awaiting the user's approval (JUDGE_SPEND_APPROVED=1)"
+        exit 3; }
     mode --kernel-memory off
     start_kernel judge
     for judge in ${JUDGES:-primary gpt54 claude}; do
-        case $judge in
-            primary) judge_cells primary $1 ;;
-            gpt54) judge_cells gpt54 $2 ;;
-            claude) judge_cells claude $2 ;;
-        esac
+        judge_cells "$judge" $(cells_of "$judge" "$1" "$2")
     done
     stop_kernel
 }
