@@ -144,8 +144,9 @@ else
     done
     # The AIOS reference cells, the same tag and day; a prefix new for
     # every launch, so a cell run again uses new stores and users (known
-    # issue 36).
-    BACKEND=inhouse LEVELS="$LEVELS" JUDGE=none TAG="$TAG" \
+    # issue 36). ARCHIVE is this run's, archived once below, so the
+    # sub-driver gets none.
+    ARCHIVE= BACKEND=inhouse LEVELS="$LEVELS" JUDGE=none TAG="$TAG" \
         TRIALS="$TRIALS" RUN_PREFIX="${RUN_PREFIX}a$(date +%H%M%S)" \
         OUTROOT="$OUTROOT/aios" bash scripts/run_pilot_v1_graphiti.sh \
         || { echo "$(date) AIOS CELLS FAILED"; exit 1; }
