@@ -267,6 +267,8 @@ class SyscallExecutor:
             result["llm_timing"] = self._llm_timing(syscall)
             # The temperature and seed the model call used (Subtask 9d).
             result["decoding"] = getattr(syscall, "decoding", None)
+            # The model the provider says served the call (Subtask 21).
+            result["served_model"] = getattr(syscall, "served_model", None)
         return result
 
     @staticmethod

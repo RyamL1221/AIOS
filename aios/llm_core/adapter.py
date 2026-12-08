@@ -716,6 +716,9 @@ class LLMAdapter:
                 llm_syscall.decoding = {
                     "temperature": temperature, "seed": seed,
                 }
+                if "max_tokens" in decoding:
+                    max_tokens = decoding["max_tokens"]
+                    llm_syscall.decoding["max_tokens"] = max_tokens
                 # Ollama's context window (known issue 29), recorded
                 # with the decoding it ran at.
                 num_ctx = ollama_num_ctx(model_identifier)
@@ -944,6 +947,10 @@ class LLMAdapter:
                     # Only this LiteLLM branch surfaces usage; the context
                     # manager, OpenAI and HfLocalBackend paths return None.
                     usage = getattr(response, "usage", None)
+                    # The model that served the call (a deployment's name
+                    # does not say which snapshot it serves; Subtask 21).
+                    llm_syscall.served_model = getattr(response, "model",
+                                                       None)
                     # Extract content or tool calls from LiteLLM response
                     message = response.choices[0].message
                     if tools:
