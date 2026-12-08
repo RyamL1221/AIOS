@@ -75,7 +75,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 (decisions, pre-registered rule) written 2026-12-08; awaiting review |
+| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; step 2's rulings amended in 2026-12-08; code next |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
@@ -5003,6 +5003,26 @@ across three writer agents, answered through the three loci
 - the functional check (FC1 to FC13), the procedure, the claims; and
   the spec's passages that read the H = 0 tie on answer identity,
   corrected in place (known issue 24).
+
+**Step 1 approved** (2026-12-08; pushed). **Step 2's rulings,
+amended in** (`EXTERNAL_BENCHMARK.md`, "Step 2's amendments"):
+- R1: 210 questions (all 30 single-session-preference, the first 60
+  of each other type's shuffle);
+- R2: a calibration before the frozen tag on 40 held-out questions
+  (all 4 single-session-user and all 12 knowledge-update left after
+  the 210, the next 24 multi-session), kernel at H = 0 and
+  `no_memory`, primary judge: STOP if the evidence gain g < 0.25 or
+  the share of questions whose evidence reaches the block f < 0.5;
+  otherwise the power is recomputed (gap s × g) and recorded;
+- R3: an extension, only on a MIXED outcome and the user's word:
+  240 questions, not 270 (after the calibration only 37 multi-session
+  questions remain; one balanced block of 30), two looks stated;
+- R4: the derived records are not committed; the converter, the
+  schedule and a manifest (source revision and SHA-256, derived
+  SHA-256) are, with LongMemEval's licence notice; the driver
+  regenerates and checks the derived file;
+- reported beside the rule: accuracy by whether the evidence was in
+  the block, per locus. Judges with all of it: at most $7.60.
 
 ### Subtask 22
 
