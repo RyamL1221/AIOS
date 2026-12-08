@@ -1675,6 +1675,38 @@ covering every variant on a writer and on the consumer): trials 0, 1
 - each cell runs on a fresh kernel with a store directory of its own
   per attempt (`set_memory_mode.py --inhouse-path`).
 
+### Calibration result
+
+Run on 2026-12-08 (driver `scripts/run_lme_v1.sh`, `MODE=calibration`,
+at Cerebrum `b6224e7` and AIOS `8555e64`; archived to
+`repo-artifacts/Cerebrum/lme_v1_calibration`). Both cells complete, no
+failed trial; the primary judge labelled all 80 answers, each reply
+from `gpt-4o-2024-11-20`, no block injected into a judge prompt, about
+$0.06 (22,678 tokens in, 80 out). The user approved this spend before
+it ran (rule 8).
+
+| | n | with memory | without | g | f | g where the evidence reached the block |
+|---|---:|---:|---:|---:|---:|---:|
+| single-session-user | 4 | 1.000 | 0.250 | 0.750 | 1.000 | 0.750 |
+| knowledge-update | 12 | 0.417 | 0.000 | 0.417 | 1.000 | 0.417 |
+| multi-session | 24 | 0.375 | 0.000 | 0.375 | 0.958 | 0.348 (23) |
+| all | 40 | 0.450 | 0.025 | **0.425** | **0.975** | 0.410 (39) |
+
+**The threshold: GO ON** (g 0.425 ≥ 0.25, f 0.975 ≥ 0.5).
+
+**The power, recomputed** as pre-registered: gap s × g = 0.157 ×
+0.425 = 0.067, p₀₁ 0.06: **0.56 at 210** questions, 0.63 at 240.
+Recorded, and the work goes on with the design unchanged (R2). So the
+run is likely to end MIXED even if the effect is as the mechanism
+predicts; a MIXED outcome does not show the effect absent.
+
+Beside it (not in the threshold): without memory Qwen answered 1 of the
+40 (a single-session-user question), so the public questions are not
+answered from what it already knows. The `no_memory` cell's wall time
+was 30 minutes, 17 of them in two questions whose Qwen calls took 551
+and 722 seconds for about 100 tokens: no sleep was logged; the laptop
+was slow then (contention), which moves no label.
+
 ### Extension (R3)
 
 Pre-registered now. If, and only if, the 210-question outcome is
