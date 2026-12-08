@@ -1818,3 +1818,259 @@ scores would be reported beside the rule's, not added to it.
   the queue and the model route differ by design (K1 to K5);
 - that a MIXED result shows the effect absent: thirty users on one
   backend may miss a smaller effect (risk 10).
+
+## Implementation (Subtask 22, steps 2 and 3)
+
+Written as the code landed (2026-12-07). Where it departs from the
+decisions above, it says so.
+
+### Step 2: the library move
+
+**What moved.** `aios/memory/pipeline/host.py` holds `MemoryHost`: M1
+to M8 as its methods (`configure`, `pipeline_settings`,
+`memory_pipeline`, `stamp_request`, `open_session`, `close_session`,
+`honored_session`, `bind_request`, `bind_session`, `bind_chat_user`,
+`accept_chat`, `arrival_snapshot`, `canonical_user_id`,
+`canonicalize_request`, `serve_request` and the per-operation
+`_serve_*`, `_release_stamp`, `await_writes`, `audit_rows`,
+`cost_user`), M9 as `consumer_pipeline` and `honors_consumer_config`,
+M10 as `write_in_background` and `serve_or_release`. A request is any
+object with `agent_name` and `query.operation_type` / `query.params`
+(the kernel's `MemorySyscall`, or `HostRequest`); a reply is a dict of
+the SDK response's fields, which the kernel wraps in `MemoryResponse`.
+`MemoryManager` subclasses `MemoryHost`, passes its own logger and the
+SDK's usage tag as class attributes, and redefines none of the moved
+methods (`tests/modules/memory/test_memory_host.py` checks each name);
+its old private names (`_update_memory`, `_list_memory`, ...) remain as
+one-line wrappers. `ContextInjector` takes M9 from the library,
+`ConversationExtractor` M10, and `runtime/launch.py` M4, M5 and M8
+(`honored_session`, `bind_request`, `accept_chat`, `cost_user`).
+
+**Departures from the split above.**
+- The `latest_user_id` and `known_user_ids` views moved with the
+  registry (K6 listed them as kernel-only): the add branch's log line,
+  now the host's, reads them.
+- Two pieces of the kernel's chat path are not library code, and the
+  LangGraph layer repeats them (`layer.py`, `MemoryLayer._inject` and
+  `chat`): the injector's frame around `MemoryPipeline.inject` (the
+  query left unchanged when nothing is injected, a failed injection
+  reported as `injection_error`), and the chat flow's rule that the
+  turn is filed for the bound user and counted in the session's quota
+  bucket (`aios/syscall/syscall.py`, G7, G21, G28). Neither decides
+  what is selected or stored beyond those two rules; both are short and
+  read side by side. The claim "the same code" covers the rules listed
+  under "Moves", not these two.
+
+**`PIPELINE_VERSION`**: `26ddc4fcc29d059a` (unchanged since
+`bench_v2_functional_f20d`) before, `1f62ed606cf786f5` after.
+
+**The proof that AIOS is unchanged** (2026-12-07; records in
+`repo-artifacts/Cerebrum/s22_pair_before`, `s22_pair_after`,
+`bench_v2_functional_s22` and `s22_step2_compare`):
+- The `pilot_v1` H = 2 pair (`kernel_shared` in-house and
+  `replicated_inhouse`, Qwen, 30 users, no judge), before the move (AIOS
+  `52665c4`, 20:05 to 20:35 EST) and after it (`955607b`, 20:41 to
+  21:07): `kernel_shared` identical in all 30 users (block, injected
+  rows, selection counts, judge-free record, answer);
+  `replicated_inhouse` identical in its injected rows, selection counts
+  and judge-free records for all 30, and its blocks identical once the
+  rows' written-at minute is masked (3 users' blocks show it: the
+  legacy block format a replicated V4 consumer applies carries it, and
+  the two runs wrote 35 minutes apart); 2 of those 3 answers differ
+  with the minute in the prompt.
+- The in-house v2 functional check run again
+  (`bench_v2_functional_s22`, 14 cells, 70 user-trials, none failed, 21:08
+  to 22:12) against `bench_v2_functional_f20d` with
+  `bench_v2_compare.py`: 0 differences in structure, inputs, blocks,
+  rows, selection, prompts, outcomes, decisions, state or settings; 2
+  answers' text differs (a replicated privacy probe and a replicated
+  writer_scoped integration probe) with byte-identical prompts and
+  decoding: Qwen on Ollama is greedy but not byte-reproducible between
+  runs (known issue 24). Only the expected metadata differs (commits,
+  run ids, timestamps, the library version).
+
+### Step 3: the layer, the harness and CI
+
+**Versions** (Cerebrum `requirements-lock.txt`): `langgraph` 1.2.25,
+`langgraph-checkpoint` 4.3.2, `langchain-core` 1.9.2, `langchain-ollama`
+1.1.0, with `ollama` held at 0.6.2: the newest `langchain-ollama` (1.2.0)
+would upgrade it to 0.6.5, and the same client embeds for the AIOS
+replicated agents, whose venv this is. No `langchain` package (plain
+nodes). AIOS's venv imports no LangGraph module, so its lock is
+unchanged.
+
+**Code** (Cerebrum):
+- `cerebrum/runtimes/langgraph/`: `model.py` (`ModelConfig`, the one
+  recorded configuration; `OllamaRoute`, `ChatOllama` with `num_ctx`,
+  temperature and seed set on every call, answering in the kernel's
+  reply shape), `layer.py` (`MemoryLayer` over `MemoryHost`; its
+  process's two sockets), `handle.py` (`AgentMemory`, `LayerControl`),
+  `wire.py` (JSON over `multiprocessing.connection` Unix sockets with
+  auth keys), `agents.py` (the shared writers and assistant over the
+  handle; the replicated and native agents as subclasses of the AIOS
+  ones with a model client of their own), `graph.py` (one `StateGraph`,
+  a node per agent, a scripted router, `TurnContext` with the session
+  token and the turn id, no checkpointer, no store), `runner.py` (the
+  agents' process; every SDK request refused), `sandbox.py`
+  (`sandbox-exec` profile and the FC6 probe).
+- `benchmarks/shared_memory/langgraph_cell.py` and
+  `MethodPipeline._run_langgraph`: the conditions `lg_shared_inhouse`,
+  `lg_replicated_inhouse`, `lg_native_inhouse`; a trial's results carry
+  a `runtime` record (the model configuration, the layer's call counts,
+  the consumer's model request, what each writer stored), and the
+  results file's `run_settings.runtime` the sandbox's probe and
+  `LANGSMITH_TRACING`; `config_snapshot` is the layer's settings report.
+- `benchmarks/shared_memory/second_runtime.py`: the rule and FC1 to
+  FC11.
+- Moved, not changed: the writers' prompts and response formats
+  (`writer_formats.py`) and the reply parser
+  (`cerebrum/utils/json_reply.py`); the agent-managed assistants' model
+  call behind `_chat` (by default the same `llm_chat`).
+
+**Code** (AIOS): `scripts/langgraph_settings.py` (the settings file
+from the kernel's block after the AIOS cells' switches),
+`scripts/run_second_runtime.sh` (the step 4 driver),
+`scripts/run_pilot_v1_graphiti.sh` (`BACKEND=inhouse`, `JUDGE=none`,
+`TAG`), and CI's `langgraph` backend job (Tier 1, on the stub, no
+kernel: `tests/ci/test_langgraph_e2e.py`, with Cerebrum's LangGraph
+tests), which runs the agents' process unsandboxed on Linux and records
+so.
+
+**Departures from the spec.**
+- The model route: the kernel reaches Qwen through LiteLLM's Ollama
+  route; `ChatOllama` uses Ollama's `/api/chat`. The prompts the two
+  runtimes send differ in form; within LangGraph every locus sends the
+  same (FC11).
+- A trial's turns are three graph runs in the agents' process; the
+  harness (the deployment) opens the session, sends the turns over the
+  process's standard streams, and reads the cost and the counts from
+  the layer's deployment socket.
+- Benchmark v1 only: a v2 session input is refused by the LangGraph
+  writers.
+
+**The extension's schedule** (R2): `users_v1_schedule.json`,
+`pilot_schedule.py --users 150`, the 30-user design in five blocks from
+the same seed; SHA-256
+`856337be36b0a3eb461b9a6d6f67b7afb7839336de9382b600400670283c3b8d`.
+The 30-user file is unchanged (`f4f2c8fe…`).
+
+### Review (rule 6)
+
+One adversarial review of steps 2 and 3, before the frozen tag (16
+findings). It found no behaviour change from the move (the moved code
+differs from `manager.py`'s only in the logger reference, the same
+object, and in replies wrapped by `MemoryResponse(**reply)` with the
+same fields), and it reproduced the November cells' numbers with
+`second_runtime.rule`. Fixed, each with a test that failed before:
+- a cell run again after a failure reused the failed attempt's store
+  and users: each attempt now has its own store and run id, and the
+  AIOS reference cells a prefix new for every launch;
+- FC7 and FC9 passed with nothing compared when the November reference
+  was missing, and the rule read a missing cell as n = 0: the analysis
+  now refuses an incomplete tree (`Incomplete`: a missing cell or user,
+  or a failed trial), and FC7 and FC9 fail without a complete
+  reference;
+- FC9 compared four columns: it now reads `heterogeneity_report.rows`
+  for both trees, equal on the columns the schedule and the settings
+  decide (`missing`, the two leak counts, `block_format`,
+  `threshold_used`, `top_k_own`, the agents with an aspect not
+  applied, any raw-payload row), the same sign on each delta from the
+  user's own H = 0 trial (`d_missing`, `d_facts`, `d_raw`,
+  `d_after_threshold`, `d_after_cap`); the token delta, which follows
+  the extracted text's length, is reported. This is FC9's operational
+  reading, fixed before the functional check runs;
+- FC5 counted a V2 alias's calls under the alias, and could read the
+  counts before the background turn was counted: calls count to the
+  canonical id, and the counts drain the turns first;
+- the layer's background turn was released under the id as claimed,
+  not as stamped: it is released under the stamped (canonical) id;
+- the agents' socket served a call without a session: a deployed layer
+  refuses it;
+- FC6 counted any failure as the sandbox armed: it now needs both
+  denials to be `PermissionError` and the model's server to answer
+  outside the sandbox;
+- FC4 read the harness's library version for the shared cells: it reads
+  the layer process's own report;
+- the replicated and native cells' backend usage of a V2 alias's ids
+  was read from the harness's accumulator, not the agents' process's;
+- the shared agents let an exception fail the trial where AIOS's kernel
+  agents answer it as their result: they now do the same;
+- the layer's store lacked the kernel's `chroma_inhouse` keys other
+  than the path;
+- native output written to file descriptor 1 could corrupt the agents'
+  process's protocol stream;
+- not reported though pre-registered: tokens, wall time (with the note
+  that it is not comparable between LangGraph loci), shared − native's
+  DiD, the leak rate per H.
+
+Weakened, not fixed:
+- **The boundary.** An agent in the agents' process can still make a
+  call under another agent's name: the layer cannot tell the
+  benchmark's three agents apart inside one process, as the AIOS kernel
+  cannot tell them apart in the harness's. What the sandbox and the
+  session requirement give is narrower than "The boundary" first said:
+  no store, no model, no deployment socket, and no other user than the
+  one whose trial is running. On CI's Linux runners there is no
+  sandbox.
+- **FC2** is the cell's refusal to start while a kernel answers, the
+  driver's port check before each cell, and every SDK request raising
+  in the agents' process; a refusal that an agent's code swallowed
+  would show only as a missing reply.
+- **The extension** (R2) has no driver yet: both drivers run
+  `pilot_v1`. One is written only if the outcome is MIXED and the user
+  says to run it.
+
+**Verification** (rule 6's second pass), of the fixes above: ten
+verified; errors found, so this is followed by a third pass, the last.
+Its findings, fixed each with a test that fails without the fix:
+- four fixes had no test though the list above said each had one
+  (FC4's reading of the layer's version, the agents' process's backend
+  usage, the reported measures, the AIOS prefix per launch): each has
+  one now;
+- the shared writer's caught error dropped the extraction's report, so
+  FC5 would have expected no model call: the report is kept, and the
+  writer's catch has a test of its own;
+- a closed or unknown session's token still reached the model through
+  `chat_json`: every agent call now needs an open session;
+- an agent's caught exception is its answer (`Error: ...`), in the
+  shared locus as in AIOS's kernel assistant, and such a trial would
+  have counted as completed: the analysis now reads it as a failed
+  trial, so its cell is incomplete and is run again whole;
+- FC7 counted a failed November trial as covering its user: it no
+  longer does.
+
+**The third pass** (the last): no wrong value or bug; one claim wider
+than the code: a shared writer's caught error (the layer raising after
+a valid extraction) was not read as a failed trial, and a trial would
+have been scored with that writer's row missing. The analysis now
+reads the writers' outputs in the trial's runtime record too (with a
+test). Not tested: the reset of a writer's last extraction between
+runs. An errored November trial would still count in FC7 and FC9; the
+November tree has none.
+
+**Mutation testing** (once, on the final code; records in
+`repo-artifacts/AIOS/mutation22/`): 95 hand-made mutants over the new
+and moved code, 51 killed; of the 44 survivors, 36 touched behaviour no
+test pinned. None was a bug in the code. Pinned since, each with a
+test the mutant fails: the SDK refused even when the agents load its
+API modules after the refusal (R01); the shared locus's variants
+applied (R05); an exact zero tie at H = 0 (D03); a gap of exactly
++0.25 (D05); a private row from another agent as a leak (D10); extra
+users (D01); FC4 without native versions (D15); FC9 at H = 2 only
+(D17); FC11's different prompt (D18); a writer's error text in the
+runtime record (P04); the retry's decoding (A09); token usage by kind
+(O04); the replicated consumer's request (A08); the cell's refusal
+while a kernel answers (C01); no turn without `auto_extract` (Y06); a
+turn in its session's quota bucket (Y07); a failed injection reported
+(Y10); the shared writer's other branches (A02, A03, A05); the
+sandbox's write and hidden-path denials (X02, X04); the shared
+latency and injection status (P02, P03); `path_for` (Q01); the stamp
+before the background thread starts (H05); a bound write's
+`params.user_id` (H13); a chat's alias (H14); a resumed driver's
+skips (S02); the settings' context window and ablation block (L01,
+L02); the stub's empty values and non-object input (W01, W02).
+Equivalent: H25, O05, R02, G01, P01. Acceptable: Y11 (no v1 call sends
+a session), R03 (a discarded trial's extra call), G02. Unpinned: Y13
+(the cost read's record kinds; in-house has no backend LLM calls),
+C03 (the cell's refusal of an unarmed sandbox; FC6 reads the probe),
+C04 (closing the session after a trial).
