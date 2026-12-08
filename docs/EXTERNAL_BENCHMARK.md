@@ -1262,6 +1262,21 @@ smallest convincing subset" (cells, size and judges), the judge
 proposal of "What is scored", and the H = 2 counts of "What the design
 predicts", which used the seeded cycle schedule.
 
+**Step 2's rulings** (2026-12-08, after the review of step 1; they
+amend this section in place, and "Step 2's amendments" at its end lists
+each change):
+- R1: 210 questions, as decision 16 proposed.
+- R2: a calibration on held-out questions before the frozen tag, with
+  a stopping threshold ("Calibration").
+- R3: an extension, pre-registered, only on a MIXED outcome and on the
+  user's word ("Extension").
+- R4: the derived records are not committed; the converter, the
+  schedule and a manifest are (decision 2).
+- Reported beside the rule: accuracy by whether the evidence was in the
+  block, per locus.
+Nothing else about the design changes after the calibration without
+the user's word.
+
 **The rulings applied.**
 - Benchmark: LongMemEval, 120 questions, as recommended; its version,
   source, SHA-256 and licence recorded; the data committed only if the
@@ -1306,8 +1321,8 @@ predicts", which used the seeded cycle schedule.
 | # | Decision | Answer | Reasoning |
 |---|---|---|---|
 | 1 | Benchmark (open decision 1) | (a) LongMemEval, by ruling: the cleaned S file at Hub revision `98d7416c…`, SHA-256 `d6f21ea9…` (full values above); the oracle file is not used | Its unit is a user with one question, which pairs cells as our design does, and its licence, labels and shape fit (spec, "Recommendation") |
-| 2 | Licence, and what is committed | MIT for code and data (the repository's `LICENSE`; both Hub cards); the paper states its filler sessions come from ShareGPT (Apache 2.0) and UltraChat (MIT). Committed: the derived records of the chosen questions (user turns only, cut as in 5), with LongMemEval's licence notice and copyright beside them, in Cerebrum; not committed: the 277 MB source file, fetched by a script that checks the revision and the SHA-256 | MIT allows redistribution with the notice; committing the derived records (6.6 MB at 120 questions, 11.5 MB at 210, counted) lets every run and reviewer replay without the Hub, and the source file's size is the only reason to leave it out |
-| 3 | The questions | By ruling 120: of each of single-session-user, single-session-preference, knowledge-update and multi-session, the first 30 of its sorted non-abstention question ids after `random.Random(20261120).shuffle` (one generator, the types in that order), as the spec chose; but see 16 | Stratified by type, seeded, label-blind beyond the type, and reproducible from the file; single-session-preference has exactly 30 |
+| 2 | Licence, and what is committed | MIT for code and data (the repository's `LICENSE`; both Hub cards); the paper states its filler sessions come from ShareGPT (Apache 2.0) and UltraChat (MIT). By R4, committed in Cerebrum: the converter, the schedule, and a manifest holding the source's Hub revision, the source file's SHA-256 and the derived file's SHA-256, with LongMemEval's licence notice and copyright beside the manifest. Not committed: the source file (277 MB) and the derived file. The driver fetches the source at the pinned revision, refuses it on a SHA-256 mismatch, regenerates the derived file and refuses to run unless its SHA-256 is the manifest's; a test checks the converter is deterministic. The derived file is in `.gitignore` and in every run's archive | The licence would allow committing the records; the ruling keeps the data out of the repository and makes the pinned source and a deterministic converter the record, checked by hash on every run |
+| 3 | The questions | 210 (R1): of each of single-session-user, single-session-preference, knowledge-update and multi-session, its sorted non-abstention question ids after `random.Random(20261120).shuffle` (one generator, the types in that order), as the spec chose; of single-session-preference all 30, of each other type the first 60. The calibration (R2) and the extension (R3) take the next ones in the same shuffles | Stratified by type, seeded, label-blind beyond the type, and reproducible from the file; single-session-preference has exactly 30 |
 | 4 | What a writer stores (open decision 2) | (a) Each user turn of its sessions as one row, shared; no assistant turn | 578 of the 581 flagged evidence turns of the four types are the user's, and in our model what an assistant said is its own private memory |
 | 5 | Long turns (open decision 3) | (a) Cut at the first 300 words: 231 of the 29,314 rows (372 of 51,208 at 210 questions; counted); no flagged turn of the four types is longer than 163 words | Uncut, a row over the 2,000-token budget empties the kernel and replicated blocks, a handicap of the budget rule, not of memory |
 | 6 | The split (open decision 4) | (a) Session j of a question, in the file's order, to `WRITERS[(j − 1) mod 3]`, `WRITERS = (profile_agent, task_agent, calendar_agent)`; the question at session S + 1 | It reads no label, text or model, keeps v2's agents and variant channels, and keeps the file's order, which the gold follows (question 618f13b2) |
@@ -1320,7 +1335,7 @@ predicts", which used the seeded cycle schedule.
 | 13 | The model | `qwen2.5:7b` on the local Ollama server for the consumer (no writer calls a model); temperature 0.0, seed 20261105, `num_ctx` 16384; Ollama's version and the model's digest recorded on every results file, the driver refusing a cell whose digest differs from the first cell's | As ruled; recording the server and digest is what known issue 24 and Subtask 20d require of a local model |
 | 14 | The cells | Eight: kernel, replicated and native, in-house, at H = 0 and H = 2 (the six of the ruling); `no_memory` (judged: the floor per type, and whether the public questions are answered from what Qwen already knows); a single-writer kernel cell at H = 0, every session written by `profile_agent` (not judged: whether the split alone changes a block) | The two controls cost no judge call beyond `no_memory`'s and are what the spec proposed; neither is in the rule |
 | 15 | The judge (open decision 7) | Primary: Azure `gpt-4o-2024-11-20`, with `evaluate_qa.py`'s prompt for the question's type verbatim, temperature 0, `max_tokens` 10, label = `'yes' in reply.lower()`, as their code. Beside it, not in the rule: `gpt-5.4` and Claude Sonnet 5.5 (Batch API) on the same prompts, with the completion cap `gpt-5.4`'s reasoning needs. Each judge labels each distinct (question, answer) text once, k = 1, in one window after all cells | Their prompt, decoding and parse unchanged, on the snapshot nearest theirs that we can call; the one deviation is the snapshot. If the user deploys `gpt-4o-2024-08-06` on Azure before the window, it becomes the primary and there is no deviation |
-| 16 | The size (open decision 6) | Proposed, for the user's decision: 210 questions, all 30 of single-session-preference and 60 of each other type (the first 60 of the same shuffles, so the 120 are among them); see "What the design can detect" | At the effect the pilot's mechanism predicts here, 120 questions give the rule a power of about 0.58 and 210 about 0.86; 210 is the smallest size that keeps every type's variant blocks whole and reaches 0.80 |
+| 16 | The size (open decision 6) | Approved (R1): 210 questions, all 30 of single-session-preference and 60 of each other type (the first 60 of the same shuffles, so the 120 are among them); see "What the design can detect" | At the effect the pilot's mechanism predicts here, 120 questions give the rule a power of about 0.58 and 210 about 0.86; 210 is the smallest size that keeps every type's variant blocks whole and reaches 0.80 |
 | 17 | The analysis (new) | Per question, d = kernel's label − replicated's (−1, 0 or 1); the mean of d with an exact conditional 95% interval ("Statistics"); per type the same, described, not tested; the difference in differences with a paired t-interval, as in `PILOT.md`, reported, not in the rule | The interval is the inversion of the exact McNemar test, so the interval and the test never disagree, and it is valid at the few discordant questions expected |
 | 18 | Extracting backends, a second model (open decisions 9, 10) | None | As ruled: in-house and Qwen only |
 | 19 | When (open decision 12) | Before the full grid, with a judge window of its own | Its judges and prompt are not the grid's, and no score is compared across the two windows |
@@ -1331,7 +1346,7 @@ predicts", which used the seeded cycle schedule.
 | LongMemEval's own, unchanged | Ours, layered on it |
 |---|---|
 | The users' sessions: the user turns' text (cut at 300 words, decision 5), in the file's order | The three writer agents, and the split of sessions among them (decision 6) |
-| The questions, their gold answers and rubrics, their types | The choice of 120 (or 210) questions and their order (decisions 3, 9, 16) |
+| The questions, their gold answers and rubrics, their types | The choice of 210 questions and their order, the calibration's 40 and the extension's 30 (decisions 3, 9, 16; R2, R3) |
 | The evidence labels (`answer_session_ids`, `has_answer`), used only to score | The heterogeneity: the variants V1 to V5 per agent and the H = 2 schedule (decisions 9, 10) |
 | The judge's prompts, decoding and parse | The judge model's snapshot (decision 15) and the two judges beside it |
 | | The consumer and its prompt, without the question's date (decision 12); the three loci; the block and its settings (decision 8); one memory type (decision 7) |
@@ -1346,16 +1361,16 @@ judge's protocol.
 ### Pre-registration: the cells and the rule
 
 Fixed now, before any scored trial. A "Result" section is added after
-the run and does not change the rule. Where 16 is approved, every
-"120" below reads 210, and every count scales with it.
+the run and does not change the rule. Decision 16 is approved (R1):
+n = 210.
 
 **Cells.**
 - The eight cells of decision 14; in-house (Chroma, verbatim, cosine);
   Qwen as decision 13.
-- Questions: the 120 of decision 3, paired: question i is trial i in
+- Questions: the 210 of decision 3, paired: question i is trial i in
   every cell, with the same history, split and variants.
-- 8 cells × 120 questions = 960 consumer turns; 29,314 writes in each
-  of the seven cells that write.
+- 8 cells × 210 questions = 1,680 consumer turns; 51,208 writes in
+  each of the seven cells that write (counted).
 
 **Measures.**
 - **Primary:** per question, the primary judge's label (correct or
@@ -1384,7 +1399,11 @@ the run and does not change the rule. Where 16 is approved, every
   each gives every paired difference; the single-writer cell's block
   identity with the kernel cell; `no_memory` per type; the block's rows
   and estimated tokens, `cap_bound`, `budget_bound`; tokens and wall
-  time.
+  time; and, after the scored run, accuracy split by whether the
+  question's evidence was in the block (any flagged turn among the
+  block's rows), per locus and per H, with the counts of each part
+  (step 2's addition; descriptive: the split is not randomized, and the
+  questions whose evidence is lost differ from the others).
 
 **Statistics.** For a paired difference over n questions, with b
 questions correct in the first cell only and c in the second only
@@ -1409,7 +1428,7 @@ rule.
 > or differ only where their stored rows do, and the 95% interval of
 > kernel − replicated accuracy includes 0; (b) at H = 2 kernel −
 > replicated accuracy is at least +0.05 with its 95% interval above 0;
-> (c) the kernel's leak rate is 0 over its 240 trials, and its
+> (c) the kernel's leak rate is 0 over its 420 trials, and its
 > evidence-lost rate at H = 2 is below replicated's.
 >
 > NOT SUPPORTED if any of: (d) at H = 2 the mean of kernel −
@@ -1428,10 +1447,11 @@ Operational reading, fixed now:
   stored rows when the two cells' stored rows for that question differ
   (text, sharing, or count) and the difference in rows accounts for the
   difference in blocks; any other block difference fails (a).
-- +0.05 is the minimum size, six questions net at n = 120. At 120 an
-  interval above 0 already needs about that, so the clause binds only
-  at a larger n; it keeps a significant but negligible difference from
-  counting.
+- +0.05 is the minimum size, 11 questions net at n = 210 (six at
+  120). An interval above 0 alone needs 8 net with 10 discordant
+  questions, 10 with 20 and 12 with 30 (computed), so the clause binds
+  only when few questions are discordant; it keeps a significant but
+  negligible difference from counting.
 - Native is reported with the same statistics and does not enter the
   rule: its block, its header and its deduplication differ by design
   (`NATIVE_USAGE.md`).
@@ -1455,13 +1475,15 @@ Operational reading, fixed now:
     more (V2 on it, or a V2 consumer) and in up to 2 more (a V4
     consumer, which loses it only below fifth or below 0.5);
     `task_agent`: 8, 7 and 2; `calendar_agent`: 0, 3 and 3;
-  - over the 79 single-writer questions (19, 37 and 23 by writer),
-    about 0.21 lose their evidence in every locus, and about 0.19 to
-    0.27 lose it in replicated while the kernel keeps it (computed);
+  - over the 123 single-writer questions of the 210 (32, 53 and 38 by
+    writer), about 0.21 lose their evidence in every locus, and about
+    0.19 to 0.27 lose it in replicated while the kernel keeps it
+    (computed on the 120 at step 1; step 2 writes the exact values from
+    the committed schedule);
   - native loses at least what replicated does, plus rows its
     fetch-then-filter displaces; it leaks in the 3 of 30 questions of
-    each type whose V3 consumer is paired with a private writer (12 of
-    120, 0.10); kernel and replicated leak in none;
+    each type whose V3 consumer is paired with a private writer (21 of
+    210, 0.10); kernel and replicated leak in none;
   - V5 moves no locus by much (its rows keep their text, as JSON).
 - **The H = 2 difference**: about +0.10, the share of questions whose
   evidence replicated loses and the kernel keeps (about 0.2 to 0.3)
@@ -1525,6 +1547,118 @@ about 8 to 18, less the listings decision 8 removes) and the judges'
 cost below. With 120, the paper may report a MIXED outcome that does
 not show the effect absent.
 
+### Calibration (R2)
+
+Before the frozen tag, on held-out questions only, to measure the
+evidence gain the power analysis assumed (0.45) and how often the
+evidence reaches the block. Written here before it runs.
+
+**Its questions.** After the 210, each type's shuffle (decision 3) has
+left: single-session-user 4, single-session-preference 0 (all 30 are
+among the 210), knowledge-update 12, multi-session 61. The calibration
+takes the next ones in each shuffle, 40 in all: all 4
+single-session-user, all 12 knowledge-update and the next 24
+multi-session questions (the 61st to the 84th of that shuffle).
+- single-session-user: 60d45044, 853b0a1d, 8a137a7f, d52b4f67.
+- knowledge-update: 1cea1afa, 01493427, 4d6b87c8, 07741c45, 22d2cb42,
+  26bdc477, eace081b, 8fb83627, 0977f2af, 7a87bd0c, 6071bd76,
+  9ea5eabc.
+- multi-session: 720133ac, 1f2b8d4f, 91b15a6e, a08a253f, 1192316e,
+  e3038f8c, 2788b940, 9ee3ecd6, 28dc39ac, a11281a2, a3332713,
+  55241a1f, 7024f17c, 61f8c8f8, a9f6b44c, aae3761f, efc3f7c2,
+  ef9cf60a, 2318644b, gpt4_e05b82a6, bf659f65, 60472f9c,
+  gpt4_5501fe77, 2e6d26dc.
+
+The committed schedule lists them with the role `calibration`. They
+never enter the scored run, the extension or any reported accuracy;
+their results are kept apart from the scored cells' and archived as
+the calibration's.
+
+**Its cells.** Two: kernel at H = 0 and `no_memory`, with the scored
+cells' settings, model, consumer and split (decisions 4 to 8, 12, 13),
+one trial a question. Labelled by the primary judge (decision 15)
+with the protocol's prompts, one label a trial, in a window of its own
+after the two cells. Cost: 80 judgments, at most $0.0014 each, at most
+$0.12.
+
+**What it reports**, per type and over the 40:
+- accuracy with memory (the kernel cell) and without (`no_memory`),
+  and their difference g, the evidence gain;
+- f, the share of questions whose evidence reached the block at
+  k = 10 (any of the question's flagged turns among the block's rows,
+  read from each row's `provenance_event`; judge-free);
+- beside them, not in the threshold: the difference among the
+  questions whose evidence reached the block.
+
+The per-type values rest on 4, 12 and 24 questions and are
+descriptions. The 40 are 60% multi-session where the 210 are 29%, and
+hold no single-session-preference question.
+
+**The threshold**, fixed now, on the values over the 40: if g < 0.25,
+or f < 0.5, the work STOPS and goes back to the user with the power
+recomputed. Otherwise the power is recomputed and recorded here
+("Calibration result"), and the work goes on to the functional check.
+
+**The power, recomputed.** The rule's (b) power by the exact
+enumeration of "What the design can detect", at n = 210 (and at 240,
+the extension's size), with the gap s × g and p₀₁ = 0.06. Here s is
+the share of the 210 questions whose evidence the committed schedule
+hides from replicated and not from the kernel, counting only definite
+losses: replicated loses it when the consumer is V2 or every writer
+holding a flagged turn is V1, V2 or V3, and the kernel keeps it when
+some such writer is neither V1 nor V3; a V4 consumer is counted as
+keeping it. s is computed from the committed schedule and recorded
+here before the calibration runs. g is the
+difference over all 40, so it already carries the questions whose
+evidence did not reach the block.
+
+Nothing else about the design changes after the calibration without
+the user's word.
+
+### Extension (R3)
+
+Pre-registered now. If, and only if, the 210-question outcome is
+MIXED, and on the user's word, every rule cell (kernel and replicated
+at H = 0 and at H = 2) runs on 30 more questions, and the same rule is
+applied to the 240.
+
+**Why 30, not 60.** The ruling asks for the next 60 multi-session
+questions, excluding the calibration's. After the calibration's 24, 37
+remain: too few for 60. The schedule's balance holds per 30 questions
+of a type (decision 9), so the largest balanced size available is one
+block of 30: 240 questions in all. The other 7 (3fdac837, 81507db6,
+9d25d4e0, 0a995998, 078150f1, gpt4_194be4b3, c4a1ceb8) are not used.
+Had the calibration taken at most one multi-session question, 60
+would remain and the extension could reach 270; the calibration's 40
+were kept because the calibration decides whether the run goes ahead,
+and at the central assumption 240 costs little power (0.90 against
+0.94 at 270, gap 0.10 and p₀₁ 0.06; computed).
+
+**Its questions**, the 85th to the 114th of the multi-session shuffle,
+with the role `extension` in the committed schedule and H = 2 rows of
+their own, drawn now by the same generator: gpt4_2f8be40d, f35224e0,
+d23cf73b, 1c549ce4, b5ef892d, ef66a6e5, 5a7937c8, edced276, 92a0aa75,
+gpt4_f2262a51, 60bf93ed, a346bb18, 157a136e, 2311e44b, 73d42213,
+d6062bb9, 77eafa52, 46a3abf7, cc06de0d, gpt4_372c3eed, e25c3b8d,
+9aaed6a3, d905b33f, 099778bb, 80ec1f4f, bb7c3b45, 36b9f61e, 51c32626,
+gpt4_ab202e7f, 4bc144e2.
+
+**How it is read.**
+- The 210's outcome is reported as MIXED whatever the 240's is; the
+  paper states that there were two looks, and the 240's outcome is
+  reported beside it, under the same rule with n = 240 (the leak clause
+  over 480 kernel trials).
+- No correction is made for the second look: it is reported as two
+  looks, and a SUPPORTED at 240 after a MIXED at 210 is stated as such.
+- The extension is all multi-session, so the 240's type mix differs
+  from the 210's (90 of 240 multi-session); per-type results are
+  reported as before.
+- The extension's cells run under the frozen tag, as cells of their
+  own, each with a fresh kernel and store; the judges label them in a
+  window of their own, with the cost stated before it: 120 primary
+  labels at most $0.17, 120 of each other judge at most $0.55 and
+  $0.11, $0.83 in all.
+
 ### The judge's cost
 
 Stated now and again, from the cells' counts of distinct answers,
@@ -1550,7 +1684,9 @@ and $10 a million tokens, `gpt-5.4` $2.50 and $15 (OpenAI's list
 prices; Azure's own were not read), Claude $1 and $5 on the Batch API
 (as `results/judge_reliability_s20/PROVENANCE.md` priced it). Both
 sizes are under the spec's 8.40 USD. The functional check's route
-check (FC12) adds at most 8 calls a judge, under $0.05.
+check (FC12) adds at most 8 calls a judge, under $0.05. With 210 (R1),
+the calibration ($0.12) and the extension if it runs ($0.83), at most
+$7.60 in all, under $8.40.
 
 ### The functional check
 
@@ -1560,9 +1696,11 @@ put every variant on a writer and on the consumer, chosen by step 2's
 code before the tag), in all eight cells, judge-free except FC12; not
 scored. It passes when all of:
 - FC1. Every trial completes; none failed.
-- FC2. The derived records' SHA-256 equals the committed manifest's,
-  and the source file's is `d6f21ea9…`; both are on every results file
-  with the schedule's.
+- FC2. The source file's SHA-256 is `d6f21ea9…`, the derived file
+  the driver regenerated from it has the manifest's SHA-256, and a
+  second regeneration gives the same bytes; the source's, the derived
+  file's and the schedule's SHA-256 are on every results file, and the
+  derived file is in the cell's archive.
 - FC3. Each writer stored exactly the user turns of its sessions under
   the split: rows per writer equal the counts the derived records give;
   no row over 300 words; every row's `provenance_event` names its turn;
@@ -1601,6 +1739,10 @@ goes back to the user.
 
 ### Procedure
 
+- Order: the code, the calibration (R2, its threshold), the
+  functional check, the frozen tag, the eight cells, the judge window.
+  The work stops on the calibration's threshold, on a second failed
+  functional check, or on a MIXED outcome.
 - Frozen code: a tag `neurips-subtask-21-code` in both repos at the
   commit that holds the converter, the schedule, the harness's outside
   path and the driver, before the first scored trial. The driver
@@ -1620,8 +1762,9 @@ goes back to the user.
 ### What the paper may and may not claim from this run
 
 **May claim**, if the rule says SUPPORTED:
-- On LongMemEval's histories and questions (120 or 210 questions of
-  four of its types, the cleaned S release), with the sessions split by
+- On LongMemEval's histories and questions (210 questions of four of
+  its types, the cleaned S release; 240 if the extension ran, stated
+  as a second look), with the sessions split by
   us across three writer agents and our heterogeneity variants layered
   on them, memory logic in the kernel let the consumer answer more
   questions correctly than the same logic replicated in every agent
@@ -1650,6 +1793,8 @@ goes back to the user.
 - other models, backends or splits (by topic, by date);
 - a per-type difference as a finding: 30 or 60 questions a type are a
   description;
+- the calibration's accuracies as results: they are a design input on
+  40 held-out questions;
 - that a MIXED or NOT SUPPORTED outcome shows the effect absent, beyond
   the power stated above.
 
@@ -1666,3 +1811,23 @@ the paired accuracy difference:
 - "The smallest convincing subset": the `no_memory` cell's reason, and
   "What it could show", first item; "greedy" dropped from the third;
 - "Recommendation", "The subset": the last sentences.
+
+### Step 2's amendments
+
+Made on 2026-12-08 by the step 2 rulings, before any code, in one
+commit with `DEV_STATUS.md`:
+- R1: the size is 210 (decisions 3 and 16, "What is LongMemEval's and
+  what is ours", the cells, the leak clause over 420 trials, the
+  minimum size in questions, the pre-stated single-writer counts and
+  leaks, the claims).
+- R2: "Calibration", with its 40 questions, its threshold and the
+  power's recomputation; the order in "Procedure".
+- R3: "Extension": 240 at most, not 270, since only 37 multi-session
+  questions remain after the calibration; its 30 questions and its
+  reading.
+- R4: decision 2 (the converter, the schedule and a manifest
+  committed; the derived file regenerated, checked by hash, ignored by
+  git and archived with each run) and FC2.
+- "Reported, not in the rule": accuracy by whether the evidence was in
+  the block, per locus.
+- The judges' total with the calibration and the extension.
