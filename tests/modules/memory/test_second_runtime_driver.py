@@ -214,3 +214,19 @@ def test_a_resumed_run_skips_its_finished_cells(tmp_path):
                  if "run_evaluation" in l])
     assert before == after == 6
     assert again.stdout.count(" skip ") == 6
+
+
+def test_the_cells_archive_once_with_the_aios_cells_inside(tmp_path):
+    """ARCHIVE is the whole run's: the AIOS reference driver it calls
+    must not archive its own half there first (Subtask 22's scored run:
+    the sub-driver inherited ARCHIVE, copied aios/ to its top, and the
+    outer archive was refused)."""
+    aios = tree(tmp_path)
+    done = run(tmp_path, aios, STAGE="cells", **v2.archiving(tmp_path))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "ARCHIVE REFUSED" not in done.stdout
+    assert done.stdout.count("archiving ") == 1
+    copied = tmp_path / "artifacts" / "run1"
+    assert (copied / "aios" / "qwen").is_dir()
+    assert (copied / "cells" / "qwen").is_dir()
+    assert not (copied / "qwen").exists()
