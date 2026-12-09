@@ -85,7 +85,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; step 2's rulings amended in 2026-12-08; code next |
+| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; code, calibration (GO ON) and functional check (passed) done; scored cells under `neurips-subtask-21-code` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
@@ -5033,6 +5033,31 @@ amended in** (`EXTERNAL_BENCHMARK.md`, "Step 2's amendments"):
   regenerates and checks the derived file;
 - reported beside the rule: accuracy by whether the evidence was in
   the block, per locus. Judges with all of it: at most $7.60.
+
+**Step 2, the code, the calibration and the functional check**
+(2026-12-08 and 09):
+- Cerebrum: `longmemeval.py` (converter, `MANIFEST.json`, licence),
+  `lme_schedule.py` (`data/lme_v1_schedule.json`), `lme_run.py`,
+  `lme_judge.py` (their `evaluate_qa.py` vendored, pinned),
+  `lme_analysis.py`; the writers' `history` type and V5's payload.
+  AIOS: the reply's `served_model`, `max_tokens` on an `llms` entry,
+  `set_memory_mode.py --inhouse-path`, `scripts/run_lme_v1.sh`. A
+  failing-first test for each.
+- s = 0.157 over the 210, not step 1's 0.2 to 0.3 (that held for
+  single-writer questions): recorded before the calibration.
+- Calibration: g 0.425, f 0.975, GO ON; the power recomputed, 0.56 at
+  210 (0.63 at 240): the run will likely be MIXED even if the effect is
+  as the mechanism predicts.
+- Functional check passed (FC12 on its second attempt: a Claude batch
+  download broke on a collected client; fixed, the batch collected,
+  no new spend).
+- Rule 8 (2026-12-08): no paid API spend without the user's yes for
+  each window; the driver and judge enforce it.
+- Free disk: 17 GiB before the scored cells (about 5 GB needed).
+- Suites before the tag: AIOS 1,195 passed, 10 skipped; Cerebrum
+  1,835 passed in three of four full runs; the first had 2 failures,
+  not named in its output, that did not recur in the three after it
+  (intermittent; not traced).
 
 ### Subtask 22
 
