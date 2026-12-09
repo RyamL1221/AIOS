@@ -1369,8 +1369,9 @@ n = 210.
   Qwen as decision 13.
 - Questions: the 210 of decision 3, paired: question i is trial i in
   every cell, with the same history, split and variants.
-- 8 cells × 210 questions = 1,680 consumer turns; 51,208 writes in
-  each of the seven cells that write (counted).
+- 8 cells × 210 questions = 1,680 consumer turns; 51,203 writes in
+  each of the seven cells that write (counted; 51,208 user turns, 5
+  of them empty and not stored).
 
 **Measures.**
 - **Primary:** per question, the primary judge's label (correct or
@@ -1739,6 +1740,25 @@ cells; archived to `repo-artifacts/Cerebrum/lme_v1_fc1` and
   spend (`attempts.log`).
 - FC13 the scored cells projected at 7.9 hours (kernel 1.3, others
   0.9 to 1.2, `no_memory` 0.3), under the 36-hour limit.
+
+### The scored run's first attempt: empty user turns
+
+On 2026-12-09 the first scored attempt (kernel at H = 0, started
+10:10 under the tag) failed trial 159: LongMemEval holds user turns
+with no text, which a writer refuses (`no utterance`). 5 such turns,
+in 2 of the 210 scored questions (multi-session `dd2973ad` and
+`gpt4_7fce9456`), none flagged as evidence; none in the calibration's
+or the extension's questions or the functional check's. With the
+user's word (2026-12-09), the converter stores no row for a user turn
+with no text and records the count per question
+(`empty_user_turns`); an empty turn flagged as evidence is refused.
+The derived file's SHA-256 is now `dcde593a…` (was `07aac111…`); the
+schedule is byte for byte the same; the scored 210 store 51,203 rows,
+not 51,208. The calibration's and the functional check's results stand
+(their questions' rows are unchanged; their results files record the
+earlier hash). The tag `neurips-subtask-21-code`, never pushed, was
+moved to the fix's commits, and the scored cells were run again from
+the start; the failed attempt is in the run's `attempts.log`.
 
 ### Extension (R3)
 
