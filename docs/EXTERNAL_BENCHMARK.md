@@ -1707,6 +1707,39 @@ was 30 minutes, 17 of them in two questions whose Qwen calls took 551
 and 722 seconds for about 100 tokens: no sleep was logged; the laptop
 was slow then (contention), which moves no label.
 
+### Functional check result
+
+Run on 2026-12-08 and 2026-12-09 (`MODE=fc` at Cerebrum `b6224e7`,
+AIOS `a8cb659`; `MODE=fc12`), on the 8 questions above in all eight
+cells; archived to `repo-artifacts/Cerebrum/lme_v1_fc1` and
+`lme_v1_fc1_fc12`. Not scored. **Passed**, every criterion:
+- FC1 every trial completed; FC2 the source, derived and schedule
+  hashes recorded and pinned; FC3 each writer stored exactly its
+  sessions' user turns (`history`, shared, none over 300 words, every
+  row naming its turn); FC4 the settings, Ollama 0.40.16 and one
+  `qwen2.5:7b` digest (`845dbda0…`) on every cell.
+- FC5 at H = 0 all 8 kernel and replicated blocks byte-identical and
+  the prompts' token counts equal; FC6 native's rows the kernel's;
+  FC7 the single-writer blocks identical with the kernel's (8 of 8);
+  FC8 `no_memory` wrote nothing and injected nothing.
+- FC9 every H = 2 evidence status as the schedule predicts, with none
+  needing an explanation (the V2 consumer's question lost its evidence
+  in replicated and native, kept it in the kernel); FC10 native leaked
+  in exactly the two questions with a V3 consumer beside a private
+  writer, kernel and replicated in none; FC11 every prompt under
+  `num_ctx` (at most about 1,800 tokens).
+- FC12 the judge route: the prompt is theirs byte for byte (tests);
+  one live call per judge on two answers, every reply parsed, the
+  primary's from `gpt-4o-2024-11-20` (`gpt-5.4`: `gpt-5.4-2026-03-05`;
+  Claude: `claude-sonnet-5-5`); about $0.02, approved by the user
+  before it ran. Its first attempt failed in our code, not a judge's:
+  the Claude batch finished but its download broke on a client
+  collected mid-stream; fixed (Cerebrum `d47005d`, the client held and
+  the download retried) and the same batch collected, with no new
+  spend (`attempts.log`).
+- FC13 the scored cells projected at 7.9 hours (kernel 1.3, others
+  0.9 to 1.2, `no_memory` 0.3), under the 36-hour limit.
+
 ### Extension (R3)
 
 Pre-registered now. If, and only if, the 210-question outcome is
