@@ -13,6 +13,8 @@
 #     (the judge route, live) with JUDGE=fc12.
 #   MODE=fc12: FC12's live judge-route check (one call per judge on two
 #     of the FC run's answers; OUTROOT is the FC run's).
+#   CLAUDE_BATCH, when set, is a Claude batch already submitted for the
+#     window's items: it is collected, not submitted again.
 #   MODE=scored: the eight cells on the 210, refused unless both repos
 #     are at the tag neurips-subtask-21-code (TAG).
 #   MODE=extension: the rule's four cells on the extension's 30 (R3).
@@ -183,6 +185,7 @@ judge_cells() {  # $1 = judge, $2... = cells: label their answers
     (set -a; . "$AIOS/.env"; set +a; export AIOS_ROOT="$AIOS"
      cd "$CEREBRUM" && .venv/bin/python -m benchmarks.shared_memory.lme_judge \
         judge --judge "$judge" --cells "${files[@]}" \
+        ${CLAUDE_BATCH:+--claude-batch "$CLAUDE_BATCH"} \
         --out "$OUT/labels_$judge.jsonl") >> "$LOGS/judge_$judge.log" 2>&1 || {
         echo "$(date) JUDGE $judge INCOMPLETE"; exit 1; }
     echo "$(date) judge $judge done"
@@ -254,6 +257,7 @@ EOF
             (set -a; . "$AIOS/.env"; set +a; export AIOS_ROOT="$AIOS"
              cd "$CEREBRUM" && .venv/bin/python -m benchmarks.shared_memory.lme_judge \
                 fc12 --cells "$OUT/kernel_h0/results_kernel_h0.json" \
+                ${CLAUDE_BATCH:+--claude-batch "$CLAUDE_BATCH"} \
                 --out "$OUT/fc12") >> "$LOGS/fc12.log" 2>&1
         }
         if [ "${JUDGE_SPEND_APPROVED:-}" != 1 ]; then
