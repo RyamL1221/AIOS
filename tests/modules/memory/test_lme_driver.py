@@ -212,3 +212,17 @@ def test_fc12_states_its_cost_and_needs_approval(tmp_path):
     fc12 = [c for c in calls(aios, "lme_judge") if " fc12 " in c]
     assert len(fc12) == 2 and "kernel_h0/results_kernel_h0.json" in fc12[1]
     assert "--kernel-memory off" in calls(aios, "mode")[-1]
+
+
+def test_a_submitted_claude_batch_is_collected_not_resubmitted(tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "fc12", JUDGE_SPEND_APPROVED="1",
+                    CLAUDE_BATCH="msgbatch_x")
+    assert result.returncode == 0, result.stdout + result.stderr
+    fc12 = [c for c in calls(aios, "lme_judge") if " fc12 " in c]
+    assert all("--claude-batch msgbatch_x" in c for c in fc12)
+    judge = launch(aios, "judge", JUDGE_SPEND_APPROVED="1",
+                   CLAUDE_BATCH="msgbatch_y", JUDGES="claude")
+    claude = [c for c in calls(aios, "lme_judge")
+              if " judge --judge claude" in c]
+    assert claude and all("--claude-batch msgbatch_y" in c for c in claude)
