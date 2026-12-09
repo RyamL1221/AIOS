@@ -5054,6 +5054,10 @@ amended in** (`EXTERNAL_BENCHMARK.md`, "Step 2's amendments"):
 - Rule 8 (2026-12-08): no paid API spend without the user's yes for
   each window; the driver and judge enforce it.
 - Free disk: 17 GiB before the scored cells (about 5 GB needed).
+- The first scored attempt failed on 5 user turns with no text (2
+  multi-session questions); with the user's word the converter skips
+  them (derived `dcde593a…`, schedule unchanged), the tag moved to the
+  fix (it was never pushed), and the cells restarted.
 - Suites before the tag: AIOS 1,195 passed, 10 skipped; Cerebrum
   1,835 passed in three of four full runs; the first had 2 failures,
   not named in its output, that did not recur in the three after it
