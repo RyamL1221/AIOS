@@ -85,7 +85,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; code, calibration (GO ON) and functional check (passed) done; scored cells under `neurips-subtask-21-code` |
+| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; code, calibration (GO ON), functional check (passed) and the scored 210 done: **MIXED** under the primary judge (H = 2 +0.048, below +0.05); the R3 extension to 240 being run (the user's word, 2026-12-10) |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
@@ -5062,6 +5062,17 @@ amended in** (`EXTERNAL_BENCHMARK.md`, "Step 2's amendments"):
   1,835 passed in three of four full runs; the first had 2 failures,
   not named in its output, that did not recur in the three after it
   (intermittent; not traced).
+
+**The scored 210** (cells 2026-12-09 12:26 to 2026-12-10 00:22, at
+the tag; judge window 2026-12-10, approved, $1.48 measured): **MIXED**
+under the primary judge. (a) holds (210 blocks identical, no
+discordant question at H = 0); (b) fails on its minimum (H = 2 b 15,
+c 5, +0.048, interval +0.002 to +0.079); (c) holds (no kernel leak in
+420; evidence lost at H = 2 kernel 32, replicated 62). `gpt-5.4` and
+Claude, beside the rule, would each read SUPPORTED (+0.067, +0.071;
+kappa 0.898 with the primary). `EXTERNAL_BENCHMARK.md`, "Result at
+210". The user ruled (2026-12-10) to run R3 as pre-registered: 30
+more multi-session questions, 240 the final look.
 
 ### Subtask 22
 

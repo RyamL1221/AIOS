@@ -1760,7 +1760,150 @@ earlier hash). The tag `neurips-subtask-21-code`, never pushed, was
 moved to the fix's commits, and the scored cells were run again from
 the start; the failed attempt is in the run's `attempts.log`.
 
+### Result at 210 (the first look)
+
+**MIXED**, under the primary judge. Recorded before the extension
+runs, so the first look is on file before the second.
+
+**The run.**
+- **Cells:** run 2026-12-09 12:26 to 2026-12-10 00:22 (`MODE=scored`,
+  at the tag `neurips-subtask-21-code`: Cerebrum `57d869e`, AIOS
+  `b603f6e`; derived file `dcde593a…`). Archived to
+  `repo-artifacts/Cerebrum/lme_v1_scored_cells`.
+- **Judge window:** 2026-12-10 14:45 to 15:09, approved by the user
+  before it ran (rule 8). Archived to `lme_v1_scored_judged`, which
+  holds the cells again with the labels and `rule.json`.
+- **Completeness:** all eight cells complete, 210 trials each, no
+  failed trial. Every label parsed and none errored. Every reply came
+  from the snapshot named in "The judge": `gpt-4o-2024-11-20`,
+  `gpt-5.4-2026-03-05`, `claude-sonnet-5-5`.
+- **Wall time** per cell, in hours: kernel 1.72 and 1.50; replicated
+  1.87 and 1.35; native 2.21 and 1.37; single writer 1.48;
+  `no_memory` 0.37.
+- **Spend:** $1.48 measured, from the labels' token counts at "The
+  judge's cost"'s prices: primary $0.82 (1,012 labels), `gpt-5.4`
+  $0.42 (452), Claude $0.25 (452). The ceiling stated before the
+  window was $3.91.
+- **The first attempt** (2026-12-09): kernel at H = 0, started 10:10,
+  failed at 11:52 on trial 159 (multi-session `dd2973ad`). A user turn
+  in LongMemEval had no text, and the writer refuses an empty
+  utterance (`no utterance`). The cause and the fix are in "The scored
+  run's first attempt" above. That attempt is archived as
+  `kernel_h0.attempt-20261209T122627` and enters no result.
+
+**The rule** (primary judge, n = 210):
+
+| Clause | Holds | The numbers |
+|---|---|---|
+| (a) the H = 0 tie | yes | 210 of 210 kernel and replicated blocks byte-identical (none traced, none untraced); kernel − replicated: b 0, c 0, mean 0.000, interval [0, 0] |
+| (b) H = 2, at least +0.05, interval above 0 | **no** | b 15, c 5: mean **+0.048** (10 net; the minimum is 11 net), interval +0.002 to +0.079. Above 0, below the minimum |
+| (c) no kernel leak; less evidence lost at H = 2 | yes | the kernel leaked in 0 of 420 trials; evidence lost at H = 2: kernel 32 of 210 (0.152), replicated 62 of 210 (0.295) |
+| (d) H = 2 mean ≤ 0 | no | |
+| (e) (c) fails | no | |
+| (f) (a) fails | no | |
+
+(a) and (c) hold. (b) fails on its minimum size and not on its
+interval, so the outcome is MIXED: a positive H = 2 difference below
++0.05. This is the outcome the recomputed power made likely (0.56 at
+210, "Calibration result"). It does not show the effect absent.
+
+**The other two judges, beside the rule (not in it).** Each labelled
+the 452 distinct answers of the rule's four cells.
+
+| Judge | equal to the primary | Cohen's kappa | H = 0: b, c | H = 2: b, c, mean, interval | The rule on its labels |
+|---|---:|---:|---|---|---|
+| `gpt-5.4` | 0.949 | 0.898 | 0, 0 | 18, 4, +0.067, +0.020 to +0.094 | would be SUPPORTED |
+| Claude Sonnet 5.5 | 0.949 | 0.898 | 0, 0 | 17, 2, +0.071, +0.031 to +0.088 | would be SUPPORTED |
+
+Their accuracies (kernel and replicated at H = 0; kernel and
+replicated at H = 2):
+- `gpt-5.4`: 0.643, 0.643; 0.500, 0.433.
+- Claude: 0.652, 0.652; 0.514, 0.443.
+
+The rule is the primary judge's (decision 15). Its outcome is MIXED.
+
+**Accuracy by cell** (primary judge):
+
+| Cell | all (Wilson 95%) | SSU (60) | SSP (30) | KU (60) | MS (60) |
+|---|---|---:|---:|---:|---:|
+| kernel, H = 0 | 0.600 (0.533 to 0.664) | 0.900 | 0.333 | 0.600 | 0.433 |
+| replicated, H = 0 | 0.600 (0.533 to 0.664) | 0.900 | 0.333 | 0.600 | 0.433 |
+| native, H = 0 | 0.595 (0.528 to 0.659) | 0.900 | 0.300 | 0.583 | 0.450 |
+| single writer, H = 0 | 0.600 (0.533 to 0.664) | 0.900 | 0.333 | 0.600 | 0.433 |
+| `no_memory` | 0.048 (0.026 to 0.085) | 0.033 | 0.033 | 0.067 | 0.050 |
+| kernel, H = 2 | 0.471 (0.405 to 0.539) | 0.783 | 0.267 | 0.517 | 0.217 |
+| replicated, H = 2 | 0.424 (0.359 to 0.491) | 0.683 | 0.267 | 0.500 | 0.167 |
+| native, H = 2 | 0.438 (0.373 to 0.506) | 0.683 | 0.300 | 0.483 | 0.217 |
+
+**Kernel − replicated at H = 2, by type** (a description, not a
+finding):
+
+| Type | n | b | c | mean | 95% interval |
+|---|---:|---:|---:|---:|---|
+| single-session-user | 60 | 6 | 0 | +0.100 | +0.008 to +0.100 |
+| single-session-preference | 30 | 2 | 2 | +0.000 | −0.115 to +0.115 |
+| knowledge-update | 60 | 2 | 1 | +0.017 | −0.041 to +0.049 |
+| multi-session | 60 | 5 | 2 | +0.050 | −0.049 to +0.108 |
+
+At H = 0 every type's difference is 0 (no discordant question).
+
+**Accuracy by whether the question's evidence was in the block**
+(descriptive; the split is not randomized):
+
+| Cell | evidence in the block | not in the block | evidence lost | leaks | rows | est. tokens |
+|---|---|---|---:|---:|---:|---:|
+| kernel, H = 0 | 0.619 (125/202) | 0.125 (1/8) | 8 | 0 | 10.0 | 630 |
+| replicated, H = 0 | 0.619 (125/202) | 0.125 (1/8) | 8 | 0 | 10.0 | 630 |
+| native, H = 0 | 0.619 (125/202) | 0.000 (0/8) | 8 | 0 | 10.0 | 631 |
+| single writer, H = 0 | 0.619 (125/202) | 0.125 (1/8) | 8 | 0 | 10.0 | 630 |
+| `no_memory` | — | 0.048 (10/210) | 210 | 0 | 0.0 | 0 |
+| kernel, H = 2 | 0.545 (97/178) | 0.062 (2/32) | 32 | 0 | 10.0 | 650 |
+| replicated, H = 2 | 0.574 (85/148) | 0.065 (4/62) | 62 | 0 | 8.7 | 577 |
+| native, H = 2 | 0.614 (89/145) | 0.046 (3/65) | 65 | 19 | 7.1 | 471 |
+
+With its evidence in the block, a question is answered 0.55 to 0.62 of
+the time in every cell. Without it, 0 to 0.125. The kernel keeps the
+evidence in 30 more questions at H = 2 than replicated, and those are
+not a random sample of the 210. The kernel's in-block accuracy at
+H = 2 is therefore not comparable with the others' as a measure of
+anything but the mix.
+
+**Kernel − native** (reported, not in the rule):
+- At H = 0: b 13, c 12, mean +0.005, interval −0.045 to +0.053.
+- At H = 2: b 19, c 12, mean +0.033, interval −0.023 to +0.083.
+- Not separated on accuracy at either H. Native leaked in 19 trials
+  at H = 2 (0.090) and the kernel in none.
+
+**Difference in differences**, (kernel − replicated at H = 2) −
+(kernel − replicated at H = 0): +0.048, paired t 95% interval +0.006
+to +0.089 (n 210). Not in the rule.
+
+**Against the pre-stated expectations.**
+- **H = 0.** The blocks were identical, as expected. Qwen's 210
+  answers were also identical in text in the kernel and replicated
+  cells (known issue 24 had expected about 2 to 4% to differ), so
+  there was no discordant question. The single-writer cell's 210
+  blocks are byte-identical with the kernel's.
+- **Native's leaks:** 19, where 21 were pre-stated (V3 consumers
+  beside a private writer). In the other two (trials 70 and 192) none
+  of the private writer's rows reached native's top 10.
+- **Evidence lost at H = 2, kernel:** 32 against the schedule's 26.
+  The 6 others were lost by rank, 3 of them lost at H = 0 too.
+- **Evidence lost at H = 2, replicated:** 62 against 59.
+  - Six predicted losses did not happen. In each, a V2 consumer reads
+    a V2 writer, which share the same convention. The prediction
+    counted every V2 consumer as losing.
+  - Nine losses were not predicted: 4 at the V4 consumers the
+    prediction marks as possible, 5 by rank (the kernel's).
+- **The H = 2 difference:** +0.048, against about +0.10 expected
+  (+0.06 to +0.16), and against the recomputed s × g = 0.067.
+
 ### Extension (R3)
+
+**Being run** (the user's word, 2026-12-10). It adds the next 30
+multi-session questions, listed below. 240 is the final look: no
+question of this design remains after it. The paper reports both
+looks.
 
 Pre-registered now. If, and only if, the 210-question outcome is
 MIXED, and on the user's word, every rule cell (kernel and replicated
