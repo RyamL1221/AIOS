@@ -308,7 +308,10 @@ EOF
                 --out "$OUT/agreement_240_$judge.json") > "$LOGS/agreement_240_$judge.log" 2>&1 || {
                 echo "$(date) AGREEMENT AT 240 FAILED ($judge)"; exit 1; }
         done
-        echo "$(date) outcome at 240: $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rule']['outcome'])" "$OUT/rule_240_primary.json")" ;;
+        case " ${JUDGES:-primary} " in
+            *" primary "*) echo "$(date) outcome at 240: $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rule']['outcome'])" "$OUT/rule_240_primary.json")" ;;
+            *) echo "$(date) the primary judge did not run: the rule's outcome is not computed" ;;
+        esac ;;
 esac
 echo "$(date) LME $MODE DONE"
 if [ -n "${ARCHIVE:-}" ]; then
