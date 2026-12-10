@@ -273,3 +273,12 @@ def test_the_rule_at_240_is_computed_only_for_the_judges_that_ran(tmp_path):
     analyses = calls(aios, "lme_analysis")
     assert len([a for a in analyses if " rule " in a]) == 1
     assert not [a for a in analyses if " agreement " in a]
+
+
+def test_no_outcome_is_printed_without_the_primary_judge(tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "extension_judge", PRIOR="results/prior",
+                    JUDGE_SPEND_APPROVED="1", JUDGES="gpt54")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "outcome at 240" not in result.stdout
+    assert "Traceback" not in result.stdout + result.stderr
