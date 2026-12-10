@@ -23,6 +23,11 @@
 #   MODE=judge: a fresh kernel with memory off, then each judge on the
 #     cells of OUTROOT (the primary on every judged cell, gpt-5.4 and
 #     Claude on the rule's four), then the rule. JUDGES picks judges.
+#   MODE=extension_judge: every judge on the extension's four cells
+#     (OUTROOT), then the rule at 240 per judge (rule_240_<judge>.json),
+#     each cell's scored file (PRIOR, the scored run's OUTROOT) merged
+#     with its extension file and both windows' labels read; and each
+#     other judge's agreement with the primary over both windows.
 #
 # One fresh kernel per cell, with a store directory of its own (the
 # kernel's chroma_inhouse.path, the agents' CEREBRUM_*_MEMORY_DIR, under
@@ -70,7 +75,10 @@ case "$MODE" in
         CELLS="kernel_h0 replicated_h0 kernel_h2 replicated_h2"
         ROLE=extension; REQUIRE_TAG=(--require-tag "$TAG") ;;
     judge|fc12) CELLS="" ;;
-    *) echo "MODE must be calibration, fc, fc12, scored, extension or judge" >&2
+    extension_judge)
+        [ -n "${PRIOR:-}" ] || { echo "set PRIOR (the scored run's OUTROOT)" >&2; exit 1; }
+        CELLS="" ;;
+    *) echo "MODE must be calibration, fc, fc12, scored, extension, judge or extension_judge" >&2
        exit 1 ;;
 esac
 
@@ -278,6 +286,29 @@ EOF
         for c in $judged single_writer_h0; do [ -e "$OUT/$c" ] && all="$all $c"; done
         analysis rule rule.json $all || { echo "$(date) RULE ANALYSIS FAILED"; exit 1; }
         echo "$(date) outcome: $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rule']['outcome'])" "$OUT/rule.json")" ;;
+    extension_judge)  # R3: the four rule cells' new answers, then 240
+        four="kernel_h0 replicated_h0 kernel_h2 replicated_h2"
+        judge_window "$four" "$four"
+        PRIOR_OUT="$CEREBRUM/$PRIOR"
+        for judge in primary gpt54 claude; do
+            files=()
+            for c in $four; do
+                files+=("$PRIOR_OUT/$c/results_$c.json" "$OUT/$c/results_$c.json")
+            done
+            (cd "$CEREBRUM" && .venv/bin/python -m benchmarks.shared_memory.lme_analysis \
+                rule --cells "${files[@]}" \
+                --labels "$PRIOR_OUT/labels_$judge.jsonl" "$OUT/labels_$judge.jsonl" \
+                --out "$OUT/rule_240_$judge.json") > "$LOGS/rule_240_$judge.log" 2>&1 || {
+                echo "$(date) RULE AT 240 FAILED ($judge)"; exit 1; }
+            [ "$judge" = primary ] && continue
+            (cd "$CEREBRUM" && .venv/bin/python -m benchmarks.shared_memory.lme_analysis \
+                agreement \
+                --labels "$PRIOR_OUT/labels_primary.jsonl" "$OUT/labels_primary.jsonl" \
+                --other "$PRIOR_OUT/labels_$judge.jsonl" "$OUT/labels_$judge.jsonl" \
+                --out "$OUT/agreement_240_$judge.json") > "$LOGS/agreement_240_$judge.log" 2>&1 || {
+                echo "$(date) AGREEMENT AT 240 FAILED ($judge)"; exit 1; }
+        done
+        echo "$(date) outcome at 240: $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rule']['outcome'])" "$OUT/rule_240_primary.json")" ;;
 esac
 echo "$(date) LME $MODE DONE"
 if [ -n "${ARCHIVE:-}" ]; then

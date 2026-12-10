@@ -226,3 +226,40 @@ def test_a_submitted_claude_batch_is_collected_not_resubmitted(tmp_path):
     claude = [c for c in calls(aios, "lme_judge")
               if " judge --judge claude" in c]
     assert claude and all("--claude-batch msgbatch_y" in c for c in claude)
+
+
+def test_the_extensions_judge_window_and_the_rule_at_240(tmp_path):
+    """R3: every judge on the extension's four rule cells, then the rule
+    at 240 per judge, each cell's two files (the scored run's, PRIOR,
+    and the extension's) and both windows' labels; the agreement of
+    each other judge with the primary over both windows."""
+    aios = tree(tmp_path)
+    assert launch(aios, "extension_judge",
+                  JUDGE_SPEND_APPROVED="1").returncode == 1  # no PRIOR
+    held = launch(aios, "extension_judge", PRIOR="results/prior")
+    assert held.returncode == 3, held.stdout + held.stderr
+    assert "awaiting the user's approval" in held.stdout
+    assert not calls(aios, "lme_run")
+    assert not any(" judge --judge" in c for c in calls(aios, "lme_judge"))
+    costs = [c for c in calls(aios, "lme_judge") if " cost " in c]
+    assert len(costs) == 3 and all(c.count("results_") == 4 for c in costs)
+    result = launch(aios, "extension_judge", PRIOR="results/prior",
+                    JUDGE_SPEND_APPROVED="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    judges = [c for c in calls(aios, "lme_judge") if " judge --judge" in c]
+    assert [j.split("--judge ")[1].split()[0] for j in judges] == [
+        "primary", "gpt54", "claude"]
+    assert all(j.count("results_") == 4 and "results/sim/" in j
+               and "results/prior/" not in j for j in judges)
+    analyses = calls(aios, "lme_analysis")
+    rules = [a for a in analyses if " rule " in a]
+    assert len(rules) == 3
+    for judge, rule in zip(("primary", "gpt54", "claude"), rules):
+        assert rule.count("results/prior/") == 5  # 4 cells + labels
+        assert rule.count("results/sim/") == 6   # 4 cells + labels + out
+        assert f"labels_{judge}.jsonl" in rule
+        assert all(f"results_{c}.json" in rule for c in (
+            "kernel_h0", "replicated_h0", "kernel_h2", "replicated_h2"))
+    agreements = [a for a in analyses if " agreement " in a]
+    assert len(agreements) == 2
+    assert "outcome at 240: MIXED" in result.stdout
