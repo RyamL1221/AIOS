@@ -290,7 +290,7 @@ EOF
         four="kernel_h0 replicated_h0 kernel_h2 replicated_h2"
         judge_window "$four" "$four"
         PRIOR_OUT="$CEREBRUM/$PRIOR"
-        for judge in primary gpt54 claude; do
+        for judge in ${JUDGES:-primary gpt54 claude}; do  # those judged
             files=()
             for c in $four; do
                 files+=("$PRIOR_OUT/$c/results_$c.json" "$OUT/$c/results_$c.json")
