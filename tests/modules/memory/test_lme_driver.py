@@ -263,3 +263,13 @@ def test_the_extensions_judge_window_and_the_rule_at_240(tmp_path):
     agreements = [a for a in analyses if " agreement " in a]
     assert len(agreements) == 2
     assert "outcome at 240: MIXED" in result.stdout
+
+
+def test_the_rule_at_240_is_computed_only_for_the_judges_that_ran(tmp_path):
+    aios = tree(tmp_path)
+    result = launch(aios, "extension_judge", PRIOR="results/prior",
+                    JUDGE_SPEND_APPROVED="1", JUDGES="primary")
+    assert result.returncode == 0, result.stdout + result.stderr
+    analyses = calls(aios, "lme_analysis")
+    assert len([a for a in analyses if " rule " in a]) == 1
+    assert not [a for a in analyses if " agreement " in a]
