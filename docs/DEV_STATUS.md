@@ -5763,7 +5763,8 @@ These fail on `workshop-postrun` too and are not caused by later work.
     differing pair was generated on AC before any sleep. Still an
     association: why a restored state can continue differently is not
     tested (it needs model calls), and the earlier runs counted above
-    were not re-read. A short cell therefore repeats a prompt less
+    were not re-read (the same log holds 3,412 earlier whole-prompt
+    restores, from 2026-11-15 on, joined to no results file). A short cell therefore repeats a prompt less
     exactly than a long one, and "identical answers at H = 0" depends
     on the run's length.
     Llama's cells were not compared. GPT-4o and judge noise remain, so compare
@@ -6316,9 +6317,9 @@ These fail on `workshop-postrun` too and are not caused by later work.
 62. A closed lid suspends a run that `caffeinate -i` was meant to keep
     awake, and nothing records it (Subtask 21's extension, 2026-12-10;
     an earlier case in Subtask 15, `f15b`). `caffeinate -i` prevents
-    idle sleep only. The Mac slept 16:31:30 to 16:39:03 and 16:44:24
-    to 19:30:11 on battery, and the cells went on in DarkWakes of 2 to
-    18 seconds: every trial "ok", the sleep inside `latency_seconds`
+    idle sleep only. The lid was closed at 16:31:01 and 16:43:54; the
+    Mac slept 16:31:30 to 16:39:03 and 16:44:24 to 19:30:11 on
+    battery, and the cells went on in DarkWakes of 2 to 18 seconds: every trial "ok", the sleep inside `latency_seconds`
     and `wall_seconds` (up to 2,087 and 3,058 s), no field for the
     power source or a sleep. What it left besides time: a legacy block
     (V1 consumer) prints each row's wall-clock write time, so trial
@@ -6333,8 +6334,8 @@ These fail on `workshop-postrun` too and are not caused by later work.
     line, its reloads, or other clients.
     (a) In the scored LongMemEval run a process that is not the
     benchmark sent 98 requests (84 chats with `gemma2:9b`) from
-    16:44:48 to 17:28:01 on 2026-12-09, inside `native_h0` (trials 75
-    to 104): Qwen was evicted and reloaded 29 times, and requests
+    16:44:48 to 17:28:01 on 2026-12-09, inside `native_h0`: Qwen was
+    evicted and reloaded 29 times (for trials 76 to 104), and requests
     overlapped (50 generate and chat pairs). No other cell of either
     run saw another client. Whether it changed `native_h0`'s answers was not assessed
     (its answers equal `native_h2`'s on the 30 prompts they share).
