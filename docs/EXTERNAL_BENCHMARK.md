@@ -2178,6 +2178,37 @@ distinct answers of the four cells: primary at most $0.09, `gpt-5.4`
 at most $0.30, Claude at most $0.06, $0.45 in all (the $0.83 above
 assumed 120). Not run before the user's yes (rule 8).
 
+**The user's decisions on this report** (2026-12-11, before any
+label): judge the four cells as they are, with that ceiling approved;
+and record the sensitivity analysis below before the window opens.
+
+**A sensitivity analysis, beside the rule and never in it.** Defined
+here, and its code committed (Cerebrum `101b088`,
+`lme_analysis.sensitivity`), before any label of an extension answer.
+The outcome at 240 is the rule's, on the labels as judged; this only
+shows how far it rests on answers no awake run can confirm.
+- **The lid-closed set:** the 8 questions whose replicated answer at
+  H = 2 exists only from a generation made with the lid closed, with
+  no awake generation of the same prompt giving the same text: trials
+  262, 263, 264, 265, 267, 268, 271 (no awake cell asked their
+  prompt) and 272 (its awake twin's text differs). Replicated 261,
+  266, 269 and 270 and kernel 273 are not in it: each has an awake
+  twin with the same text.
+- **Reported, under the primary judge, and beside it under each other
+  judge:** kernel − replicated at H = 2 (b, c, mean, exact interval,
+  and whether (b)'s two conditions hold)
+  - without those 8 questions (n = 232);
+  - with those 8 replicated answers all counted correct;
+  - with those 8 replicated answers all counted incorrect.
+- **The three same-prompt pairs whose answers differ** (trial 257 at
+  H = 0, trials 250 and 272 at H = 2): the two labels of each, and
+  whether the judge splits them. A split is a discordant question
+  with no difference in memory.
+- **The command:** `lme_analysis sensitivity --trials
+  262,263,264,265,267,268,271,272 --pairs
+  kernel_h0:replicated_h0:257,kernel_h2:replicated_h2:250,kernel_h2:replicated_h2:272`,
+  on each cell's two results files and both windows' labels.
+
 ### The judge's cost
 
 Stated now and again, from the cells' counts of distinct answers,
