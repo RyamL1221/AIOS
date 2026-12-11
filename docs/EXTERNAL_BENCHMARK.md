@@ -1704,12 +1704,12 @@ predicts; a MIXED outcome does not show the effect absent.
 Beside it (not in the threshold): without memory Qwen answered 1 of the
 40 (a single-session-user question), so the public questions are not
 answered from what it already knows. The `no_memory` cell's wall time
-was 30 minutes, 17 of them in two questions whose Qwen calls took 551
-and 722 seconds for about 100 tokens. (Corrected on 2026-12-11: this
-said no sleep was logged and the laptop was slow; the lid was closed
-from 17:04 to 17:31, and 7 of the cell's 40 trials ran through the
-sleep. R2's decision holds whatever their labels: "Rule 6's
-review".)
+was 30 minutes, 21 of them in two questions (trials 211 and 220)
+whose calls took 551 and 722 seconds, 22.5 and 20.5 of them in Qwen.
+(Corrected on 2026-12-11: this said 17 minutes, no sleep logged and a
+slow laptop; the lid was closed from 17:04 to 17:31, and 10 of the
+cell's 40 trials, 211 to 220, ran with it closed. How far R2's
+decision depends on them: "Rule 6's review".)
 
 ### Functional check result
 
@@ -1735,7 +1735,8 @@ cells; archived to `repo-artifacts/Cerebrum/lme_v1_fc1` and
 - FC12 the judge route: the prompt is theirs byte for byte (tests);
   one live call per judge on two answers, every reply parsed, the
   primary's from `gpt-4o-2024-11-20` (`gpt-5.4`: `gpt-5.4-2026-03-05`;
-  Claude: `claude-sonnet-5-5`); about $0.02, approved by the user
+  Claude: `claude-sonnet-5-5`); about $0.004 (corrected on
+  2026-12-11; it said about $0.02), approved by the user
   before it ran. Its first attempt failed in our code, not a judge's:
   the Claude batch finished but its download broke on a client
   collected mid-stream; fixed (Cerebrum `d47005d`, the client held and
@@ -1747,7 +1748,8 @@ cells; archived to `repo-artifacts/Cerebrum/lme_v1_fc1` and
 ### The scored run's first attempt: empty user turns
 
 On 2026-12-09 the first scored attempt (kernel at H = 0, started
-10:10 under the tag) failed trial 159: LongMemEval holds user turns
+10:10 under the tag) failed trials 159 and 195 (it ran all 210;
+corrected on 2026-12-11, it said trial 159): LongMemEval holds user turns
 with no text, which a writer refuses (`no utterance`). 5 such turns,
 in 2 of the 210 scored questions (multi-session `dd2973ad` and
 `gpt4_7fce9456`), none flagged as evidence; none in the calibration's
@@ -2553,16 +2555,23 @@ what holds.
   contention; the lid was closed.** The power log shows a clamshell
   sleep on battery from 17:04:22 on 2026-12-08, with DarkWakes, and a
   wake at 17:31:46. The calibration's kernel cell (16:44 to 17:03) ran
-  awake; its `no_memory` cell (17:03 to 17:34) did not: in 7 of its 40
-  trials (211, 213, 214, 216, 218, 219, 220) the call's latency exceeds
-  the model's own time by more than 3 seconds (550 against 22.5
-  seconds in trial 211, 721 against 20.5 in trial 220). None of the 7
-  was labelled correct; had all 7 been, the gain would have been 0.25
-  (18 of 40 against 8 of 40), not below the threshold, so R2's
-  decision stands in any case. The sentence "no sleep was logged; the
-  laptop was slow then (contention)" was wrong. The functional check
-  (18:16 to 18:36) and the scored run ran awake; the extension's sleep
-  is above.
+  awake; its `no_memory` cell (17:03 to 17:34) did not. Ten of its 40
+  trials, 211 to 220, ran with the lid closed: in 7 (211, 213, 214,
+  216, 218, 219, 220) the call was suspended (latency 550 against 22.5
+  seconds of model time in trial 211, 721 against 20.5 in trial 220);
+  3 (212, 215, 217) ran whole inside DarkWakes. Trial 212 is the
+  cell's only correct answer; none of the 30 awake answers without
+  memory is correct. So R2's decision (GO ON) holds on the labels as
+  judged (g 0.425), with the 10 set aside (g 0.367, the 30 awake
+  questions: 11 of 30 with memory, 0 without) and with any labels for
+  the 7 suspended ones (at worst 0.25, not below the threshold); it
+  would not hold if all 10 lid-closed answers without memory had been
+  correct (g 0.20). An answer without memory is correct only as a
+  guess at the user's facts. The calibration's generations were not
+  checked as the extension's were. The sentence "no sleep was logged;
+  the laptop was slow then (contention)" was wrong. The functional
+  check (18:16 to 18:36) and the scored run ran awake; the extension's
+  sleep is above.
 - **Decision 2** says the driver fetches the source. It does not: the
   driver regenerates the derived file and checks it against the
   manifest (`longmemeval build`, which refuses a missing or wrong
@@ -2583,9 +2592,9 @@ what holds.
 - **Decision 9** says the schedule is committed with its SHA-256 and
   that a test checks it equals the generator's output. The test exists
   (`test_committed_file_is_the_generators_output`); the SHA-256
-  (`e1ddb537…`) is recorded on every results file and in this file,
-  not in a committed file, and the functional check's FC2 tests that
-  it is recorded, not its value. Of each block of 30, the 15
+  (`e1ddb537…`) is recorded on every results file, and no committed
+  file holds its full value (this file gives its prefix); the
+  functional check's FC2 tests that it is recorded, not its value. Of each block of 30, the 15
   writer-only rows are the pilot's; the 15 one-of-each pairings are
   drawn per block under the pilot's constraints. So the per-writer
   counts under "Pre-stated expectations" (10, 7 and 2; 8, 7 and 2; 0,
@@ -2660,12 +2669,14 @@ what holds.
   judge has a discordant question. Claude's figures are as its labels
   stand (the reply read against its verdict is above).
 - **Measures: `cap_bound` and `budget_bound`** apply the kernel's
-  formula in every locus. A native consumer's fetch returns exactly k
-  rows, so native's `cap_bound` reads 0 in `rule.json` (210 in the
-  kernel and replicated cells); it is not the measure `METRICS.md`
-  defines for native (its k filled with more rows visible, true in all
-  210 by v2's own rule). Neither measure is printed above or read by
-  the rule.
+  formula in every locus. A native consumer's fetch returns its own k
+  rows (none for the 14 V2 consumers at H = 2 whose writer is not V2),
+  so native's `cap_bound` reads 0 in `rule.json` at both H (the kernel
+  and replicated cells: 210 and 210 at H = 0, 207 and 184 at H = 2).
+  It is not the measure `METRICS.md` defines for native (its k filled
+  with more rows visible: 210 of 210 at H = 0 and 196 of 210 at H = 2
+  by v2's own rule). Neither measure is printed above or read by the
+  rule.
 - **Statistics.** The interval *excludes* 0 exactly when the exact
   McNemar test rejects; it lies above 0 when the test rejects and
   b > c (checked over every b and c with at most 240 discordant
@@ -2685,7 +2696,10 @@ what holds.
   JSON escapes every non-ASCII character, so 100 of the scored run's
   5,164 V5 rows (13 of the extension's 742) are stored and embedded
   with `\u` escapes in place of those characters, in every locus
-  alike.
+  alike. What the consumer reads differs: the kernel's and
+  replicated's compact block parses the JSON and shows the characters
+  (trial 58: "Pokémon"); native's block shows the escapes (5 injected
+  rows in the scored run).
 - **"Single-writer questions: 124, not 123."** The question that
   moves the count is not a knowledge-update question: four
   multi-session questions (trials 166, 174, 183, 205) have a gold
@@ -2693,8 +2707,9 @@ what holds.
 - **Calibration (R2): held out by question id.** Calibration trial 217
   (`07741c45`, "Where do I currently keep my old sneakers?") is
   LongMemEval's sibling of scored trial 97 (`07741c44`, "Where do I
-  initially keep my old sneakers?"), over the same history. The
-  calibration's g (0.425) cleared its threshold (0.25) by far.
+  initially keep my old sneakers?"). The two share their two
+  evidence sessions (12 user turns, the same text) but not the rest of
+  their histories (49 and 50 sessions, 2 in common).
 - **The functional check checked less than its list says.** Each FC
   "passed" in "Functional check result" is the code's narrower check:
   - FC3 compares rows per writer and requires each event named once;
@@ -2719,10 +2734,11 @@ what holds.
 - **The judge's cost.** The per-judgment figures are means at an
   assumed prompt length, not maxima; the driver's statements round to
   the cent.
-- **Procedure.** The driver checks at its start that both trees are
-  clean. The cell modes pass the tag to each cell, and a cell refuses
-  to run off it; the judge modes check a clean tree only, and a label
-  carries no commit. Re-runs are recorded in `attempts.log` and the
+- **Procedure.** The driver checks at its start that neither tree has
+  a tracked change. The scored and extension modes pass the tag to
+  each cell, and a cell refuses to run off it (the calibration and
+  functional-check modes, run before the tag, pass none); the judge
+  modes check the tree only, and a label carries no commit. Re-runs are recorded in `attempts.log` and the
   set-aside attempt directories; there is no PROVENANCE file.
 - **"How the code reads the decisions":** the reply's `served_model`
   is copied from LiteLLM's response, on the LiteLLM path only.
@@ -2745,9 +2761,10 @@ what holds.
   calibration's and the scored kernel cell's) are gone; their kernel
   logs and trial files survive.
 - **The driver** (`scripts/run_lme_v1.sh`), as the review read it, has
-  hazards that touched no recorded result (each run had its own
-  output folder, no log check failed, and every cell records the
-  tag's commits) but would on reuse: a failed kernel-log check leaves
+  hazards that touched no recorded result (each mode ran in an output
+  folder of its own, a set-aside attempt sharing its run's; no log
+  check failed; every scored and extension cell records the tag's
+  commits) but would on reuse: a failed kernel-log check leaves
   the cell's complete results in place, so a relaunch skips it as
   done; a stopped driver stops the kernel and not the harness; a
   complete cell at the current commits is accepted whatever its role
@@ -2761,14 +2778,21 @@ what holds.
   the driver is not run again for this design (DEV_STATUS known issue
   66). Its header's "with JUDGE=fc12" now reads "is MODE=fc12".
 
-**Corrected in place** (the result sections, written after the runs):
-"Calibration result": the lid-closed sleep; "Result at 210": the first
-attempt ran all 210 trials and two failed (159 and 195), the in-block
-accuracies are 0.54 to 0.62, and Claude's prose reply is noted.
+**Corrected in place** (the sections written after the runs):
+"Calibration result": the lid-closed sleep and its minutes;
+"Functional check result": FC12's cost; "The scored run's first
+attempt" and "Result at 210": the first attempt ran all 210 trials and
+two failed (159 and 195); "Result at 210": the in-block accuracies are
+0.54 to 0.62, and Claude's prose reply is noted.
 
-**Code changed** (Cerebrum `506ca7d`, each with a test where it
-changes behaviour): the analysis's command line no longer offers
-`power`, which had no branch and ran the rule instead; the property
-tests accept `history`; the spend-gate comments, in both repositories,
-name the rule as both documents number it (standing rule 7, DEV_STATUS
-rule 8); the driver's header names `MODE=fc12`.
+**Not fixed, beside those above:** the calibration compares g with
+0.25 in floating point (at 18 of 40 against 8 of 40 it computes
+exactly 0.25).
+
+**Code changed** (Cerebrum `506ca7d`; the driver's comments in AIOS
+`2a72144`): the analysis's command line no longer offers `power`,
+which had no branch and ran the rule instead (a test fails without the
+fix); the property tests accept `history`; the spend-gate comments in
+both repositories name the rule as both documents number it (standing
+rule 7, DEV_STATUS rule 8); the driver's header names `MODE=fc12`. Only
+the first changes behaviour.
