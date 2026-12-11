@@ -85,7 +85,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; code, calibration (GO ON), functional check (passed) and the scored 210 done: **MIXED** under the primary judge (H = 2 +0.048, below +0.05); the R3 extension's four cells run (2026-12-10, part of the H = 2 cells through a lid-closed sleep); by the user's ruling, made before any label, they are judged as they are (no integrity claim refuted); the extension's judge window waits for the user's yes |
+| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Close-out (rule 6, suites, CI, tags) in progress |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
@@ -5106,6 +5106,31 @@ the sleep, and the ruling before any label":
   driver should refuse to start on battery, prevent a lid-close sleep
   or detect it, and record the power source and any sleep per trial.
 
+**The 240, the second and final look** (judge window 2026-12-11 14:15
+to 14:20, approved; $0.13 measured against a ceiling of $0.45):
+**SUPPORTED** under the primary judge. `EXTERNAL_BENCHMARK.md`,
+"Result at 240":
+- (a) holds: 240 of 240 blocks identical at H = 0, no discordant
+  question. (b) holds: H = 2 b 22, c 5, +0.071 (17 net; the minimum
+  is 12), interval +0.027 to +0.098. (c) holds: no kernel leak in
+  480; evidence lost at H = 2 kernel 37, replicated 69 of 240.
+- The 30 on their own: 22 of 30 in both cells at H = 0; at H = 2
+  kernel 15, replicated 8 (b 7, c 0).
+- `gpt-5.4` and Claude, beside the rule, would each read SUPPORTED
+  (+0.087 each; kappa 0.900 and 0.903 with the primary over 518
+  answers).
+- The sensitivity analysis, defined before any label: (b) holds
+  without the 8 lid-closed questions (18 and 5 of 232, +0.056) and
+  with their 8 replicated answers all counted correct (+0.054), by one
+  question under the primary judge. No judge splits any of the three
+  same-prompt pairs whose answers differ.
+- The first look stays MIXED; the paper reports both looks and that no
+  correction was made.
+- Before the window the user saw the integrity report (no claim
+  refuted; trial 268's stamps; the GPU faults; seven answers with no
+  awake run) and approved judging as they are. Two automated readings
+  had compared answers with gold; the user was not shown them.
+
 ### Subtask 22
 
 The second runtime: the pipeline library's shared memory layer on
@@ -5539,6 +5564,28 @@ $2.42: GPT-5.4 357,503 in / 74,274 out ($2.01), Claude Sonnet 5.5
 184,925 / 44,564 at the Batch API's rates ($0.41), from the judges'
 records (`repo-artifacts/Cerebrum/s22_judge/`). Subtask 22's other
 runs called only local models.
+
+Subtask 21's judges (2026-12-08 to 2026-12-11), $1.67 in all, from
+the label files' token counts at `EXTERNAL_BENCHMARK.md`'s prices
+(gpt-4o $2.50 and $10 a million tokens, GPT-5.4 $2.50 and $15,
+Claude Sonnet 5.5 $1 and $5 on the Batch API); every other call of
+the subtask was to local models:
+
+| Window | Judge | Labels | Tokens in | Tokens out | Cost |
+|---|---|--:|--:|--:|--:|
+| Calibration (`lme_v1_calibration`) | gpt-4o | 80 | 22,678 | 80 | $0.06 |
+| Judge-route check (`lme_v1_fc1_fc12`) | gpt-4o, GPT-5.4, Claude | 2 each | 1,896 | 20 | $0.00 |
+| The 210 (`lme_v1_scored_judged`) | gpt-4o | 1,012 | 322,397 | 1,016 | $0.82 |
+| The 210 | GPT-5.4 | 452 | 156,094 | 1,808 | $0.42 |
+| The 210 | Claude Sonnet 5.5 | 452 | 238,459 | 2,495 | $0.25 |
+| The extension (`lme_v1_extension_judged`) | gpt-4o | 66 | 18,329 | 66 | $0.05 |
+| The extension | GPT-5.4 | 66 | 18,263 | 264 | $0.05 |
+| The extension | Claude Sonnet 5.5 | 66 | 26,961 | 393 | $0.03 |
+
+The two judge windows cost $1.48 (ceiling stated $3.91) and $0.13
+(ceiling $0.45). The first attempt of the judge-route check submitted
+a Claude batch whose download failed; the same batch was collected,
+with no second charge.
 
 ## Test baselines
 
