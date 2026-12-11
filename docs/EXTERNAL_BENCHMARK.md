@@ -1705,10 +1705,10 @@ Beside it (not in the threshold): without memory Qwen answered 1 of the
 40 (a single-session-user question), so the public questions are not
 answered from what it already knows. The `no_memory` cell's wall time
 was 30 minutes, 21 of them in two questions (trials 211 and 220)
-whose calls took 551 and 722 seconds, 22.5 and 20.5 of them in Qwen.
+that took 551 and 722 seconds, 22.5 and 20.5 of them in Qwen.
 (Corrected on 2026-12-11: this said 17 minutes, no sleep logged and a
 slow laptop; the lid was closed from 17:04 to 17:31, and 10 of the
-cell's 40 trials, 211 to 220, ran with it closed. How far R2's
+cell's 40 trials, 211 to 220, ran through the sleep. How far R2's
 decision depends on them: "Rule 6's review".)
 
 ### Functional check result
@@ -2019,7 +2019,7 @@ Its `caffeinate -i` stops idle sleep, not a closed lid.
   261, 262, 264, 265, 267, 268, 269, 270, 271). Each returned once,
   after a wake.
 - **Recorded as time only:** every trial is "ok". `latency_seconds`
-  and `wall_seconds` include the sleep (up to 2,087 and 3,058
+  and `wall_seconds` include the sleep (up to 2,088 and 3,058
   seconds); the kernel's `llm_ms` does not. The cells' wall times are
   768, 663, 1,095 and 10,283 seconds, so the last two measure the
   sleep and are not reported as the cells' cost.
@@ -2556,7 +2556,8 @@ what holds.
   sleep on battery from 17:04:22 on 2026-12-08, with DarkWakes, and a
   wake at 17:31:46. The calibration's kernel cell (16:44 to 17:03) ran
   awake; its `no_memory` cell (17:03 to 17:34) did not. Ten of its 40
-  trials, 211 to 220, ran with the lid closed: in 7 (211, 213, 214,
+  trials, 211 to 220, ran through the sleep (trial 210 ended in the
+  seconds between the lid closing and the sleep): in 7 (211, 213, 214,
   216, 218, 219, 220) the call was suspended (latency 550 against 22.5
   seconds of model time in trial 211, 721 against 20.5 in trial 220);
   3 (212, 215, 217) ran whole inside DarkWakes. Trial 212 is the
@@ -2761,10 +2762,11 @@ what holds.
   calibration's and the scored kernel cell's) are gone; their kernel
   logs and trial files survive.
 - **The driver** (`scripts/run_lme_v1.sh`), as the review read it, has
-  hazards that touched no recorded result (each mode ran in an output
-  folder of its own, a set-aside attempt sharing its run's; no log
-  check failed; every scored and extension cell records the tag's
-  commits) but would on reuse: a failed kernel-log check leaves
+  hazards that touched no recorded result (each run wrote to an
+  output folder of its own, which its judge window and any set-aside
+  attempt share; no log check failed; every scored and extension cell
+  that entered a result records the tag's commits) but would on
+  reuse: a failed kernel-log check leaves
   the cell's complete results in place, so a relaunch skips it as
   done; a stopped driver stops the kernel and not the harness; a
   complete cell at the current commits is accepted whatever its role

@@ -1493,8 +1493,8 @@ agents.**
 - Numbers and cases, each from `DEV_STATUS.md`'s known issues:
   - A closed lid suspended a run that `caffeinate -i` was meant to
     keep awake, twice: 13 trials of the extension and 10 of the
-    calibration's `no_memory` cell (7 of them suspended) ran with the
-    lid closed, each recorded "ok"; the sleep shows only in latency
+    calibration's `no_memory` cell (7 of them suspended) ran through the
+    sleep, each recorded "ok"; the sleep shows only in latency
     fields (known issue 62). The calibration's was first put down to
     contention.
   - The embedder cut three stored turns at its 2,048-token context,
@@ -2323,8 +2323,8 @@ this design, and the conditions of the second look.**
   answers with the gold answers; the user was not shown them.
 - In the extension a token-identical prompt got two answers in 3 of
   45 pairs (0 of 319 in the scored run); no judge split any of the
-  three (`EXTERNAL_BENCHMARK.md`, "Result at 240"; M.5 for the
-  restores).
+  three (`EXTERNAL_BENCHMARK.md`, "The extension's cells" for the
+  counts, "Result at 240" for the judges; M.5 for the restores).
 - Scope. One model (Qwen-2.5:7B), one backend (in-house), four
   question types; temporal reasoning, assistant-turn evidence and
   abstention are left out, and with one key per event no row is
