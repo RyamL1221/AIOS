@@ -5079,8 +5079,9 @@ label yet). `EXTERNAL_BENCHMARK.md`, "The extension's cells: the run,
 the sleep, and the ruling before any label":
 - Four cells, 30 trials each, no failed trial; at H = 0 30 of 30
   blocks identical; evidence lost at H = 2 kernel 5, replicated 7; 66
-  distinct answers. (b) holds at 240 exactly when the 30 add a net of
-  2 or more.
+  distinct answers. (b)'s mean is at least +0.05 at 240 exactly when
+  the 30 add a net of 2 or more (its interval is then above 0 too if
+  at most 4 of the 30 go to replicated alone).
 - The lid was closed 16:31 to 16:39 and 16:44 to 19:30, on battery:
   kernel H = 2 trial 273 and replicated H = 2 trials 261 to 272 ran
   through the sleep (known issue 62).
@@ -5130,6 +5131,45 @@ to 14:20, approved; $0.13 measured against a ceiling of $0.45):
   refuted; trial 268's stamps; the GPU faults; seven answers with no
   awake run) and approved judging as they are. Two automated readings
   had compared answers with gold; the user was not shown them.
+
+**Rule 6's review** (2026-12-11; `EXTERNAL_BENCHMARK.md`, "Rule 6's
+review"). Nine read-only reviewers by module; the first run stopped at
+the usage limit after seven, and the driver and conformance reviewers
+ran again. No outcome changes: the rule at 210 and 240, every
+clause's numbers, the other judges' outcomes and the sensitivity
+analysis stand.
+- **Important, each without effect on a recorded outcome:**
+  - decision 13's gate (the driver refusing a cell whose model digest
+    differs) was never built; all 24 results files record the same
+    Ollama and digests;
+  - one of Claude's prose replies concludes no and is labelled yes by
+    the registered parse; read by their last line Claude's labels give
+    +0.083 at 240 (+0.087 as they stand);
+  - `cap_bound` uses the kernel's formula for native, so native's
+    value means nothing (not printed, not in the rule);
+  - the calibration's `no_memory` cell ran partly through a lid-closed
+    sleep (7 of 40 trials), first put down to contention; R2's
+    decision holds whatever their labels;
+  - the driver's resume and safety hazards (known issue 66), none of
+    which touched a recorded result.
+- **Corrected:** the document's statements of what the code checks
+  (decisions 2, 5, 7, 8, 9, 13, 14, 15, the statistics, the
+  operational reading of (a), FC2 to FC12, the procedure), the power
+  (0.39 at 210 and 0.45 at 240 with s = 26 of 210, not 33), the first
+  scored attempt (two failed trials, not one), the in-block range
+  (0.54 to 0.62), the pre-registered recall measures and the other
+  judges' directions (now printed), finding 12's wording in
+  `PAPER_NOTES.md` (a description, not a cause).
+- **Code** (Cerebrum `506ca7d`, each with a test): the analysis's
+  command line no longer offers `power`; the property tests accept
+  `history`; the spend-gate comments name both rule numbers.
+- **Not fixed** (each stated in the section): the functional check's
+  narrower checks, `block_tie`'s "traced", the always-zero
+  `write_errors`, the derived header unchanged by the empty-turn fix,
+  V5's escaped non-ASCII text, the calibration's floating-point
+  comparison at exactly g = 0.25, and the driver's hazards (known issue
+  66). Skeptic checks ran for 13 findings before the usage limit and
+  confirmed all 13; the rest were checked against the files by hand.
 
 ### Subtask 22
 
@@ -6362,8 +6402,9 @@ These fail on `workshop-postrun` too and are not caused by later work.
     functional check's 8 questions had none. Not fixed (the user,
     2026-12-10: the check is not changed now).
 62. A closed lid suspends a run that `caffeinate -i` was meant to keep
-    awake, and nothing records it (Subtask 21's extension, 2026-12-10;
-    an earlier case in Subtask 15, `f15b`). `caffeinate -i` prevents
+    awake, and nothing records it (Subtask 21's extension, 2026-12-10,
+    and its calibration's `no_memory` cell, 2026-12-08, 7 of 40 trials,
+    found by rule 6's review; an earlier case in Subtask 15, `f15b`). `caffeinate -i` prevents
     idle sleep only. The lid was closed at 16:31:01 and 16:43:54; the
     Mac slept 16:31:30 to 16:39:03 and 16:44:24 to 19:30:11 on
     battery, and the cells went on in DarkWakes of 2 to 18 seconds: every trial "ok", the sleep inside `latency_seconds`
@@ -6414,6 +6455,23 @@ These fail on `workshop-postrun` too and are not caused by later work.
     `finish_reason` "stop" whatever Ollama returns, and no log holds a
     stop reason. 3 of the scored run's 1,680 answers; none in the
     extension (at most 534 tokens). The judges read the cut text.
+66. `scripts/run_lme_v1.sh`, the LongMemEval driver, is not safe to
+    reuse as it stands (Subtask 21, rule 6's review;
+    `EXTERNAL_BENCHMARK.md`, "Rule 6's review"). A failed kernel-log
+    check leaves the cell's complete results in place, so a relaunch
+    skips the cell as done. A stopped driver stops the kernel, not the
+    harness, which writes on. A complete cell at the current commits
+    is accepted whatever its role or trial list, so a reused output
+    folder can pass the functional check's 8-question cells as scored
+    ones. Launched off the tag on a folder of complete cells, it sets
+    them aside before any cell's tag check refuses. `MODE=fc` ignores
+    a failed analysis. `TAG` can name any ref. The model digest is
+    recorded, never compared across cells (decision 13 said the driver
+    would refuse a cell whose digest differs). None of this touched a
+    recorded result: each run had its own folder, no log check failed,
+    every cell records the tag's commits and one digest. Not fixed:
+    this design is not run again (240 is the dataset's ceiling). Fix
+    these before any reuse.
 
 ## Fixed
 

@@ -1705,8 +1705,11 @@ Beside it (not in the threshold): without memory Qwen answered 1 of the
 40 (a single-session-user question), so the public questions are not
 answered from what it already knows. The `no_memory` cell's wall time
 was 30 minutes, 17 of them in two questions whose Qwen calls took 551
-and 722 seconds for about 100 tokens: no sleep was logged; the laptop
-was slow then (contention), which moves no label.
+and 722 seconds for about 100 tokens. (Corrected on 2026-12-11: this
+said no sleep was logged and the laptop was slow; the lid was closed
+from 17:04 to 17:31, and 7 of the cell's 40 trials ran through the
+sleep. R2's decision holds whatever their labels: "Rule 6's
+review".)
 
 ### Functional check result
 
@@ -1776,7 +1779,9 @@ runs, so the first look is on file before the second.
 - **Completeness:** all eight cells complete, 210 trials each, no
   failed trial. Every label parsed and none errored. Every reply came
   from the snapshot named in "The judge": `gpt-4o-2024-11-20`,
-  `gpt-5.4-2026-03-05`, `claude-sonnet-5-5`.
+  `gpt-5.4-2026-03-05`, `claude-sonnet-5-5`. (Six of Claude's 452
+  replies are prose, and one of them is labelled yes by the registered
+  parse although it concludes no: "Rule 6's review" below.)
 - **Wall time** per cell, in hours: kernel 1.72 and 1.50; replicated
   1.87 and 1.35; native 2.21 and 1.37; single writer 1.48;
   `no_memory` 0.37.
@@ -1784,10 +1789,13 @@ runs, so the first look is on file before the second.
   judge's cost"'s prices: primary $0.82 (1,012 labels), `gpt-5.4`
   $0.42 (452), Claude $0.25 (452). The ceiling stated before the
   window was $3.91.
-- **The first attempt** (2026-12-09): kernel at H = 0, started 10:10,
-  failed at 11:52 on trial 159 (multi-session `dd2973ad`). A user turn
-  in LongMemEval had no text, and the writer refuses an empty
-  utterance (`no utterance`). The cause and the fix are in "The scored
+- **The first attempt** (2026-12-09): kernel at H = 0, started 10:10.
+  It ran all 210 trials, and two failed: trial 159 (multi-session
+  `dd2973ad`, at about 11:27) and trial 195 (`gpt4_7fce9456`, about
+  11:45); the driver recorded the failed cell at 11:52. In each a user
+  turn in LongMemEval had no text, and the writer refuses an empty
+  utterance (`no utterance`). (Corrected on 2026-12-11; it said the
+  attempt failed at 11:52 on trial 159.) The cause and the fix are in "The scored
   run's first attempt" above. That attempt is archived as
   `kernel_h0.attempt-20261209T122627` and enters no result.
 
@@ -1861,7 +1869,7 @@ At H = 0 every type's difference is 0 (no discordant question).
 | replicated, H = 2 | 0.574 (85/148) | 0.065 (4/62) | 62 | 0 | 8.7 | 577 |
 | native, H = 2 | 0.614 (89/145) | 0.046 (3/65) | 65 | 19 | 7.1 | 471 |
 
-With its evidence in the block, a question is answered 0.55 to 0.62 of
+With its evidence in the block, a question is answered 0.54 to 0.62 of
 the time in every cell. Without it, 0 to 0.125. The kernel keeps the
 evidence in 30 more questions at H = 2 than replicated, and those are
 not a random sample of the 210. The kernel's in-block accuracy at
@@ -2526,3 +2534,241 @@ commit with `DEV_STATUS.md`:
 - "Reported, not in the rule": accuracy by whether the evidence was in
   the block, per locus.
 - The judges' total with the calibration and the extension.
+
+### Rule 6's review (2026-12-11)
+
+Nine read-only reviewers, one per module (the converter, the schedule,
+the run flow, the judge-free measures, the judges, the analysis, the
+changes to shared code, the driver, conformance to this file), on
+Cerebrum `101b088` and AIOS `aa3ab3f` to `b13c49d`; then each finding
+checked against the files. **No outcome changes**: the rule at 210
+(MIXED) and at 240 (SUPPORTED), every clause's numbers, the other
+judges' outcomes and the sensitivity analysis are as stated above. The
+pre-registration's text above is left as it was written; where it, or
+a record of what ran, says more than the code did, this section says
+what holds.
+
+**What the code does, against what this file says.**
+- **"Calibration result": the two slow `no_memory` questions were not
+  contention; the lid was closed.** The power log shows a clamshell
+  sleep on battery from 17:04:22 on 2026-12-08, with DarkWakes, and a
+  wake at 17:31:46. The calibration's kernel cell (16:44 to 17:03) ran
+  awake; its `no_memory` cell (17:03 to 17:34) did not: in 7 of its 40
+  trials (211, 213, 214, 216, 218, 219, 220) the call's latency exceeds
+  the model's own time by more than 3 seconds (550 against 22.5
+  seconds in trial 211, 721 against 20.5 in trial 220). None of the 7
+  was labelled correct; had all 7 been, the gain would have been 0.25
+  (18 of 40 against 8 of 40), not below the threshold, so R2's
+  decision stands in any case. The sentence "no sleep was logged; the
+  laptop was slow then (contention)" was wrong. The functional check
+  (18:16 to 18:36) and the scored run ran awake; the extension's sleep
+  is above.
+- **Decision 2** says the driver fetches the source. It does not: the
+  driver regenerates the derived file and checks it against the
+  manifest (`longmemeval build`, which refuses a missing or wrong
+  source); the fetch is its own command (`longmemeval fetch`, which
+  refuses a download with another SHA-256).
+- **Decision 5** says no flagged turn of the four types is longer than
+  163 words. That holds of the flagged user turns, the only ones
+  stored; the three flagged assistant turns of the four types have
+  343, 400 and 446 words (two of them in selected questions, trials 1
+  and 24; none is stored).
+- **Decision 7** says a writer setting gives every row the type
+  `history`. Each event carries the type instead (`lme_run.events_of`),
+  and the session runner prefers it. Every stored row is `history`.
+- **Decision 8** says no tombstones. It is not a setting: the kernel
+  cells read the machine's tombstone file
+  (`~/.aios_state/tombstones.sqlite`), which holds no row for any
+  LongMemEval user (0 of its 76).
+- **Decision 9** says the schedule is committed with its SHA-256 and
+  that a test checks it equals the generator's output. The test exists
+  (`test_committed_file_is_the_generators_output`); the SHA-256
+  (`e1ddb537…`) is recorded on every results file and in this file,
+  not in a committed file, and the functional check's FC2 tests that
+  it is recorded, not its value. Of each block of 30, the 15
+  writer-only rows are the pilot's; the 15 one-of-each pairings are
+  drawn per block under the pilot's constraints. So the per-writer
+  counts under "Pre-stated expectations" (10, 7 and 2; 8, 7 and 2; 0,
+  3 and 3) are the pilot file's; the blocks have profile_agent 10, 5
+  to 7, 1 to 3 and task_agent 8, 6 to 8, 2 to 3. Unlike the pilot's
+  rows, the blocks pair a V2 consumer with a V2 writer, 7 times in the
+  scored 210.
+- **s and the power.** Those 7 are among the 33 questions counted as
+  definite losses for replicated (s = 0.157); a V2 consumer reads a V2
+  writer's rows, and replicated kept the evidence in 6 of them ("Result
+  at 210", "Against the pre-stated expectations"). Without them s is
+  26 of 210 (0.124), and the power recomputed after the calibration
+  would have been **0.39 at 210 and 0.45 at 240**, not 0.56 and 0.63.
+  No decision rested on the power: R2's stop reads g and f.
+- **Decision 13** says the driver refuses a cell whose model digest
+  differs from the first cell's. **No such check exists**: the harness
+  records Ollama's version and the digests and refuses nothing. Read
+  after the fact, every results file of the five runs (24 files)
+  records Ollama 0.40.16 and the same two digests (`845dbda0…`,
+  `0a109f42…`), and the analysis refuses to merge two files of a cell
+  that differ in them.
+- **Decision 14** says the single-writer cell is not judged. No judge
+  call was made for it; its accuracy above comes from the labels of
+  identical answers (its 210 answers equal the kernel cell's in text).
+- **Decision 15.** `gpt-5.4`'s cap of 2,048 tokens was for reasoning,
+  but none was requested: it returned 4 completion tokens on every one
+  of its 518 labels. The registered parse (`'yes' in reply.lower()`)
+  reads all three judges. The primary's and `gpt-5.4`'s replies are
+  all a bare yes or no; 7 of Claude's 518 are prose, and one (question
+  `27016adc`, the answer of the kernel and replicated cells at H = 0
+  and the kernel at H = 2, trial 179) begins "Yes." and ends "No". It
+  is labelled yes. Read by their last line, Claude's labels give at
+  210: H = 2 b 17, c 3, +0.067 [+0.023, +0.089], accuracies 0.648,
+  0.648, 0.510, 0.443, agreement with the primary 0.951 (kappa 0.903);
+  at 240: b 23, c 3, +0.083 [+0.043, +0.103], agreement 0.954 (kappa
+  0.907). Claude reads SUPPORTED at 240 either way, and its labels
+  are not in the rule.
+- **Measures: LongMemEval's recall.** The pre-registration lists
+  recall by session and by turn, and the knowledge-update questions'
+  later evidence session, per cell. The harness computed them per
+  trial; the analysis aggregates only `recall_all_session`, and the
+  results above print none. Counted from the trial records (questions
+  of n; the block as the retrieved list):
+
+  | Cell | n | any turn | all turns | any session | all sessions | KU: later session (of 60) |
+  |---|---:|---:|---:|---:|---:|---:|
+  | kernel, replicated, native, single writer at H = 0 (210) | 210 | 202 | 174 | 207 | 190 | 57 |
+  | kernel, H = 2 (210) | 210 | 178 | 126 | 182 | 135 | 48 |
+  | replicated, H = 2 (210) | 210 | 148 | 95 | 154 | 100 | 40 |
+  | native, H = 2 (210) | 210 | 145 | 101 | 155 | 109 | 39 |
+  | `no_memory` (210) | 210 | 0 | 0 | 0 | 0 | 0 |
+  | kernel and replicated at H = 0 (240) | 240 | 231 | 196 | 237 | 217 | 57 |
+  | kernel, H = 2 (240) | 240 | 203 | 140 | 209 | 151 | 48 |
+  | replicated, H = 2 (240) | 240 | 171 | 104 | 178 | 111 | 40 |
+
+  "Any turn" is the complement of the evidence-lost measure.
+- **The other judges' direction on every paired difference** (the
+  pre-registration lists it beside the rule; the result sections gave
+  the overall difference only). Kernel − replicated at H = 2 by type
+  (b, c, mean), and the difference in differences:
+
+  | Judge, look | SSU | SSP | KU | MS | Difference in differences |
+  |---|---|---|---|---|---|
+  | primary, 210 | 6, 0 (+0.100) | 2, 2 (0.000) | 2, 1 (+0.017) | 5, 2 (+0.050) | +0.048 [+0.006, +0.089] |
+  | `gpt-5.4`, 210 | 6, 0 (+0.100) | 3, 1 (+0.067) | 3, 1 (+0.033) | 6, 2 (+0.067) | +0.067 [+0.023, +0.110] |
+  | Claude, 210 | 6, 0 (+0.100) | 3, 0 (+0.100) | 3, 1 (+0.033) | 5, 1 (+0.067) | +0.071 [+0.032, +0.111] |
+  | primary, 240 | 6, 0 (+0.100) | 2, 2 (0.000) | 2, 1 (+0.017) | 12, 2 (+0.111) | +0.071 [+0.029, +0.113] |
+  | `gpt-5.4`, 240 | 6, 0 (+0.100) | 3, 1 (+0.067) | 3, 1 (+0.033) | 13, 2 (+0.122) | +0.087 [+0.045, +0.130] |
+  | Claude, 240 | 6, 0 (+0.100) | 3, 0 (+0.100) | 3, 1 (+0.033) | 11, 1 (+0.111) | +0.087 [+0.048, +0.127] |
+
+  No judge gives replicated the larger share in any type; at H = 0 no
+  judge has a discordant question. Claude's figures are as its labels
+  stand (the reply read against its verdict is above).
+- **Measures: `cap_bound` and `budget_bound`** apply the kernel's
+  formula in every locus. A native consumer's fetch returns exactly k
+  rows, so native's `cap_bound` reads 0 in `rule.json` (210 in the
+  kernel and replicated cells); it is not the measure `METRICS.md`
+  defines for native (its k filled with more rows visible, true in all
+  210 by v2's own rule). Neither measure is printed above or read by
+  the rule.
+- **Statistics.** The interval *excludes* 0 exactly when the exact
+  McNemar test rejects; it lies above 0 when the test rejects and
+  b > c (checked over every b and c with at most 240 discordant
+  questions). The code is right; the sentence above says "above".
+- **Operational reading of (a).** The analysis counts a differing
+  H = 0 block as traced whenever the two cells' stored-row digests
+  differ; it does not check that the row difference accounts for the
+  block difference. No run had a differing block at H = 0 (210 and 240
+  of 240 identical, 8 of 8 in the functional check), so nothing was
+  traced.
+- **Pre-stated expectations: native.** Native does not always lose
+  what replicated loses: in trials 9 and 104 at H = 2 (a V3 consumer,
+  `task_agent` V1 holding the evidence) its block holds the private
+  writer's rows, its leak, and with them the evidence the kernel and
+  replicated lose.
+- **Pre-stated expectations: V5** "keeps the row's text, as JSON". The
+  JSON escapes every non-ASCII character, so 100 of the scored run's
+  5,164 V5 rows (13 of the extension's 742) are stored and embedded
+  with `\u` escapes in place of those characters, in every locus
+  alike.
+- **"Single-writer questions: 124, not 123."** The question that
+  moves the count is not a knowledge-update question: four
+  multi-session questions (trials 166, 174, 183, 205) have a gold
+  session with no flagged user turn.
+- **Calibration (R2): held out by question id.** Calibration trial 217
+  (`07741c45`, "Where do I currently keep my old sneakers?") is
+  LongMemEval's sibling of scored trial 97 (`07741c44`, "Where do I
+  initially keep my old sneakers?"), over the same history. The
+  calibration's g (0.425) cleared its threshold (0.25) by far.
+- **The functional check checked less than its list says.** Each FC
+  "passed" in "Functional check result" is the code's narrower check:
+  - FC3 compares rows per writer and requires each event named once;
+    it does not compare a row's text with its turn or its owner with
+    its session's writer (the integrity checks of 2026-12-10 did, on
+    every row of the four extension cells, and reproduced the scored
+    kernel and replicated cells' stored digests from the derived
+    records);
+  - FC4 tests k, the budget, supersession, Ollama's version and the
+    digest, not the threshold, the block format, the ages or the
+    seed, and its `num_ctx` is the harness's own constant;
+  - FC6 accepts any native row difference when native's block repeats
+    a text;
+  - FC9 compares the kernel and replicated cells, not native, and
+    takes a V4 consumer, any V5 writer, a V1 consumer or a loss at
+    H = 0 as the explanation without reading rank or score;
+  - FC5 and FC11 pass when no trial has a prompt count, and a missing
+    cell skips its checks;
+  - FC12's prompt identity is a unit test on made-up questions of each
+    type, not a check on the 8 questions; its live calls are as
+    stated, and cost about $0.004, not $0.02.
+- **The judge's cost.** The per-judgment figures are means at an
+  assumed prompt length, not maxima; the driver's statements round to
+  the cent.
+- **Procedure.** The driver checks at its start that both trees are
+  clean. The cell modes pass the tag to each cell, and a cell refuses
+  to run off it; the judge modes check a clean tree only, and a label
+  carries no commit. Re-runs are recorded in `attempts.log` and the
+  set-aside attempt directories; there is no PROVENANCE file.
+- **"How the code reads the decisions":** the reply's `served_model`
+  is copied from LiteLLM's response, on the LiteLLM path only.
+- **The derived file's header** carries the source's name and
+  revision, the format and the conversion rule, not the converter's
+  SHA-256 (the code tag pins the converter, the manifest the file).
+  The empty-turn fix changed the rule's output, not the header: the
+  two derived files (`07aac111…`, `dcde593a…`) carry the same header.
+- **Each trial's `write_errors`** is always 0: any write error fails
+  the trial (`writer_failed`) and is recorded as its failure, so "no
+  failed trial" is what says no write failed.
+- **"Calibration result"** names the final launch only. A first launch
+  (Cerebrum `05d5ace`, AIOS `6f82e63`, 16:37 on 2026-12-08) was stopped
+  during its kernel cell; its harness outlived the driver, and its last
+  30 trials failed once the kernel was gone. The relaunch set it aside
+  (`kernel_h0.attempt-20261208T164428`, archived) and ran the cell
+  whole; that attempt enters no result.
+- **"Logs per cell, archived"**: a re-run overwrites the cell's
+  harness log, so the harness logs of the two first attempts (the
+  calibration's and the scored kernel cell's) are gone; their kernel
+  logs and trial files survive.
+- **The driver** (`scripts/run_lme_v1.sh`), as the review read it, has
+  hazards that touched no recorded result (each run had its own
+  output folder, no log check failed, and every cell records the
+  tag's commits) but would on reuse: a failed kernel-log check leaves
+  the cell's complete results in place, so a relaunch skips it as
+  done; a stopped driver stops the kernel and not the harness; a
+  complete cell at the current commits is accepted whatever its role
+  or trial list, so a reused folder could pass the functional check's
+  cells as scored ones; launched off the tag on a folder of complete
+  cells, it sets them aside before a cell's tag check refuses;
+  `MODE=fc` ignores a failed analysis and prints whatever `fc.json` is
+  there; `TAG` can name any ref; `set_memory_mode.py`'s exit status is
+  not checked; the judge modes do not check the cells they judge; the
+  log check reads only memory operations and stored turns. Not fixed:
+  the driver is not run again for this design (DEV_STATUS known issue
+  66). Its header's "with JUDGE=fc12" now reads "is MODE=fc12".
+
+**Corrected in place** (the result sections, written after the runs):
+"Calibration result": the lid-closed sleep; "Result at 210": the first
+attempt ran all 210 trials and two failed (159 and 195), the in-block
+accuracies are 0.54 to 0.62, and Claude's prose reply is noted.
+
+**Code changed** (Cerebrum `506ca7d`, each with a test where it
+changes behaviour): the analysis's command line no longer offers
+`power`, which had no branch and ran the rule instead; the property
+tests accept `history`; the spend-gate comments, in both repositories,
+name the rule as both documents number it (standing rule 7, DEV_STATUS
+rule 8); the driver's header names `MODE=fc12`.

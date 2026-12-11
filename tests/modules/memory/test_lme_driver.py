@@ -183,7 +183,7 @@ def test_a_run_needs_its_prefix_outroot_and_mode(tmp_path):
 
 
 def test_no_judge_runs_without_the_users_approval(tmp_path):
-    """Standing rule 7: no Azure (or other paid judge) call without the
+    """Standing rule 7 (DEV_STATUS rule 8): no paid judge call without the
     user's yes for that window. Without JUDGE_SPEND_APPROVED=1 the
     calibration runs its cells, states the judge's cost and stops."""
     aios = tree(tmp_path)

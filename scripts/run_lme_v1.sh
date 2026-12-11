@@ -10,7 +10,7 @@
 #     calibration's report (its threshold decides; the driver stops).
 #   MODE=fc: the eight cells on the functional check's 8 questions
 #     (the schedule's ``functional_check``), then FC1-FC11, FC13; FC12
-#     (the judge route, live) with JUDGE=fc12.
+#     (the judge route, live) is MODE=fc12.
 #   MODE=fc12: FC12's live judge-route check (one call per judge on two
 #     of the FC run's answers; OUTROOT is the FC run's).
 #   CLAUDE_BATCH, when set, is a Claude batch already submitted for the
@@ -204,7 +204,7 @@ cells_of() {  # $1 = judge, $2 = judged cells, $3 = the rule's cells
 }
 
 judge_window() {  # $1 = judged cells, $2 = the rule's cells
-    # Standing rule 7: every judge here is paid (Azure, Anthropic). The
+    # Standing rule 7 (DEV_STATUS rule 8): every judge here is paid. The
     # window states each judge's cost (no call) and runs only with the
     # user's yes for this window: JUDGE_SPEND_APPROVED=1.
     local judge c files
