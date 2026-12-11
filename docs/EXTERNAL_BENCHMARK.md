@@ -2211,6 +2211,149 @@ shows how far it rests on answers no awake run can confirm.
   kernel_h0:replicated_h0:257,kernel_h2:replicated_h2:250,kernel_h2:replicated_h2:272`,
   on each cell's two results files and both windows' labels.
 
+### Result at 240 (the second and final look)
+
+**SUPPORTED**, under the primary judge, at 240 questions. The first
+look, at 210, was **MIXED** and stays reported as MIXED. There were
+two looks at the same rule, 210 questions and then 240 after the
+pre-registered extension, with no correction for the second.
+
+**The run.**
+- **Cells:** the extension's four, above (2026-12-10, at the tag).
+- **Judge window:** 2026-12-11 14:15 to 14:20, approved by the user
+  before it ran (rule 8). The three judges labelled the 66 distinct
+  answers of the four cells; every label parsed and none errored;
+  every reply came from the snapshot the 210's did
+  (`gpt-4o-2024-11-20`, `gpt-5.4-2026-03-05`, `claude-sonnet-5-5`).
+  The judge code is the tag's.
+- **The record before the labels:** the section above and the
+  sensitivity analysis were committed at 18:49 and 18:54 UTC (a
+  correction of details at 19:15:45); the first label was written at
+  19:16:21 UTC.
+- **How 240 is computed:** each cell's scored file and extension file
+  merged (refused unless both record the same commits, derived file,
+  schedule, settings, decoding and models), with both windows' labels.
+- **Spend:** $0.13 measured (primary $0.05, `gpt-5.4` $0.05, Claude
+  $0.03), against the stated ceiling of $0.45.
+- **Archive:** `repo-artifacts/Cerebrum/lme_v1_extension_judged`
+  (the cells, the labels, `rule_240_<judge>.json`,
+  `agreement_240_<judge>.json`, `sensitivity_240_<judge>.json`, and
+  the saved power and system log lines).
+
+**The rule, at each look** (primary judge):
+
+| Clause | At 210 | At 240 |
+|---|---|---|
+| (a) the H = 0 tie | holds: 210 of 210 blocks identical; b 0, c 0 | holds: 240 of 240 blocks identical (none traced, none untraced); b 0, c 0, mean 0.000, interval [0, 0] |
+| (b) H = 2, at least +0.05, interval above 0 | **fails**: b 15, c 5, +0.048 (10 net; the minimum is 11), +0.002 to +0.079 | **holds**: b 22, c 5, mean **+0.071** (17 net; the minimum is 12), interval +0.027 to +0.098 |
+| (c) no kernel leak; less evidence lost at H = 2 | holds: 0 of 420; kernel 32, replicated 62 of 210 | holds: 0 of 480; kernel 37 of 240 (0.15), replicated 69 of 240 (0.29) |
+| Outcome | **MIXED** | **SUPPORTED** |
+
+**The extension's 30 on their own** (all multi-session; a
+description, not a rule):
+- At H = 0 the kernel and replicated cells each answer 22 of 30
+  correctly, with no discordant question.
+- At H = 2 the kernel answers 15 and replicated 8: b 7, c 0. The
+  seven are trials 259, 262, 263, 265, 271, 274 and 279. Four of them
+  (262, 263, 265, 271) have a replicated answer from the lid-closed
+  period; the sensitivity analysis below sets those aside.
+
+**The other two judges at 240, beside the rule (not in it).** Each
+labelled the same 66 answers; with the 210's, 518 distinct answers.
+
+| Judge | equal to the primary | Cohen's kappa | H = 0: b, c | H = 2: b, c, mean, interval | The rule on its labels |
+|---|---:|---:|---|---|---|
+| `gpt-5.4` | 0.950 | 0.900 | 0, 0 | 25, 4, +0.087, +0.044 to +0.111 | would be SUPPORTED |
+| Claude Sonnet 5.5 | 0.952 | 0.903 | 0, 0 | 23, 2, +0.087, +0.050 to +0.102 | would be SUPPORTED |
+
+Their accuracies (kernel and replicated at H = 0; kernel and
+replicated at H = 2):
+- `gpt-5.4`: 0.658, 0.658; 0.508, 0.421.
+- Claude: 0.658, 0.658; 0.512, 0.425.
+
+**The sensitivity analysis** (defined before any label, above; beside
+the rule, never in it). Kernel − replicated at H = 2:
+
+| | n | b | c | mean | interval | (b) would hold |
+|---|---:|---:|---:|---:|---|---|
+| As judged (the rule) | 240 | 22 | 5 | +0.071 | +0.027 to +0.098 | yes |
+| Without the 8 lid-closed questions | 232 | 18 | 5 | +0.056 | +0.012 to +0.084 | yes (13 net; the minimum at 232 is 12) |
+| Their 8 replicated answers all counted correct | 240 | 18 | 5 | +0.054 | +0.012 to +0.082 | yes (13 net; the minimum is 12) |
+| Their 8 replicated answers all counted incorrect | 240 | 26 | 5 | +0.087 | +0.042 to +0.115 | yes |
+
+- **Under the other judges** the same three cases hold too:
+  `gpt-5.4` 21 and 4 without the 8 (+0.073), 21 and 4 with all
+  correct (+0.071); Claude 19 and 2 (+0.073), 19 and 2 (+0.071).
+- **The three same-prompt pairs whose answers differ:** no judge
+  splits any. Trials 257 (H = 0) and 250 (H = 2): both answers
+  incorrect. Trial 272 (H = 2): both correct. So the answers that
+  differed after a prompt-cache restore made no discordant question.
+- **Reading.** The outcome does not rest on the lid-closed answers:
+  (b) holds without them and with every one of them counted correct.
+  Under the primary judge it then holds by one question.
+
+**Accuracy at 240** (primary judge; the four rule cells; the other
+cells were not extended and their 210 figures stand):
+
+| Cell | all (Wilson 95%) | SSU (60) | SSP (30) | KU (60) | MS (90) |
+|---|---|---:|---:|---:|---:|
+| kernel, H = 0 | 0.617 (0.554 to 0.676) | 0.900 | 0.333 | 0.600 | 0.533 |
+| replicated, H = 0 | 0.617 (0.554 to 0.676) | 0.900 | 0.333 | 0.600 | 0.533 |
+| kernel, H = 2 | 0.475 (0.413 to 0.538) | 0.783 | 0.267 | 0.517 | 0.311 |
+| replicated, H = 2 | 0.404 (0.344 to 0.467) | 0.683 | 0.267 | 0.500 | 0.200 |
+
+**Kernel − replicated at H = 2, by type, at 240** (a description, not
+a finding):
+
+| Type | n | b | c | mean | 95% interval |
+|---|---:|---:|---:|---:|---|
+| single-session-user | 60 | 6 | 0 | +0.100 | +0.008 to +0.100 |
+| single-session-preference | 30 | 2 | 2 | +0.000 | −0.115 to +0.115 |
+| knowledge-update | 60 | 2 | 1 | +0.017 | −0.041 to +0.049 |
+| multi-session | 90 | 12 | 2 | +0.111 | +0.022 to +0.150 |
+
+The 240's type mix differs from the 210's: 90 of 240 are
+multi-session, and the extension's 30 were answered more often than
+the 210's 60 (22 of 30 against 26 of 60 at H = 0).
+
+**Accuracy by whether the evidence was in the block, at 240**
+(descriptive):
+
+| Cell | evidence in the block | not in the block | evidence lost | leaks |
+|---|---|---|---:|---:|
+| kernel, H = 0 | 0.632 (146/231) | 0.222 (2/9) | 9 | 0 |
+| replicated, H = 0 | 0.632 (146/231) | 0.222 (2/9) | 9 | 0 |
+| kernel, H = 2 | 0.547 (111/203) | 0.081 (3/37) | 37 | 0 |
+| replicated, H = 2 | 0.538 (92/171) | 0.072 (5/69) | 69 | 0 |
+
+**Difference in differences at 240:** +0.071, paired t 95% interval
++0.029 to +0.113 (n 240). Not in the rule.
+
+**Kernel − native:** native was not extended. The 210's figures stand
+(+0.005 at H = 0, +0.033 at H = 2, neither separated; 19 native
+leaks).
+
+**Wall time.** The extension's cells took 768, 663, 1,095 and 10,283
+seconds; the last two include the sleep (453 seconds, and 2 hours 46
+minutes with the lid closed). The analysis adds a cell's two files'
+wall seconds, so its figure for the H = 2 cells at 240 holds the
+sleep and is not a cost.
+
+**What this look rests on, in one place.**
+- It is the second of two looks, with no correction; the first was
+  MIXED by half a question of (b)'s minimum.
+- Thirty questions were added, all multi-session, and they carry the
+  change: b 7, c 0.
+- Twelve of the extension's replicated trials at H = 2 and one of the
+  kernel's ran through a lid-closed sleep. The decision to judge the
+  cells as they are was the user's, made before any label; no
+  integrity claim was refuted; the sensitivity analysis holds.
+- Before the window, automated readings had compared some answers
+  with the gold answers. Those readings were not shown to the user
+  and did not enter the decision.
+- One model, one backend, our split and our variants, as "What the
+  paper may and may not claim" says.
+
 ### The judge's cost
 
 Stated now and again, from the cells' counts of distinct answers,
