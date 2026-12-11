@@ -1947,6 +1947,237 @@ gpt4_ab202e7f, 4bc144e2.
   labels at most $0.17, 120 of each other judge at most $0.55 and
   $0.11, $0.83 in all.
 
+### The extension's cells: the run, the sleep, and the ruling before any label
+
+Written on 2026-12-11, before the extension's judge window: no judge
+label of an extension answer exists when this is committed.
+
+**The run.**
+- **Cells:** 2026-12-10, `MODE=extension`, the rule's four cells on
+  the 30 questions above (trials 250 to 279): kernel at H = 0 15:58 to
+  16:11, replicated at H = 0 16:11 to 16:22, kernel at H = 2 16:22 to
+  16:41, replicated at H = 2 16:41 to 19:32.
+- **At the tag:** every results file of both runs (8 scored, 4
+  extension) records Cerebrum `57d869e` and AIOS `b603f6e`, the
+  commits of `neurips-subtask-21-code`, never dirty. So do the copies
+  in the three archives. The branches have since moved: the docs, the
+  driver's judge mode for the extension, `lme_analysis.py` and their
+  tests. `lme_run.py`, the writers, the kernel and `lme_judge.py` are
+  the tag's.
+- **Pre-flight:** no conflict copy, 46 GiB free, Ollama 0.40.16 and
+  the two model digests the scored run's.
+- **Completeness:** each cell has its 30 trials, no failed trial and
+  no write error. In every trial each writer stored exactly its rows
+  (7,318 rows per cell), none missing and none repeated.
+- **Archive:** `repo-artifacts/Cerebrum/lme_v1_extension_cells`
+  (key-scanned), then the backup.
+
+**Judge-free, on the 30.**
+- **(a)'s block clause:** 30 of 30 kernel and replicated blocks are
+  byte-identical at H = 0, and the prompts' token counts are equal.
+- **Leaks:** none in the kernel's 60 trials, none in replicated's.
+- **Evidence lost at H = 0:** 1 question (trial 259), in both cells.
+- **Evidence lost at H = 2:** kernel 5, replicated 7 (the schedule
+  predicted 3 and 6).
+  - Replicated loses it and the kernel keeps it in 3 questions (256,
+    267, 279: a V2 consumer, an empty block), the 3 the schedule
+    predicted.
+  - The kernel loses it and replicated keeps it in 1 (259, a rank loss
+    at H = 0 too: with a V2 writer's rows out of the replicated
+    consumer's reach, the evidence row ranks into its block).
+  - Three questions lose it in every locus, as scheduled (260, 266,
+    273), and trial 261 loses it in both cells by rank.
+- **Blocks at H = 2:** identical between the two cells in 15
+  questions, different in 15.
+- **What (b) needs at 240:** with b 15 and c 5 at 210, the mean is at
+  least +0.05 exactly when the 30 add a net of 2 or more for the
+  kernel. This was computed before any label.
+
+**The sleep.** The driver's header asks for power and an open lid.
+Its `caffeinate -i` stops idle sleep, not a closed lid.
+- **Power:** on AC until 16:31:03, on battery until 19:31:26 (80% to
+  69%), then AC.
+- **Lid closed:** 16:31:30 to 16:39:03, and 16:44:24 to 19:30:11.
+  The Mac slept, with 27 DarkWakes of 2 to 18 seconds in the second
+  period, in which the run advanced.
+- **Trials touched:** kernel at H = 2, trial 273 (its generation
+  spans the first sleep), and replicated at H = 2, trials 261 to 272.
+  The two H = 0 cells, kernel at H = 2's other 29 trials and
+  replicated at H = 2's trials 250 to 260 and 273 to 279 ran awake.
+- **Suspended in flight:** ten generations (kernel 273; replicated
+  261, 262, 264, 265, 267, 268, 269, 270, 271). Each returned once,
+  after a wake.
+- **Recorded as time only:** every trial is "ok". `latency_seconds`
+  and `wall_seconds` include the sleep (up to 2,087 and 3,058
+  seconds); the kernel's `llm_ms` does not. The cells' wall times are
+  768, 663, 1,095 and 10,283 seconds, so the last two measure the
+  sleep and are not reported as the cells' cost.
+
+**What was checked** (read-only, judge-free, by four independent
+readings of the kernel logs, the harness logs, Ollama's server log and
+the trial records with the cells' stores, then three attempts to
+refute, then a completeness pass). Three claims, none refuted:
+- **Stored rows.** All 3,234 rows of the slept trials have the text,
+  writer, sharing and session the derived records prescribe, each
+  once. Each store's write log holds 7,318 adds in the events' order
+  without a gap. The 7,318 embedding vectors of the two H = 2 stores
+  are byte-identical, so the rows embedded in the lid-closed period
+  equal the kernel cell's, embedded awake.
+- **Blocks.** The block text regenerates from the stored rows,
+  character for character, in the 13 slept trials. Of their 115 block
+  rows, 102 also stand in an awake cell's block with a bit-equal
+  score; the other 13 agree with an offline recomputation to within
+  7e-5. No retrieval was suspended part-way, and none reports an
+  error.
+- **Answers.** One generation per trial (120 of 120, the token counts
+  the records'), none truncated, none retried, all 120 on one runner
+  process with the scored run's model file and build. Of the ten
+  suspended generations, the four that have an awake run of the same
+  prompt (kernel 273; replicated 261, 269, 270) are byte-identical to
+  it.
+
+**What the sleep did leave, beyond time.**
+- **Trial 268, replicated at H = 2.** Its consumer is V1, whose
+  legacy block prints each row's write time. Five rows read
+  `[202612101728]` and five `[202612101743]`, the two sides of a
+  15-minute sleep; an uninterrupted run prints one time (the scored
+  run's 21 such blocks span 0 or 1 minute). The ten rows, their order
+  and their scores are the awake cells'. Whether the two stamps
+  changed the answer cannot be known: no other run printed that
+  block.
+- **GPU-driver faults.** The macOS unified log holds six fault lines
+  naming the runner (`IOGPUCommandDescriptor::prepare ...
+  <llama-server> FAILED To Free`), each seconds before the GPU powered
+  down for a sleep, inside four generations: kernel 273 (two),
+  replicated 262 (two), 269 and 270. The answers of 273, 269 and 270
+  equal an awake run's. Trial 262's prompt has no awake run. The
+  lines are saved with the run (`logs/unified_log_iogpu_*.txt`); that
+  log no longer holds the scored run's hours, so their rate there is
+  not known.
+- **Stored write times.** The rows' `created_at` spans up to 26
+  minutes within a slept trial. It reaches a prompt only through a
+  legacy block (trial 268).
+
+**What could not be checked.**
+- The answers of the seven lid-closed trials whose prompt no awake
+  cell asked (replicated 262, 263, 264, 265, 267, 268, 271): their
+  form is established (one complete call each, the right prompt
+  size), not what an awake generation would give.
+- Whether trial 272's wording (below) owes anything to the wake 18
+  seconds before its call.
+- The query embeddings and the in-memory index, which nothing stores:
+  they are pinned by the block rows' scores only.
+- The prompt strings: only their token counts are recorded. Token
+  identity with an earlier prompt is shown for the 57 requests the
+  runner matched against its cache.
+- Nothing was re-run.
+
+**Identical prompts, different answers: 3 of 45, against 0 of 319.**
+- **The gap.** Where the kernel and replicated cells' prompts are
+  identical, the scored run's two answers are identical in text in
+  319 of 319 pairs (210 at H = 0, 109 at H = 2), and in all 1,050
+  same-prompt comparisons over its eight cells. In the extension 3 of
+  45 pairs differ: trial 257 at H = 0, trials 250 and 272 at H = 2.
+- **The cause found: the runner's prompt cache and the cell length.**
+  llama-server keeps the state of earlier prompts (8,192 MiB, 150 to
+  184 prompts here). When a token-identical prompt arrives it restores
+  the whole state and evaluates one token.
+  - A 30-question cell fits in the cache, so the extension has 57
+    such restores in 120 generations: the 45 pairs' second
+    generations, and 12 kernel H = 2 prompts equal to an H = 0
+    prompt.
+  - A 210-question cell does not fit: 1,143 evictions, and each state
+    gone 51 to 70 requests before the same prompt came again. The
+    scored run has 0 restores in 1,680 generations.
+- **The association.** All three differing answers are a fresh
+  evaluation against a restored one (3 of 45). The 12 restored
+  generations that follow a restored one all repeat. The functional
+  check of 2026-12-08, run awake, shows the same: all 8 replicated
+  H = 0 generations were restores and one (trial 60) differs; that
+  prompt gave one answer in five fresh evaluations on four runner
+  processes and another in both restored ones. Over the five
+  LongMemEval runs no prompt asked twice without a restore got two
+  answers (360 prompts), and 5 of 71 with a restore did.
+- **Not the sleep or the power.** Trial 257's two answers were both
+  generated on AC before any sleep, and the 2026-12-08 case had no
+  sleep. A contribution of the sleep to trials 250 and 272 is not
+  shown and not excluded.
+- **What else was compared, and does not account for it.**
+  - Ollama (0.40.16, one server process since 2026-11-14), the
+    llama-server build, the model file, 29 of 29 layers on the GPU,
+    6 threads, the 16,384 context, one slot: the same in both runs.
+  - Free memory at the runner's load: 2.9 GiB of 16 in the extension,
+    2.7 at the scored run's first load.
+  - Batch size: 512 in the extension and in the scored kernel and
+    replicated cells at H = 0; 1,024 in the scored cells from
+    16:46 on 2026-12-09 (next item). 210 scored prompts answered
+    under both gave 210 identical answers.
+  - Thermal pressure: each differing pair sets a generation at level
+    0 against one at level 2, as do 16 pairs that match; it follows
+    the run's order and is not separated.
+- **Not established:** why a restored generation can continue
+  differently. The log holds no token text or probabilities, and the
+  test (one prompt fresh, then restored) needs model calls.
+
+**The scored run, seen again in Ollama's log** (found by these
+checks; nothing in the first look changes):
+- **Another client.** From 16:44:48 to 17:28:01 on 2026-12-09, inside
+  `native_h0` (trials 75 to 104), a process that is not the benchmark
+  sent 98 requests, 84 of them chats with `gemma2:9b`. Ollama evicted
+  and reloaded Qwen 29 times, and from then on its runner had batch
+  1,024 (free memory at a load was then 8.8 GiB or more; the log
+  shows batch 512 at 4.4 GiB or less). No kernel or replicated cell
+  saw another client. Both cells of each rule pair ran on one runner:
+  H = 0 at 512, H = 2 at 1,024. `native_h0` is not in the rule.
+- **Three rows over the embedder's context.** Three stored turns of
+  the 210's histories (trials 14, 184, 186; none an evidence turn)
+  are over 2,048 tokens although cut at 300 words (an error log, a
+  JSON reply, a table), and Ollama embedded their first 2,048 tokens
+  with no warning. The same three in every cell. None in the
+  extension (its longest is 720 tokens).
+- **Three answers at the output cap.** Trial 63's answer in the three
+  H = 0 cells that share its prompt stops at 1,000 tokens (the same
+  cut text); the record says "ok".
+- **A check that over-counts.** The stored-rows check flags a row as
+  "over 300 words" when a V5 writer's JSON wrapper adds three words
+  to a turn cut at 300: 17 of the two runs' 690 trials at H = 2 (5
+  trials of each scored cell, 1 of each extension cell), the same
+  rows in every locus. No row is wrong. The check is not changed now.
+
+**The ruling, made before any label** (the user, 2026-12-10):
+- Judge the four cells as they are if the integrity checks refute
+  none of the three claims (stored rows, blocks, answers).
+- If one is refuted for any trial (a truncated or error answer, a
+  retried or duplicated request, a wrong or missing row, a different
+  model build): stop, judge nothing, report. The remedy, the user's to
+  decide, would be to run the whole affected cell again at the tag,
+  on power with the lid open, replace it unconditionally, and keep
+  the slept attempt archived and never judged.
+- Never judge two versions of a cell. Never choose a version after
+  labels.
+
+None was refuted. The two traces above (trial 268's stamps, the GPU
+faults with trial 262) and what could not be checked were reported to
+the user before the judge window.
+
+**One thing that is not a label, said here so the record is
+complete.** Two of the automated readings compared some extension
+answers with the gold answers and said how they read. No judge was
+called, and those readings were not given to the user before the
+decision above. They are in the checks' transcripts, not in the run's
+files.
+
+**The analysis code for 240, checked on the 210** (2026-12-10 and
+11): at Cerebrum `a31eb94` the rule on the archived 210 alone is
+byte-identical with the archived `rule.json`; so is the 210 split
+into two files a cell (180 and 30) with the labels in two files and
+merged, which runs the merge on real data.
+
+**The judge window's ceiling**, as the driver states it from the 66
+distinct answers of the four cells: primary at most $0.09, `gpt-5.4`
+at most $0.30, Claude at most $0.06, $0.45 in all (the $0.83 above
+assumed 120). Not run before the user's yes (rule 8).
+
 ### The judge's cost
 
 Stated now and again, from the cells' counts of distinct answers,

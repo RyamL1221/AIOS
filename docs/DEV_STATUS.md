@@ -85,7 +85,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; code, calibration (GO ON), functional check (passed) and the scored 210 done: **MIXED** under the primary judge (H = 2 +0.048, below +0.05); the R3 extension to 240 being run (the user's word, 2026-12-10) |
+| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Step 1 approved; code, calibration (GO ON), functional check (passed) and the scored 210 done: **MIXED** under the primary judge (H = 2 +0.048, below +0.05); the R3 extension's four cells run (2026-12-10, part of the H = 2 cells through a lid-closed sleep); by the user's ruling, made before any label, they are judged as they are (no integrity claim refuted); the extension's judge window waits for the user's yes |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
@@ -5074,6 +5074,38 @@ kappa 0.898 with the primary). `EXTERNAL_BENCHMARK.md`, "Result at
 210". The user ruled (2026-12-10) to run R3 as pre-registered: 30
 more multi-session questions, 240 the final look.
 
+**The extension's cells** (2026-12-10 15:58 to 19:32, at the tag; no
+label yet). `EXTERNAL_BENCHMARK.md`, "The extension's cells: the run,
+the sleep, and the ruling before any label":
+- Four cells, 30 trials each, no failed trial; at H = 0 30 of 30
+  blocks identical; evidence lost at H = 2 kernel 5, replicated 7; 66
+  distinct answers. (b) holds at 240 exactly when the 30 add a net of
+  2 or more.
+- The lid was closed 16:31 to 16:39 and 16:44 to 19:30, on battery:
+  kernel H = 2 trial 273 and replicated H = 2 trials 261 to 272 ran
+  through the sleep (known issue 62).
+- Checked read-only by four independent readings, three attempts to
+  refute and a completeness pass: stored rows, blocks and answers,
+  none refuted. Left by the sleep: two write-time stamps 15 minutes
+  apart in trial 268's legacy block, and six GPU-driver fault lines
+  inside four generations (three reproduce an awake run; trial 262
+  has none). Seven lid-closed answers have no awake run of their
+  prompt.
+- The user's ruling, before any label (2026-12-10): judge the cells
+  as they are unless a claim is refuted; never judge two versions of a
+  cell; never choose a version after labels.
+- Identical prompts gave different answers in 3 of 45 pairs (0 of 319
+  in the scored run): each a fresh evaluation against a whole-prompt
+  restore from the runner's prompt cache (known issue 24).
+- The 240 analysis code (Cerebrum `a31eb94`, the driver's
+  `extension_judge` mode at AIOS `42a9e24`; reviewed and verified,
+  rule 6) reproduces the archived `rule.json` of the 210 byte for
+  byte, alone and split in two files a cell and merged.
+- The judge window's ceiling: $0.45 (66 answers a judge).
+- For Subtask 23a's list (the user, 2026-12-10; not done now): the
+  driver should refuse to start on battery, prevent a lid-close sleep
+  or detect it, and record the power source and any sleep per trial.
+
 ### Subtask 22
 
 The second runtime: the pipeline library's shared memory layer on
@@ -5710,6 +5742,30 @@ These fail on `workshop-postrun` too and are not caused by later work.
     identical answers (71 of the 144 and 27 of the 179 matched pairs
     whose answers are identical), and no answer differed where the
     count was equal; not tested as the cause.
+    Subtask 21 (2026-12-11, the five LongMemEval runs; read from
+    Ollama's log, each count re-derived by a second reading): the
+    differing answers go with a whole-prompt restore from
+    llama-server's prompt cache (a token-identical earlier prompt's
+    saved state restored, one token evaluated). In the extension 3 of
+    45 identical-prompt kernel and replicated pairs differ (trials
+    257, 250, 272), each a fresh evaluation against a restored one,
+    among 57 restores in 120 generations; the scored run has 0
+    restores in 1,680 generations and 0 differing answers in 1,050
+    same-prompt comparisons. Which happens follows from the cell's
+    length: the cache holds 8,192 MiB (150 to 184 prompts), so a
+    30-question cell's prompts are still cached when the next cell
+    asks them and a 210-question cell's are evicted first. Over the
+    five runs no prompt asked twice without a restore got two answers
+    (360 prompts) and 5 of 71 with one did; one prompt (trial 60) gave
+    one answer in five fresh evaluations and another in both restored
+    ones. Sleep, power source, reloads and the runner's batch size
+    (512 or 1,024, next to known issue 63) do not account for it: one
+    differing pair was generated on AC before any sleep. Still an
+    association: why a restored state can continue differently is not
+    tested (it needs model calls), and the earlier runs counted above
+    were not re-read. A short cell therefore repeats a prompt less
+    exactly than a long one, and "identical answers at H = 0" depends
+    on the run's length.
     Llama's cells were not compared. GPT-4o and judge noise remain, so compare
     cells paired and with CIs. Within one pass too: in Subtask 18's
     scheduler check, 20 identical answers judged one after the other
@@ -6244,6 +6300,72 @@ These fail on `workshop-postrun` too and are not caused by later work.
     one of Graphiti's calls ran past LiteLLM's 600 s timeout on the
     runner's CPU (the systemd service, with its defaults, was serving);
     whether truncation caused it is not established.
+61. The LongMemEval stored-rows check over-counts a V5 writer's row
+    (Subtask 21; Cerebrum `lme_run.stored_rows`). It splits the stored
+    text on whitespace and flags more than 300 words; a V5 writer
+    stores `{"fact_key", "utterance"}` as JSON, whose wrapper adds
+    three words, so a turn cut at exactly 300 words is flagged ("row
+    ... is over 300 words", `stored.problem_count` 1). 17 of the 690
+    trials at H = 2 of the scored run and the extension (trials 39,
+    74, 88, 152, 209 in each scored cell, 264 in each extension cell),
+    the same rows in every locus; the rule "a V5 writer's row whose
+    JSON form is over 300 words" predicts every flag and no other. No
+    stored row is wrong, a trial with a flag is recorded "ok", and the
+    functional check's 8 questions had none. Not fixed (the user,
+    2026-12-10: the check is not changed now).
+62. A closed lid suspends a run that `caffeinate -i` was meant to keep
+    awake, and nothing records it (Subtask 21's extension, 2026-12-10;
+    an earlier case in Subtask 15, `f15b`). `caffeinate -i` prevents
+    idle sleep only. The Mac slept 16:31:30 to 16:39:03 and 16:44:24
+    to 19:30:11 on battery, and the cells went on in DarkWakes of 2 to
+    18 seconds: every trial "ok", the sleep inside `latency_seconds`
+    and `wall_seconds` (up to 2,087 and 3,058 s), no field for the
+    power source or a sleep. What it left besides time: a legacy block
+    (V1 consumer) prints each row's wall-clock write time, so trial
+    268's block carries two stamps 15 minutes apart; and the unified
+    log has GPU-driver fault lines inside four generations suspended
+    in flight. For Subtask 23a's list (the user): refuse to start on
+    battery, prevent a lid-close sleep or detect it, record the power
+    source and any sleep per trial.
+63. The local model server is shared, and what it ran with is not in
+    the results (Subtask 21, from Ollama's log). The results record
+    Ollama's version and the model digests, not the runner's command
+    line, its reloads, or other clients.
+    (a) In the scored LongMemEval run a process that is not the
+    benchmark sent 98 requests (84 chats with `gemma2:9b`) from
+    16:44:48 to 17:28:01 on 2026-12-09, inside `native_h0` (trials 75
+    to 104): Qwen was evicted and reloaded 29 times, and requests
+    overlapped (50 generate and chat pairs). No other cell of either
+    run saw another client. Whether it changed `native_h0`'s answers was not assessed
+    (its answers equal `native_h2`'s on the 30 prompts they share).
+    (b) Ollama starts the Qwen runner with batch 512 and no mmap when
+    little memory is free at the load (4.4 GiB or less in this log)
+    and with batch 1,024 and mmap when much is (8.8 GiB or more): 512
+    for the scored kernel and replicated cells at H = 0 and for the
+    whole extension, 1,024 for the scored cells after those reloads.
+    210 prompts answered under both gave 210 identical answers.
+    (c) An update (0.40.21) is downloaded and would load at Ollama's
+    next restart; the runs used 0.40.16.
+64. A stored turn longer than the embedder's context is embedded on
+    its first 2,048 tokens, with no warning (Subtask 21, from Ollama's
+    log; `nomic-embed-text`, whose context the kernel sets to 2,048).
+    A turn cut at 300 words can still be over 2,048 tokens: three of
+    the scored 210's histories are (trials 14, 184, 186: an error log,
+    a JSON reply, a table; none an evidence turn). Ollama logged each
+    at exactly 2,048 tokens with `truncated = 0` and status 200, in
+    every one of the seven cells that embed (21 requests). The same
+    three rows in every locus, so no cell differs by it; how those
+    rows rank is decided by their first 2,048 tokens. None in the
+    extension (its longest input is 720 tokens).
+65. A consumer answer that reaches the output cap is recorded "ok"
+    (Subtask 21). The consumer's call carries the SDK's default
+    `max_new_tokens` of 1,000 (the kernel's `max_tokens`); trial 63's
+    answer in the three scored H = 0 cells that share its prompt
+    (kernel, replicated, single writer) is 1,000 tokens and stops
+    mid-list, the same text in the three. LiteLLM 1.83.0 reports
+    `finish_reason` "stop" whatever Ollama returns, and no log holds a
+    stop reason. 3 of the scored run's 1,680 answers; none in the
+    extension (at most 534 tokens). The judges read the cut text.
 
 ## Fixed
 
