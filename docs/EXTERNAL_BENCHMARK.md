@@ -1997,9 +1997,10 @@ label of an extension answer exists when this is committed.
 Its `caffeinate -i` stops idle sleep, not a closed lid.
 - **Power:** on AC until 16:31:03, on battery until 19:31:26 (80% to
   69%), then AC.
-- **Lid closed:** 16:31:30 to 16:39:03, and 16:44:24 to 19:30:11.
-  The Mac slept, with 27 DarkWakes of 2 to 18 seconds in the second
-  period, in which the run advanced.
+- **Lid closed** at 16:31:01 and again at 16:43:54. The Mac slept
+  from 16:31:30 to 16:39:03 and from 16:44:24 to 19:30:11, with 27
+  DarkWakes of 2 to 18 seconds in the second period, in which the run
+  advanced.
 - **Trials touched:** kernel at H = 2, trial 273 (its generation
   spans the first sleep), and replicated at H = 2, trials 261 to 272.
   The two H = 0 cells, kernel at H = 2's other 29 trials and
@@ -2050,7 +2051,8 @@ refute, then a completeness pass). Three claims, none refuted:
   <llama-server> FAILED To Free`), each seconds before the GPU powered
   down for a sleep, inside four generations: kernel 273 (two),
   replicated 262 (two), 269 and 270. The answers of 273, 269 and 270
-  equal an awake run's. Trial 262's prompt has no awake run. The
+  equal an awake run's. Trial 262's prompt has no awake run. None of
+  the three same-prompt pairs that differ (below) has one. The
   lines are saved with the run (`logs/unified_log_iogpu_*.txt`); that
   log no longer holds the scored run's hours, so their rate there is
   not known.
@@ -2122,9 +2124,9 @@ refute, then a completeness pass). Three claims, none refuted:
 **The scored run, seen again in Ollama's log** (found by these
 checks; nothing in the first look changes):
 - **Another client.** From 16:44:48 to 17:28:01 on 2026-12-09, inside
-  `native_h0` (trials 75 to 104), a process that is not the benchmark
-  sent 98 requests, 84 of them chats with `gemma2:9b`. Ollama evicted
-  and reloaded Qwen 29 times, and from then on its runner had batch
+  `native_h0`, a process that is not the benchmark sent 98 requests,
+  84 of them chats with `gemma2:9b`. Ollama evicted and reloaded Qwen
+  29 times (for trials 76 to 104), and from then on its runner had batch
   1,024 (free memory at a load was then 8.8 GiB or more; the log
   shows batch 512 at 4.4 GiB or less). No kernel or replicated cell
   saw another client. Both cells of each rule pair ran on one runner:
