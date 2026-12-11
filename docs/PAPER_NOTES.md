@@ -137,7 +137,8 @@ that is the case for every benchmark v1 result, the pilot included.
     +0.071 [+0.027, +0.098] at H = 2; the kernel leaks nothing and
     loses the question's evidence in 37 questions against 69 (C2.8).
     With its evidence in the block a question is answered about as
-    often in every cell, so the gap is lost evidence (C2.9). Kernel
+    often in every cell, and the gap goes with lost evidence (C2.9; a
+    description: the split is not randomized). Kernel
     and native are not separated on accuracy; native leaks in 19 of
     210 trials at H = 2 (C1.12). 240 is that dataset's ceiling for
     this design (L.22).
@@ -316,7 +317,7 @@ Added in Subtask 21 (the LongMemEval runs; directories as above):
 | Run | Directory | Subtask | What ran | AIOS | Cerebrum |
 |---|---|---|---|---|---|
 | `lmecal1` | `lme_v1_calibration` | 21 | LongMemEval calibration: 40 held-out questions, kernel at H = 0 and `no_memory`, Qwen, primary judge | `8555e64` | `b6224e7` |
-| `lmefc1` | `lme_v1_fc1` | 21 | LongMemEval functional check: 8 questions × 8 cells, Qwen, judge-free but for the judge route | `a8cb659` | `b6224e7` |
+| `lmefc1` | `lme_v1_fc1` | 21 | LongMemEval functional check: 8 questions × 8 cells, Qwen, judge-free but for the judge route (FC12, run at AIOS `6eecb12` and Cerebrum `f5a46ee`, then `2e8dbc3` and `d47005d`) | `a8cb659` | `b6224e7` |
 | `lmes2` | `lme_v1_scored` | 21 | LongMemEval, the scored 210 questions × 8 cells, Qwen, in-house, pre-registered; three judges | `b603f6e` | `57d869e` |
 | `lmex1` | `lme_v1_extension` | 21 | LongMemEval, the extension's 30 questions × the rule's 4 cells, pre-registered; three judges; the 240's analysis at Cerebrum `101b088` | `b603f6e` | `57d869e` |
 
@@ -690,7 +691,10 @@ accuracy; native leaks and the kernel does not.**
 - Rests on: 210 questions; reported beside the rule, never in it.
   Grid: not stated.
 - Caveat: native's block, header and deduplication differ by design
-  (`NATIVE_USAGE.md`). During native's H = 0 cell another client used
+  (`NATIVE_USAGE.md`). Native's leak can also give it evidence: in two
+  questions at H = 2 its block holds a private writer's rows, and with
+  them the evidence the kernel and replicated lose. During native's
+  H = 0 cell another client used
   the model server and the model was reloaded 29 times (known issue
   63); whether that changed its answers was not assessed.
 
@@ -877,7 +881,11 @@ at 240: two looks.**
   - The other two judges, beside the rule: +0.087 [+0.044, +0.111]
     (`gpt-5.4`) and +0.087 [+0.050, +0.102] (Claude) at 240; each
     would read SUPPORTED at both looks (+0.067 and +0.071 at 210).
-    Kappa with the primary 0.900 and 0.903 (518 answers).
+    Kappa with the primary 0.900 and 0.903 (518 answers). One of
+    Claude's replies says yes and then concludes no and is labelled
+    yes by the registered parse; read by their last line, Claude's
+    labels give +0.083 [+0.043, +0.103] at 240 and +0.067 at 210
+    (`EXTERNAL_BENCHMARK.md`, "Rule 6's review").
   - The sensitivity analysis defined before the second look's labels:
     without the 8 questions whose replicated answer exists only from
     a lid-closed generation, +0.056 [+0.012, +0.084]; with those 8
@@ -891,7 +899,9 @@ at 240: two looks.**
   stated.
 - Caveat: two looks at one rule with no correction; the first was
   MIXED by half a question of the minimum, at a power recomputed as
-  0.56. The 30 added questions are all multi-session and carry the
+  0.56 (0.39 once the seven questions where a V2 consumer reads a V2
+  writer are not counted as certain losses for replicated, as rule
+  6's review found they should not be). The 30 added questions are all multi-session and carry the
   change (7 for the kernel, 0 for replicated). The histories and
   questions are LongMemEval's; the split across three writers, the
   variants and the schedule are ours. It is not a LongMemEval score:
@@ -1480,8 +1490,10 @@ agents.**
 **M.5 Quiet failures met on the outside benchmark (Subtask 21).**
 - Numbers and cases, each from `DEV_STATUS.md`'s known issues:
   - A closed lid suspended a run that `caffeinate -i` was meant to
-    keep awake. Thirteen trials ran through it, each recorded "ok";
-    the sleep shows only in latency fields (known issue 62).
+    keep awake, twice: 13 trials of the extension and 7 of the
+    calibration's `no_memory` cell ran through it, each recorded "ok";
+    the sleep shows only in latency fields (known issue 62). The
+    calibration's was first put down to contention.
   - The embedder cut three stored turns at its 2,048-token context,
     with status 200 and `truncated = 0` (known issue 64).
   - An answer that reached the 1,000-token output cap was reported as
@@ -2290,8 +2302,10 @@ this design, and the conditions of the second look.**
   24, 37 multi-session questions remained, a balanced block is 30,
   and 7 are unused. No third look is possible.
 - The first look's power was 0.56 as recomputed from the calibration
-  (0.63 at 240): a MIXED first look was likely even with the effect
-  the mechanism predicts.
+  (0.63 at 240), and 0.39 (0.45) with the share of questions the
+  kernel keeps and replicated loses counted correctly (26 of 210, not
+  33): a MIXED first look was likely even with the effect the
+  mechanism predicts.
 - The second look's conditions. Twelve of the extension's replicated
   trials at H = 2 and one of the kernel's ran through a lid-closed
   sleep. Read-only checks refuted none of three claims (stored rows,
