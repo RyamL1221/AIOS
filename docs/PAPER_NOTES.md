@@ -32,7 +32,8 @@ decision check's Mem0 cells (Cerebrum `de12cbf`); the grid's letter rule
 **Subtask 21's entries** (added 2026-12-11: finding 12, C1.12, C2.8,
 C2.9, M.5, L.22, and four rows of "Runs") quote
 `EXTERNAL_BENCHMARK.md` ("Result at 210", "The extension's cells",
-"Result at 240") and `DEV_STATUS.md` as committed at AIOS `91cd84a`.
+"Result at 240", and "Rule 6's review") and `DEV_STATUS.md` as
+committed at AIOS `91cd84a`, with the review's corrections.
 As elsewhere, no number here is a new analysis.
 
 **An entry.** One finding per entry, under the claim or the paper
@@ -909,8 +910,9 @@ at 240: two looks.**
   (`gpt-4o-2024-11-20`; their protocol names 2024-08-06) are ours.
   L.22 holds the second look's conditions.
 
-**C2.9 On LongMemEval the gap is lost evidence: with its evidence in
-the block a question is answered about as often in every cell.**
+**C2.9 On LongMemEval the gap goes with lost evidence: with its
+evidence in the block a question is answered about as often in every
+cell (a description; the split is not randomized).**
 - Numbers (primary judge; a descriptive split, not randomized):
   - At 210, evidence in the block: 0.619 (125 of 202) in the kernel,
     replicated, native and single-writer cells at H = 0; at H = 2
@@ -1490,10 +1492,11 @@ agents.**
 **M.5 Quiet failures met on the outside benchmark (Subtask 21).**
 - Numbers and cases, each from `DEV_STATUS.md`'s known issues:
   - A closed lid suspended a run that `caffeinate -i` was meant to
-    keep awake, twice: 13 trials of the extension and 7 of the
-    calibration's `no_memory` cell ran through it, each recorded "ok";
-    the sleep shows only in latency fields (known issue 62). The
-    calibration's was first put down to contention.
+    keep awake, twice: 13 trials of the extension and 10 of the
+    calibration's `no_memory` cell (7 of them suspended) ran with the
+    lid closed, each recorded "ok"; the sleep shows only in latency
+    fields (known issue 62). The calibration's was first put down to
+    contention.
   - The embedder cut three stored turns at its 2,048-token context,
     with status 200 and `truncated = 0` (known issue 64).
   - An answer that reached the 1,000-token output cap was reported as
@@ -1507,9 +1510,11 @@ agents.**
     of 45 pairs in a 30-question run, 0 of 319 in a 210-question run,
     because the cache outlasts a short cell and not a long one (known
     issue 24).
-  - LongMemEval holds user turns with no text; a writer refused the
-    first one and the first scored attempt failed on it
-    (`EXTERNAL_BENCHMARK.md`, "The scored run's first attempt").
+  - LongMemEval holds user turns with no text; the writers refuse
+    them, and the first scored attempt ran all 210 trials with two
+    failed (159 and 195), each on an empty turn
+    (`EXTERNAL_BENCHMARK.md`, "The scored run's first attempt",
+    "Result at 210").
 - Rests on: incident and run records. The causes of the third and
   fifth are associations read from logs, not tested.
 
@@ -2318,7 +2323,8 @@ this design, and the conditions of the second look.**
   answers with the gold answers; the user was not shown them.
 - In the extension a token-identical prompt got two answers in 3 of
   45 pairs (0 of 319 in the scored run); no judge split any of the
-  three (M.5).
+  three (`EXTERNAL_BENCHMARK.md`, "Result at 240"; M.5 for the
+  restores).
 - Scope. One model (Qwen-2.5:7B), one backend (in-house), four
   question types; temporal reasoning, assistant-turn evidence and
   abstention are left out, and with one key per event no row is

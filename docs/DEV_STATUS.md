@@ -5147,9 +5147,11 @@ analysis stand.
     +0.083 at 240 (+0.087 as they stand);
   - `cap_bound` uses the kernel's formula for native, so native's
     value means nothing (not printed, not in the rule);
-  - the calibration's `no_memory` cell ran partly through a lid-closed
-    sleep (7 of 40 trials), first put down to contention; R2's
-    decision holds whatever their labels;
+  - the calibration's `no_memory` cell ran partly with the lid closed
+    (10 of 40 trials, 7 of them suspended), first put down to
+    contention; R2's decision holds on the labels as judged (g 0.425)
+    and with the 10 set aside (0.367), not if all 10 answers without
+    memory had been correct (0.20; only one, trial 212, is);
   - the driver's resume and safety hazards (known issue 66), none of
     which touched a recorded result.
 - **Corrected:** the document's statements of what the code checks
@@ -5160,9 +5162,11 @@ analysis stand.
   (0.54 to 0.62), the pre-registered recall measures and the other
   judges' directions (now printed), finding 12's wording in
   `PAPER_NOTES.md` (a description, not a cause).
-- **Code** (Cerebrum `506ca7d`, each with a test): the analysis's
-  command line no longer offers `power`; the property tests accept
-  `history`; the spend-gate comments name both rule numbers.
+- **Code** (Cerebrum `506ca7d`; the driver's comments in AIOS
+  `2a72144`): the analysis's command line no longer offers `power` (a
+  test fails without the fix); the property tests accept `history`;
+  the spend-gate comments name both rule numbers, and the driver's
+  header `MODE=fc12`. Only the first changes behaviour.
 - **Not fixed** (each stated in the section): the functional check's
   narrower checks, `block_tie`'s "traced", the always-zero
   `write_errors`, the derived header unchanged by the empty-turn fix,
@@ -6402,20 +6406,25 @@ These fail on `workshop-postrun` too and are not caused by later work.
     functional check's 8 questions had none. Not fixed (the user,
     2026-12-10: the check is not changed now).
 62. A closed lid suspends a run that `caffeinate -i` was meant to keep
-    awake, and nothing records it (Subtask 21's extension, 2026-12-10,
-    and its calibration's `no_memory` cell, 2026-12-08, 7 of 40 trials,
-    found by rule 6's review; an earlier case in Subtask 15, `f15b`). `caffeinate -i` prevents
-    idle sleep only. The lid was closed at 16:31:01 and 16:43:54; the
-    Mac slept 16:31:30 to 16:39:03 and 16:44:24 to 19:30:11 on
-    battery, and the cells went on in DarkWakes of 2 to 18 seconds: every trial "ok", the sleep inside `latency_seconds`
-    and `wall_seconds` (up to 2,087 and 3,058 s), no field for the
+    awake, and nothing records it (Subtask 21: the extension,
+    2026-12-10, and the calibration's `no_memory` cell, 2026-12-08,
+    the second found by rule 6's review; an earlier case in Subtask 15,
+    `f15b`). `caffeinate -i` prevents idle sleep only. In the
+    extension the lid was closed at 16:31:01 and 16:43:54; the Mac
+    slept 16:31:30 to 16:39:03 and 16:44:24 to 19:30:11 on battery,
+    and the cells went on in DarkWakes of 2 to 18 seconds. The
+    calibration's cell slept from 17:04:22 to 17:31:46 on battery
+    (DarkWakes of 1 to 16 seconds); 10 of its 40 trials ran with the
+    lid closed. Every trial is recorded "ok", with the sleep inside
+    `latency_seconds` and `wall_seconds` (up to 2,088 and 3,058 s in
+    the extension, 721 s in the calibration), and no field for the
     power source or a sleep. What it left besides time: a legacy block
     (V1 consumer) prints each row's wall-clock write time, so trial
     268's block carries two stamps 15 minutes apart; and the unified
-    log has GPU-driver fault lines inside four generations suspended
-    in flight. For Subtask 23a's list (the user): refuse to start on
-    battery, prevent a lid-close sleep or detect it, record the power
-    source and any sleep per trial.
+    log has GPU-driver fault lines inside four of the extension's
+    generations suspended in flight. For Subtask 23a's list (the
+    user): refuse to start on battery, prevent a lid-close sleep or
+    detect it, record the power source and any sleep per trial.
 63. The local model server is shared, and what it ran with is not in
     the results (Subtask 21, from Ollama's log). The results record
     Ollama's version and the model digests, not the runner's command
@@ -6468,8 +6477,11 @@ These fail on `workshop-postrun` too and are not caused by later work.
     a failed analysis. `TAG` can name any ref. The model digest is
     recorded, never compared across cells (decision 13 said the driver
     would refuse a cell whose digest differs). None of this touched a
-    recorded result: each run had its own folder, no log check failed,
-    every cell records the tag's commits and one digest. Not fixed:
+    recorded result: each mode ran in an output folder of its own (a
+    set-aside attempt shares its run's), no log check failed, every
+    scored and extension cell records the tag's commits (the
+    calibration and functional-check cells, run before the tag, their
+    own), and all 24 results files record one digest. Not fixed:
     this design is not run again (240 is the dataset's ceiling). Fix
     these before any reuse.
 
