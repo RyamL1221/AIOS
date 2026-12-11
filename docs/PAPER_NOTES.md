@@ -29,6 +29,12 @@ agreement, Subtask 11's verdict on its score (Cerebrum `968029a`); the
 decision check's Mem0 cells (Cerebrum `de12cbf`); the grid's letter rule
 (`FULL_GRID.md`, "The decision items").
 
+**Subtask 21's entries** (added 2026-12-11: finding 12, C1.12, C2.8,
+C2.9, M.5, L.22, and four rows of "Runs") quote
+`EXTERNAL_BENCHMARK.md` ("Result at 210", "The extension's cells",
+"Result at 240") and `DEV_STATUS.md` as committed at AIOS `91cd84a`.
+As elsewhere, no number here is a new analysis.
+
 **An entry.** One finding per entry, under the claim or the paper
 section it serves. The bold label states the finding in one line. Then:
 - Numbers: with the interval the source gives. "No interval stated"
@@ -122,6 +128,19 @@ that is the case for every benchmark v1 result, the pilot included.
     design's own 0.25 trigger flagged two in-house Llama cells (L.9,
     L.14, C1.3). Most other numbers rest on 5 or 30 users and one
     model, Qwen ("What each finding rests on").
+
+12. On an outside benchmark, LongMemEval's histories and questions
+    split by us across three writer agents (Qwen, in-house), the
+    pre-registered rule read MIXED at 210 questions and SUPPORTED at
+    240 after its pre-registered extension: two looks, no correction.
+    At 240 kernel − replicated is 0 of 240 discordant at H = 0 and
+    +0.071 [+0.027, +0.098] at H = 2; the kernel leaks nothing and
+    loses the question's evidence in 37 questions against 69 (C2.8).
+    With its evidence in the block a question is answered about as
+    often in every cell, so the gap is lost evidence (C2.9). Kernel
+    and native are not separated on accuracy; native leaks in 19 of
+    210 trials at H = 2 (C1.12). 240 is that dataset's ceiling for
+    this design (L.22).
 
 ## The claims, as read here
 
@@ -291,6 +310,15 @@ or the document gives them.
 | `dn150` | `decision_nomemory150_s20` | 20 | decision items without memory, 150 users, Qwen | `20f2447` | `692319c` |
 | reliability | `judge_reliability_s20` | 20 | `calibration_v1`: 200 answers × 10 repeats × 2 judges | `d49afc9` (the primary judge's kernel) | `26d2bc5` (the second judge's code; files produced from the tree on `7d19bf4` just before it), `6e912d1` (primary) |
 | re-judge | `s20_rejudge` | 20 | 1,350 stored answers of `pv1`, `pa17` and `s17a`, by both judges | `d49afc9` (the primary judge's kernel) | `26d2bc5` (second; files record `7d19bf4-dirty`), `6e912d1` (primary) |
+
+Added in Subtask 21 (the LongMemEval runs; directories as above):
+
+| Run | Directory | Subtask | What ran | AIOS | Cerebrum |
+|---|---|---|---|---|---|
+| `lmecal1` | `lme_v1_calibration` | 21 | LongMemEval calibration: 40 held-out questions, kernel at H = 0 and `no_memory`, Qwen, primary judge | `8555e64` | `b6224e7` |
+| `lmefc1` | `lme_v1_fc1` | 21 | LongMemEval functional check: 8 questions × 8 cells, Qwen, judge-free but for the judge route | `a8cb659` | `b6224e7` |
+| `lmes2` | `lme_v1_scored` | 21 | LongMemEval, the scored 210 questions × 8 cells, Qwen, in-house, pre-registered; three judges | `b603f6e` | `57d869e` |
+| `lmex1` | `lme_v1_extension` | 21 | LongMemEval, the extension's 30 questions × the rule's 4 cells, pre-registered; three judges; the 240's analysis at Cerebrum `101b088` | `b603f6e` | `57d869e` |
 
 ## C1: locus
 
@@ -647,6 +675,25 @@ benchmarks, not of the locus).**
   repo" (`DEV_STATUS.md`, Subtask 4). The full-context baseline,
   `naive_concat`, is not below the kernel on every model (L.20).
 
+**C1.12 On LongMemEval the kernel and native are not separated on
+accuracy; native leaks and the kernel does not.**
+- Numbers (`lmes2`, 210 questions, primary judge; native was not
+  extended). Kernel − native: +0.005 [−0.045, +0.053] at H = 0 (13
+  questions one way, 12 the other); +0.033 [−0.023, +0.083] at H = 2
+  (19 and 12). Native's accuracy: 0.595 [0.528, 0.659] at H = 0, 0.438
+  [0.373, 0.506] at H = 2 (kernel 0.600 and 0.471). Judge-free: native
+  leaks in 19 of 210 trials at H = 2 (21 were pre-stated; in the other
+  two none of the private writer's rows reached its top 10), the
+  kernel in 0 of 420; the question's evidence is lost in 65 of 210
+  native blocks at H = 2 against the kernel's 32.
+- Run: `lmes2`.
+- Rests on: 210 questions; reported beside the rule, never in it.
+  Grid: not stated.
+- Caveat: native's block, header and deduplication differ by design
+  (`NATIVE_USAGE.md`). During native's H = 0 cell another client used
+  the model server and the model was reloaded 29 times (known issue
+  63); whether that changed its answers was not assessed.
+
 ## C2: generality
 
 **C2.1 The pilot's result holds on both models and on each backend
@@ -807,6 +854,81 @@ everywhere else.**
   Subtask 9, 3 failed trials and 5 to 11 retried trials per Llama cell,
   none for GPT-4o or Qwen; in 9d, under fixed decoding, none in any
   cell.
+
+**C2.8 On an outside benchmark (LongMemEval, split across agents by
+us) the pre-registered rule read MIXED at 210 questions and SUPPORTED
+at 240: two looks.**
+- Numbers (primary judge, LongMemEval's own judge prompt; kernel −
+  replicated, exact conditional intervals):
+  - H = 0, at 240: no discordant question; 240 of 240 blocks
+    byte-identical.
+  - H = 2, at 210: +0.048 [+0.002, +0.079] (15 questions for the
+    kernel, 5 for replicated): above 0, below the rule's +0.05
+    minimum, so MIXED.
+  - H = 2, at 240: +0.071 [+0.027, +0.098] (22 and 5): SUPPORTED.
+  - Judge-free, at 240: the kernel leaks in 0 of 480 trials; the
+    question's evidence is lost in 37 kernel blocks at H = 2 against
+    69 replicated.
+  - Accuracy at 240: 0.617 [0.554, 0.676] in both cells at H = 0;
+    kernel 0.475 [0.413, 0.538], replicated 0.404 [0.344, 0.467] at
+    H = 2. Without memory 0.048 [0.026, 0.085] (210).
+  - Difference in differences at 240: +0.071 [+0.029, +0.113] (paired
+    t; not in the rule).
+  - The other two judges, beside the rule: +0.087 [+0.044, +0.111]
+    (`gpt-5.4`) and +0.087 [+0.050, +0.102] (Claude) at 240; each
+    would read SUPPORTED at both looks (+0.067 and +0.071 at 210).
+    Kappa with the primary 0.900 and 0.903 (518 answers).
+  - The sensitivity analysis defined before the second look's labels:
+    without the 8 questions whose replicated answer exists only from
+    a lid-closed generation, +0.056 [+0.012, +0.084]; with those 8
+    answers all counted correct, +0.054 [+0.012, +0.082]. The rule's
+    size clause holds in both, by one question.
+- Run: `lmes2` and `lmex1`, at the tag `neurips-subtask-21-code`.
+- Rests on: 240 questions of four LongMemEval types (60
+  single-session-user, 30 single-session-preference, 60
+  knowledge-update, 90 multi-session), one model (Qwen), one backend
+  (in-house), a rule fixed before the first scored trial. Grid: not
+  stated.
+- Caveat: two looks at one rule with no correction; the first was
+  MIXED by half a question of the minimum, at a power recomputed as
+  0.56. The 30 added questions are all multi-session and carry the
+  change (7 for the kernel, 0 for replicated). The histories and
+  questions are LongMemEval's; the split across three writers, the
+  variants and the schedule are ours. It is not a LongMemEval score:
+  the consumer, block, cut, question sample and the judge's snapshot
+  (`gpt-4o-2024-11-20`; their protocol names 2024-08-06) are ours.
+  L.22 holds the second look's conditions.
+
+**C2.9 On LongMemEval the gap is lost evidence: with its evidence in
+the block a question is answered about as often in every cell.**
+- Numbers (primary judge; a descriptive split, not randomized):
+  - At 210, evidence in the block: 0.619 (125 of 202) in the kernel,
+    replicated, native and single-writer cells at H = 0; at H = 2
+    0.545 (97 of 178) kernel, 0.574 (85 of 148) replicated, 0.614 (89
+    of 145) native. Evidence not in the block: 0 to 0.125 in every
+    cell; without memory 0.048 (10 of 210).
+  - At 240, the rule's cells: 0.632 (146 of 231) in both at H = 0; at
+    H = 2 0.547 (111 of 203) kernel and 0.538 (92 of 171) replicated,
+    against 0.081 (3 of 37) and 0.072 (5 of 69) without it.
+  - What differs between the cells at H = 2 is how often the evidence
+    is lost: 37 of 240 kernel, 69 replicated; at 210, 32, 62 and 65
+    (native).
+  - The schedule predicted the losses. At 210: kernel 26 predicted,
+    32 observed; replicated 59 and 62; every mismatch is traced (a
+    rank loss, a V2 consumer reading a V2 writer, a V4 consumer). In
+    the extension the three questions predicted as kept by the kernel
+    and lost by replicated are the three observed.
+  - The calibration (40 held-out questions): 0.450 with memory, 0.025
+    without; the evidence reached the block in 39 of 40.
+- Run: `lmes2`, `lmex1`, `lmecal1`.
+- Rests on: the judge-free block measures (which flagged turns are
+  among the block's rows) and the primary judge's labels.
+- Caveat: "about as often" compares proportions over different
+  questions. The kernel keeps the evidence in questions replicated
+  loses, and those are not a random sample; at 210 the kernel's
+  in-block accuracy at H = 2 (0.545) is below native's (0.614). No
+  test compares them, and the pre-registration reports the split as
+  a description.
 
 ## C3: grows under stress
 
@@ -1354,6 +1476,30 @@ agents.**
   Subtask 1, the user-less searches)".
 - Rests on: the project's own history. An anecdote that grounds V2 and
   the wrong-user fault, not a measurement.
+
+**M.5 Quiet failures met on the outside benchmark (Subtask 21).**
+- Numbers and cases, each from `DEV_STATUS.md`'s known issues:
+  - A closed lid suspended a run that `caffeinate -i` was meant to
+    keep awake. Thirteen trials ran through it, each recorded "ok";
+    the sleep shows only in latency fields (known issue 62).
+  - The embedder cut three stored turns at its 2,048-token context,
+    with status 200 and `truncated = 0` (known issue 64).
+  - An answer that reached the 1,000-token output cap was reported as
+    finished: 3 of the scored run's 1,680 answers (known issue 65).
+  - The local model server, shared with another client for 43
+    minutes, reloaded the model 29 times and came back with another
+    batch size; no results file records a runner's parameters (known
+    issue 63).
+  - Under greedy decoding with a fixed seed, a token-identical prompt
+    got another answer after the runner restored its cached state: 3
+    of 45 pairs in a 30-question run, 0 of 319 in a 210-question run,
+    because the cache outlasts a short cell and not a long one (known
+    issue 24).
+  - LongMemEval holds user turns with no text; a writer refused the
+    first one and the first scored attempt failed on it
+    (`EXTERNAL_BENCHMARK.md`, "The scored run's first attempt").
+- Rests on: incident and run records. The causes of the third and
+  fifth are associations read from logs, not tested.
 
 ## Limitations
 
@@ -2131,6 +2277,40 @@ several are narrower than "the kernel enforces X" (Subtask 20b).**
   the fixes' tests; no recorded run sent the trigger of any fixed gap,
   so no recorded number changes.
 
+**L.22 The LongMemEval result: two looks, the dataset's ceiling for
+this design, and the conditions of the second look.**
+- Two looks. The rule was read at 210 questions (MIXED) and, after
+  the extension pre-registered for that case, at 240 (SUPPORTED). No
+  correction was made; both outcomes are reported
+  (`EXTERNAL_BENCHMARK.md`, "Extension (R3)", "Result at 240").
+- The ceiling. 240 is the largest balanced size this design reaches
+  on the cleaned S release: single-session-preference has exactly 30
+  usable questions; the scored run and the calibration use up
+  single-session-user and knowledge-update; after the calibration's
+  24, 37 multi-session questions remained, a balanced block is 30,
+  and 7 are unused. No third look is possible.
+- The first look's power was 0.56 as recomputed from the calibration
+  (0.63 at 240): a MIXED first look was likely even with the effect
+  the mechanism predicts.
+- The second look's conditions. Twelve of the extension's replicated
+  trials at H = 2 and one of the kernel's ran through a lid-closed
+  sleep. Read-only checks refuted none of three claims (stored rows,
+  blocks, answers); they left a legacy block with two write-time
+  stamps 15 minutes apart (trial 268), six GPU-driver fault lines
+  inside four generations, and seven answers with no awake run of
+  their prompt. The user ruled, before any label, to judge the cells
+  as they were; the sensitivity analysis defined before the labels
+  holds (C2.8). Before the window two automated readings compared
+  answers with the gold answers; the user was not shown them.
+- In the extension a token-identical prompt got two answers in 3 of
+  45 pairs (0 of 319 in the scored run); no judge split any of the
+  three (M.5).
+- Scope. One model (Qwen-2.5:7B), one backend (in-house), four
+  question types; temporal reasoning, assistant-turn evidence and
+  abstention are left out, and with one key per event no row is
+  retired. The split, the variants and the schedule are ours.
+- Rests on: `EXTERNAL_BENCHMARK.md` and the run records.
+
 ## Cost
 
 Costs are the harness's records priced at Cerebrum `prices.yaml`
@@ -2323,10 +2503,11 @@ benchmark v1 result (`FULL_GRID.md`).
 | 5 users, ablation functional checks (`f19b`; `f15b`'s controls; the `no_supersession` decision cells) | C4.2 (the match with replicated), C4.4 (Mem0), C4.5, C4.6, C4.7 | a 150-user repeat is not stated; one confirmatory ablation each on Graphiti and A-MEM, its switch open |
 | 5 users, ablation rows that need the judge (`f19b`) | C4.8, K.4 (`f19b`) | scores them |
 | 10 trials or 10 users | K.1 (Subtask 7), K.5 | not stated |
+| 240 questions of LongMemEval (210, then 30 more), Qwen, in-house; a rule fixed before the first scored trial and read at two looks | C2.8; C2.9 (a description); C1.12 (210 questions, beside the rule); L.22 | not stated |
 | a calibration set (200 answers) | L.2, L.3 | each judge once per answer; the second judge on 45 of 150 users |
 | stored answers judged again | C1.2 and C1.5 (the pilot's other scores), C1.9 (`s17a`), C2.3, C2.4, C3.2 (the V1 consumer row), L.1 (the four scores), L.3 | the grid judges in one window |
 | specs, code readings, unit tests | C1.1 (the equivalence test), L.4, L.5, L.7, L.9, L.15, L.16, L.17, M.3, M.4 | none |
-| incident, run and review records | C2.7, C4.9, M.1, M.2, L.14, L.18, L.19, K.7, K.8 | none |
+| incident, run and review records | C2.7, C4.9, M.1, M.2, M.5, L.14, L.18, L.19, K.7, K.8 | none |
 
 Open: one model carries every benchmark v2, stress, ablation and
 decision result (C2.7); only the grid can add a second.
