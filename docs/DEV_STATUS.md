@@ -5147,7 +5147,7 @@ analysis stand.
     +0.083 at 240 (+0.087 as they stand);
   - `cap_bound` uses the kernel's formula for native, so native's
     value means nothing (not printed, not in the rule);
-  - the calibration's `no_memory` cell ran partly with the lid closed
+  - the calibration's `no_memory` cell ran partly through a sleep
     (10 of 40 trials, 7 of them suspended), first put down to
     contention; R2's decision holds on the labels as judged (g 0.425)
     and with the 10 set aside (0.367), not if all 10 answers without
@@ -6414,8 +6414,8 @@ These fail on `workshop-postrun` too and are not caused by later work.
     slept 16:31:30 to 16:39:03 and 16:44:24 to 19:30:11 on battery,
     and the cells went on in DarkWakes of 2 to 18 seconds. The
     calibration's cell slept from 17:04:22 to 17:31:46 on battery
-    (DarkWakes of 1 to 16 seconds); 10 of its 40 trials ran with the
-    lid closed. Every trial is recorded "ok", with the sleep inside
+    (DarkWakes of 1 to 16 seconds); 10 of its 40 trials ran
+    through the sleep. Every trial is recorded "ok", with the sleep inside
     `latency_seconds` and `wall_seconds` (up to 2,088 and 3,058 s in
     the extension, 721 s in the calibration), and no field for the
     power source or a sleep. What it left besides time: a legacy block
@@ -6477,11 +6477,12 @@ These fail on `workshop-postrun` too and are not caused by later work.
     a failed analysis. `TAG` can name any ref. The model digest is
     recorded, never compared across cells (decision 13 said the driver
     would refuse a cell whose digest differs). None of this touched a
-    recorded result: each mode ran in an output folder of its own (a
-    set-aside attempt shares its run's), no log check failed, every
-    scored and extension cell records the tag's commits (the
-    calibration and functional-check cells, run before the tag, their
-    own), and all 24 results files record one digest. Not fixed:
+    recorded result: each run wrote to an output folder of its own
+    (its judge window and any set-aside attempt share it), no log
+    check failed, every scored and extension cell that entered a
+    result records the tag's commits (the calibration and
+    functional-check cells, run before the tag, their own), and all 24
+    results files record one digest. Not fixed:
     this design is not run again (240 is the dataset's ceiling). Fix
     these before any reuse.
 
