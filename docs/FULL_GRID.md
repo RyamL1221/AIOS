@@ -1,9 +1,9 @@
-# The full grid (stub)
+# The full grid
 
 Subtask 23 runs the final evaluation, the full grid: every scored cell
-at 150 users (`BENCHMARK_V2.md`, Amendment 7). This stub holds what is
-decided before
-then. It is not the grid's pre-registration: Subtask 23 writes the cell
+at 150 users (`BENCHMARK_V2.md`, Amendment 7). This file holds what
+is decided before then, and the design proposed for it (Subtask 20c).
+It is not the grid's pre-registration: Subtask 23 writes the cell
 list, the rules and the analyses before any grid run, and fills in the
 sections marked open.
 
@@ -11,12 +11,527 @@ Started 2026-11-16 (Subtask 18 housekeeping).
 
 **No grid cell has started, and none starts yet** (the user,
 2026-11-25). Two things come first:
-- the grid's size and budget, which are not decided ("Size and cost"
-  below is an estimate for that decision);
+- the grid's size and budget, which are not decided ("The design" below
+  proposes them; "Size and cost" is the earlier estimate it starts
+  from);
 - Subtask 20b, the guarantee fixes (`GUARANTEES.md`): no grid cell runs
   on a kernel whose claimed properties are false. Its fixes change the
   library's `PIPELINE_VERSION`, so every earlier result is on the
   previous version and the grid re-runs every cell.
+
+## The design (Subtask 20c, step 1, 2026-12-12)
+
+A proposal, for the user to decide. It replaces nothing until then:
+"Cells decided so far", "Size and cost" and "The two judges" below stand
+as written, and where this section would change one of them it says so.
+Every number comes from recorded results, recomputed from the trial
+files or quoted with its source; no model, kernel or judge ran. The
+public prices and retirement dates were read on the web. The scripts
+and their output are in `repo-artifacts/AIOS/s20c_design/`.
+
+**In short.**
+- **Recommended: option (c)**, 170 cells and 16,950 user-trials: about
+  $1,130 and 10.8 days on this laptop (about 8 to 15 at its fastest and
+  slowest recorded speeds), or $1,280 and 12.4 days with a 15% allowance
+  for re-runs. The grid as sized is $12,580 and 58.9 days.
+- **150 users is right for the judged locus gap and too many almost
+  everywhere else.** Most judge-free measures need 39 to 91 users.
+- **The cheaper grid does not depend on a cheaper extractor.** With
+  gpt-4o kept, extraction is $927 of (c)'s $1,130. A cheaper model
+  would save at most about $850, and needs a deployment this project's
+  config does not have.
+- **There is a deadline.** Azure retires gpt-4o `2024-11-20`, this
+  project's GPT-4o assistant and its extractor, on **2027-04-14**. No
+  cell that uses it can be run or repeated on Azure after that day. The
+  primary judge, gpt-5.4, follows on 2027-09-02.
+
+### 1. Power
+
+**Method.** Judged differences: a two-sided paired t test at 0.05 over
+users, on the primary judge's own score (`s20_rejudge`), with the
+standard deviation of the per-user difference in the stored runs.
+Binary outcomes: the exact McNemar test at 0.05. "Needed" is the users
+per cell for 0.80 / 0.90 power.
+
+**Two minimum effects are pre-registered**: +0.25 judge points
+(`PILOT.md`) and +0.05 accuracy (`EXTERNAL_BENCHMARK.md`). Nothing
+registers one for the judge-free measures or the ablations. For those
+this section uses a difference of 0.15 in a pass rate with no reversal,
+a planning value Subtask 23 would have to register.
+
+| Claim | Comparison that carries it | Observed (users) | SD | Needed at +0.25 | Needed at half the observed effect |
+|---|---|---|---:|---|---|
+| C1, C3 judged, Qwen | kernel − replicated at H = 2, pooled over Mem0 and in-house: Profile; Integration | +0.95; +0.97 (30) | 1.25; 1.15 | 200 / 267; 169 / 225 | 57 / 75; 47 / 62 |
+| the same, GPT-4o | the same | +1.18; +1.20 (30) | 1.62; 1.60 | 330 / 442; 322 / 430 | 62 / 82; 58 / 77 |
+| C3, growth with H | H2 − H0 of that difference, Qwen | +1.00; +0.93 (30) | 1.32; 1.23 | 221 / 295; 192 / 257 | about as the rows above |
+| the same, GPT-4o | the same | +1.15; +1.13 (30) | 1.70; 1.71 | 364 / 487; 370 / 495 | about as the rows above |
+| C1, against native, Qwen | kernel − native at H = 2, pooled: Profile; Integration | +0.58; +0.68 (30) | 1.49; 1.44 | 281 / 376; 261 / 349 | 210 / 280; 143 / 191 |
+| the same, GPT-4o | the same | +0.98; +0.97 (30) | 1.94; 1.93 | 475 / 635; 472 / 631 | 125 / 167; 127 / 169 |
+| C2, backends | kernel − replicated at H = 2 on Graphiti, Qwen, hybrid score: Profile; Integration | +0.73; +1.00 (30) | 1.34; 1.15 | 228 / 304; 169 / 225 | 108 / 144; 44 / 58 |
+| C2, C3 judged on v2 | any paired difference of the v2 integration score | +0.17 [−0.31, +0.65], kernel − replicated on A-MEM at H = 0 (30) | 1.29 | 210 / 280 | no effect to halve |
+| C4, judged | block format and order, v2 integration score | none on v2; Subtask 9c on v1: +0.30 (30) | 1.29 on v2, 0.70 on v1 | 210 / 280; 63 / 84 at the v1 SD | 172 / 229 at the v1 SD |
+
+The judge-free comparisons:
+
+| Claim | Comparison that carries it | Observed (users) | Needed |
+|---|---|---|---|
+| C1, guarantees | v2 at H = 0, kernel against native: deletion, recency, contradiction | kernel-only passes 9, 20, 12 of 30 in-house; 4, 22, 30 Mem0; 10, 13, 13 A-MEM; 7, 0, 4 Graphiti; one reversal in all | at 0.15: 52 / 60. At 4 of 30: 58 / 68. Graphiti's recency shows no gap |
+| C1, C3 on v2 at H = 2 | kernel against replicated: recall, recency, contradiction | not measured above 5 users; the schedule's share of V2 and V4 consumers, 0.20, is the expected gap | at 0.20: 39 / 45; at 0.15: 52 / 60; at 0.10: 78 / 91 |
+| C2, outside benchmark | LongMemEval, kernel − replicated at H = 2 | +0.071, 22 against 5 (240) | at +0.05 with that reversal rate: 309 / 397. Done; 240 is its ceiling |
+| C2, second runtime | LangGraph, shared − replicated, keyword score | +0.53, +0.73 (30) | done: REPRODUCED |
+| C3, floods | `memories_missing`, replicated at F = 10; 50 | +0.60; +1.03, SD 1.04; 1.25 (30) | at half of it: 98 / 130; 48 / 64 |
+| C3, concurrency | outcomes lost outside the kernel | 2 of 30 | at that rate: 118 / 137 |
+| C4 | each switch's own measure (`s19`): barrier, identity, quota, forget scope | +18.1 late writes, +4.03 rows, +4.72 rows, +0.67 carriers; SD 4.6, 2.2, 1.7, 0.95 (30) | at half of it: 5 / 6; 12 / 15; 7 / 8; 66 / 87 |
+
+**Where 150 is more than needed.** Every judge-free comparison of v2,
+the stress dimensions and the ablations. 60 users give 0.90 power at a
+difference of 0.15 if no user goes the other way (with 3% reversals it
+takes 76 / 96). They bound a rate observed as zero at 6.0% (95%,
+exact; 4.0% at 90 users, 2.4% at 150). Kernel against replicated on
+in-house at H = 0 needs almost none: their blocks are byte-identical.
+
+**Where 150 is not enough.** At +0.25 no judged cell reaches 0.80 with
+the pilot's plain t test. At 150 users the power is 0.68 and 0.75 on
+Qwen (Profile, Integration), 0.47 and 0.48 on GPT-4o, and 0.35 to 0.56
+against native. The datasets hold 150 users, so no option can add more.
+At +0.50 they give 0.96 or more against replicated and 0.88 or more
+against native. On v2's integration score, with its one recorded SD,
+60, 90 and 150 users give 0.31, 0.44 and 0.65 at +0.25, and 0.84, 0.95
+and 1.00 at +0.50. So the judged v2 and stress scores are descriptive
+at 60 and 90 users: they show a large gap, and a missing one proves
+nothing.
+
+**One analysis choice recovers part of it.** At H = 2 the gap sits in
+users the schedule names in advance: the 13 of 30 with a V2 or V4
+consumer or a V2 writer have mean gaps of +1.8 to +2.8, the other 17
+have −0.1 to +0.3. With the consumer's variant and a V2 writer as
+terms in the model, the residual SD falls to 1.02 and 0.79 (Qwen) and
+0.82 and 0.99 (GPT-4o), and at +0.25:
+
+| | Qwen Profile | Qwen Integration | GPT-4o Profile | GPT-4o Integration |
+|---|---:|---:|---:|---:|
+| Needed | 133 / 177 | 81 / 107 | 87 / 115 | 126 / 167 |
+| Power at 150, plain t → adjusted | 0.68 → 0.85 | 0.75 → 0.97 | 0.47 → 0.96 | 0.48 → 0.87 |
+| The same, residual SD by leave-one-out | 0.72 | 0.85 | 0.85 | 0.70 |
+
+The last row is the safer reading: two of the four reach 0.80.
+
+Subtask 23 would have to pre-register this adjusted interval before any
+grid cell runs. The plain interval stays beside it.
+
+**A limit no number of users removes.** The pilot's rule also asks for
+a mean of at least +0.25. If the true gap is exactly +0.25, the
+estimate clears that line half of the time at any sample size. The
+power above is for the interval excluding 0.
+
+**Part of the spread is the primary judge.** Where the kernel's and
+replicated's answers are the same text (23 of 30 in-house Qwen users at
+H = 0), gpt-5.4 still scored them differently in 30% of Profile and 22%
+of Integration pairs (SD 0.77 and 0.69); Claude in 0% and 13% (0.00 and
+0.34).
+
+**Assumptions.**
+- The 30 pilot users' SDs hold for all 150. Not checkable: no judged
+  cell has more than 30 v1 or v2 users.
+- Users are independent.
+- **A part of the users is balanced only if it is chosen to be.** At
+  H = 2 the committed 150-user v1 schedule is shuffled over all 150: its
+  five blocks of 30 hold 3, 6, 7, 7 and 7 V2 or V4 consumers. So every
+  v1 cell at H = 2 runs all 150 users. v2 has no H = 2 schedule yet. It
+  must be written balanced within each block of 30, or the 60- and
+  90-user cells below do not have the 0.20 share assumed above.
+- The adjustment's terms were chosen after seeing the pilot, with 7
+  parameters on 30 users. Its gain is probably overstated. The
+  leave-one-out row corrects for the number of parameters, not for
+  choosing the terms on the same users.
+- v2 at H = 2 loses a value probe for each V2 or V4 consumer, as v1
+  does. Five users support this, no more.
+- No correction for testing several claims.
+
+### 2. The extraction model
+
+**What is deployed, as far as the config says.** Two Azure models,
+`gpt-4o` and `gpt-5.4`, and nothing cheaper. gpt-5.4 is no saving: the
+same input price and 1.5 times the output price. On this laptop Ollama
+holds `qwen2.5:7b`, `llama3.1:8b`, `gemma2:9b`, `deepseek-r1:8b`,
+`qwen2.5:1.5b` and `qwen2.5:0.5b`. Whether the Azure resource has other
+deployments cannot be told without a call ("Needed from the user").
+
+**The recorded cost may overstate the bill.** Mem0 sends one fixed
+system prompt of 7,606 tokens with every extraction, 97% of the 7,849
+input tokens a call, 17.8 calls a v2 user. Azure discounts a repeated
+prefix of 1,024 tokens or more, by default, for GPT-4o models; OpenAI's
+list gives half price. The cost records neither apply nor record it. If
+every such prefix was cached, the $574.12 was billed at about $193
+less, and a Mem0 v2 user costs $0.19, not $0.36. Reports of Azure
+caching less than expected exist. Only the invoice settles it.
+
+**Candidates.** Prices per million tokens, input / cached input /
+output. Extraction cost with no cached discount, for options (b) and
+(c), against $418 and $927 with gpt-4o.
+
+| Model | Price | (b) | (c) | Azure retires it | Risk |
+|---|---|---:|---:|---|---|
+| gpt-4o (now) | 2.50 / 1.25 / 10 | $418 | $927 | 2027-04-14 | known: on Mem0, 0 of 2,136 writes lost in the four 30-user smoke cells of the kernel and replicated loci, and no revoked row kept; on Graphiti, 3 of 720 lost in a check, all in replicated at H = 2 (`BENCHMARK_V2.md`, Amendment 5); on Mem0, one vague sentence lost in 7 of 16 writes at N = 12 and 1 of 6 under concurrency (known issue 53) |
+| **gpt-5.4-nano** | 0.20 / 0.02 / 1.25 | $36 | $78 | 2027-09-21 | never tried here; the smallest of the family, so known issue 59 first |
+| **gpt-5.4-mini** | 0.75 / 0.075 / 4.50 | $134 | $291 | 2027-09-21 | never tried here |
+| gpt-5-mini | 0.25 / 0.025 / 2.00 | $47 | $101 | 2027-07-13 | bills reasoning tokens as output, so the figures are a floor |
+| gpt-4.1-mini | 0.40 / 0.10 / 1.60 | $67 | $149 | 2027-04-14 | marked deprecated; a new deployment may be refused |
+| gpt-4o-mini | 0.15 / 0.075 / 0.60 | $25 | $56 | 2027-04-14 | the same |
+| `qwen2.5:7b`, local | 0 | $0 | $0 | never | below |
+
+- **Known issue 59** is the deciding risk for every candidate. A
+  statement the extractor stores no row for cannot be forgotten: the
+  forget finds no value and deletes none of its copies. So one lost
+  write can break the deletion guarantee that C1 claims.
+- **Local models are not proposed.** With the natural-language input the
+  writers use, `qwen2.5:7b` kept 0.98 of a profile's values and 0.91 of
+  a task's on the recorded check, `llama3.1:8b` 1.00 and 0.92, and
+  gpt-4o all, at 16.3, 18.7 and 1.9 s a write (`NATIVE_USAGE.md`). At
+  this laptop's recorded speeds (about 200 prompt and 21 output tokens a
+  second) Qwen would add roughly 350 hours to option (c)'s 255: 131 on
+  Mem0, up to 185 on Graphiti and 38 on A-MEM. Graphiti and A-MEM also
+  need a code fix first (known issue 60: their calls send no
+  `num_ctx`, so Ollama would cut the longer prompts silently). On lab
+  hardware the time argument goes, and a local model should then be
+  tested by the same rule.
+
+**The test (step 2).** It runs only after the user's yes.
+- **Models:** gpt-4o as the reference; gpt-5.4-nano; and gpt-5.4-mini
+  only if nano fails. The assistant is Qwen, so the extractor is the
+  only paid call. No judge.
+- **Cells, per extractor:** all in the kernel locus, which is where a
+  lost write breaks a forget, and whose backend gets the same writes as
+  every other locus's.
+  - H = 0, 60 users: v2 on Mem0, Graphiti and A-MEM; v1 on Mem0 and
+    Graphiti.
+  - The profile writer as V5, 30 users: v2 on Mem0 and Graphiti. A V5
+    writer sends raw JSON. That is the input weaker extractors lose more
+    of, and the gpt-4o loss whose variants are on record (Graphiti,
+    replicated, user 1) had a V5 profile writer.
+- **Users:** indices 90 to 149 (90 to 119 for V5). Option (c) uses none
+  of them on an extracting v2 backend, so the model is not chosen on the
+  users that test it (its v1 cells do use them). 60 users are about
+  1,068 writes a v2 cell.
+- **Measures, all judge-free.** The candidate passes a backend only if
+  every line that names it holds:
+
+| Measure | Backends | Accept | Why this line |
+|---|---|---|---|
+| `writes_without_fact` at H = 0 | Mem0, Graphiti | at most 3 more than gpt-4o, and none that states a fact later revoked | against a reference of 0 of 1,068, a true loss of 0.1% passes 98% of the time, of 1% passes 1% |
+| `writes_without_fact` with the V5 writer | Mem0, Graphiti | at most 2 more than gpt-4o | the raw-JSON input, about 178 writes. Against a reference of 0, a true loss of 1% passes 74% of the time, of 2% 31%, of 5% 1% |
+| `revoked_value_rows` | all | 0 trials | gpt-4o: 0 in every kernel cell since Amendment 4. A true rate of 5% passes 60 users 5% of the time |
+| Deletion probe with the revoked value in its block | all | 0 | the same guarantee, seen by the consumer |
+| Recall, recency and contradiction: the expected value in the block | all | at most 3 more users without it than gpt-4o, per type | a true loss of 2% passes 97%, of 10% passes 14% |
+| `private_value_rows` in a shared row | Mem0, Graphiti | no more trials than gpt-4o | the extractor can copy a private value into a row others may read, and the kernel cannot stop that. Graphiti may do it with gpt-4o too (`GUARANTEES.md`, G3) |
+| v1 profile coverage: `profile_facts_in_block`, paired with gpt-4o | Mem0, Graphiti | the 95% interval's lower end above −0.10 | the judged Profile score rests on it. On Graphiti an equal extractor fails 3% of the time |
+| v1 task coverage: the share of the task context's values in the block, by the recorded extraction check's matcher | Mem0, Graphiti | the same | the judged Task and Integration scores rest on it, and Qwen's larger loss was there. On Graphiti an equal extractor fails 8% of the time |
+| Notes with keywords, context and tags generated; failed analysis and evolution calls | A-MEM | no worse than gpt-4o by more than 2% of notes | A-MEM stores the text whatever its model does and hides its model's errors, so no line above would see a broken one |
+
+- **To add before the test:** a way to run a range of users (the harness
+  takes only the first N), the task coverage, and the A-MEM count.
+- **Reported, not decisive:** rows per write, and strict recency on
+  Mem0, which moved for 5 and 10 of 30 users between two gpt-4o runs.
+- **Rule, fixed now:** the cheapest candidate that passes on every
+  backend is the grid's extractor in every cell. One model for all
+  backends, never mixed. If none passes, the grid keeps gpt-4o. A
+  failed candidate is not re-run with another prompt or setting. Every
+  v2 line applies to the V5 cells too, per cell. A line of 0 that the
+  gpt-4o reference itself breaks becomes "no more than gpt-4o", and is
+  reported. At its ceiling a run stops and asks.
+- **Time:** 11.6 hours per extractor here.
+
+**Cost to approve.** A candidate's ceiling is its cost with three times
+the recorded output tokens, rounded up; gpt-4o's is 15% over.
+
+| Extractor | Expected | Ceiling |
+|---|---:|---:|
+| gpt-4o, reference | $86 | $99 |
+| gpt-5.4-nano | $7 | $10 |
+| gpt-5.4-mini, only if nano fails | $27 | $35 |
+| **All** | **$93, or $120 with mini** | **$144** |
+
+**Whether it is worth it.** For option (c), passing saves $849 (nano) or
+$636 (mini), against a test of $93 to $120 and one or two days. The
+other gain is time: a nano or mini extractor can still be called
+during a summer review, when gpt-4o cannot. The cost is a second
+change at once. The grid's extracting cells would no longer match any
+earlier run's extractor.
+
+### 3. Grid options
+
+Seconds per user, dollar rates and the rules for unmeasured cells are
+those of "Size and cost" below. Hours are serial.
+
+**(a) The grid as designed.** Re-derived from the rows of "Size and
+cost": cells × 150 users × seconds per user, and cells × 150 × the
+rates.
+
+| Block | Cells | Hours | Extraction | Assistant | Primary judge | Second judge |
+|---|---:|---:|---:|---:|---:|---:|
+| v1 | 108 | 136.3 | $710 | $36 | $94 | $18 |
+| v2 | 168 | 738.1 | $5,544 | $160 | $146 | $29 |
+| Stress | 144 | 383.0 | $5,250 | $205 | $115 | $23 |
+| Ablations | 31 | 130.8 | $156 | $14 | $9 | $2 |
+| Single cells | 4 | 10.5 | $63 | $1 | $1 | $0 |
+| Judge pass and anchors | | 15.0 | | | $2 | |
+| **Sum** | **455** | **1,413.8 = 58.9 days** | **$11,723** | **$416** | **$367** | **$72** |
+
+That is $12,578, the $12,580 below. 93% is extraction, and 94% of the
+extraction is on v2-type cells, where a Mem0 user costs 5.5 times a v1
+user. Nothing in part 1 needs those cells at 150 users.
+
+**(b) The smallest that still carries C1 to C4.** 93 cells, 9,000
+user-trials. Judged locus cells at 150 users, the dataset's limit;
+judge-free ones at 60.
+
+| Block | Cells | Users | Hours | Extraction | Assistant |
+|---|---|---:|---:|---:|---:|
+| v1 | Qwen and GPT-4o × in-house and Mem0 × 3 loci × H 0, 2: 24 | 150 | 22.8 | $117 | $12 |
+| v1 | Qwen, Graphiti, 3 loci × H 0, 2: 6 | 150 | 12.8 | $86 | |
+| v2 | Qwen, 4 backends, 3 loci, H 0: 12 | 60 | 24.8 | $158 | |
+| v2 | Qwen in-house at H 2; GPT-4o in-house at H 0, 2; 3 loci: 9 | 60 | 5.9 | | $7 |
+| v2 | `no_memory`, Qwen and GPT-4o: 2 | 150 | 1.8 | | $1 |
+| v2 | Native Graphiti at k = 30: 1 | 60 | 3.0 | $25 | |
+| Stress | Qwen in-house, N 6, 3 loci: reference, concurrent, `wrong_user`, `missing_metadata`, `flood10`, `flood50`: 18 | 60 | 21.8 | | |
+| Ablations | Qwen in-house, judge-free: 9 ablated cells, 3 references, replicated V4: 13 | 60 | 24.0 | | |
+| Ablations | Block format and order with their reference, Qwen and GPT-4o: 6 | 150 | 16.2 | | $9 |
+| Ablations | `forget_scope: writer` on Graphiti and on A-MEM: 2 | 60 | 5.0 | $31 | |
+
+138.3 hours of cells and 1.7 of judging: **5.8 days** (about 4 to 8).
+**$513**: extraction $418, assistant $29, primary judge $41, second
+judge on every judged answer $26. The paper could no longer claim:
+- a dose response: no H = 1, so "grows with H" is two points;
+- anything on GPT-4o with an extracting backend on v2, or under stress;
+- heterogeneity on v2 beyond in-house;
+- any judged score under stress;
+- agent count, and stress on any backend but in-house;
+- the judged gap on A-MEM;
+- the effect of the token budget and the threshold (C4.8's last rows);
+- a third model.
+
+**(c) The middle option, recommended.** 170 cells, 16,950 user-trials.
+
+| Block | Cells | Users | Hours | Extraction | Assistant |
+|---|---|---:|---:|---:|---:|
+| v1 | Qwen and GPT-4o × in-house and Mem0 × 3 loci × H 0, 1, 2: 36 | 150 | 34.1 | $176 | $18 |
+| v1 | Qwen, Graphiti, 3 loci × H 0, 2: 6 | 150 | 12.8 | $86 | |
+| v1 | Llama, in-house, 3 loci × H 0, 2: 6 | 150 | 8.8 | | |
+| v2 | Qwen and GPT-4o, in-house, 3 loci × H 0, 2: 12 | 150 | 25.7 | | $17 |
+| v2 | Qwen, Mem0, 3 loci × H 0, 2: 6 | 90 | 16.6 | $194 | |
+| v2 | Qwen, Graphiti and A-MEM, 3 loci × H 0, 2: 12 | 60 | 29.9 | $187 | |
+| v2 | GPT-4o, Mem0, 3 loci × H 0, 2: 6 | 60 | 4.4 | $130 | $7 |
+| v2 | `no_memory`, Qwen and GPT-4o: 2 | 150 | 1.8 | | $1 |
+| v2 | Native Graphiti at k = 30: 1 | 60 | 3.0 | $25 | |
+| Stress | (b)'s 18 Qwen in-house cells, judged | 90 | 32.7 | | |
+| Stress | Qwen in-house, N 3 and 12 at H 0; N 3, 6 and 12 at H 2; 3 loci: 15 | 60 | 17.6 | | |
+| Stress | GPT-4o in-house, the same six conditions: 18 | 60 | 4.9 | | $21 |
+| Stress | Qwen, Mem0: reference, concurrent, `wrong_user`; 3 loci: 9 | 30 | 8.3 | $97 | |
+| Ablations | (b)'s 13 judge-free cells | 60 | 24.0 | | |
+| Ablations | Four judged switches and their reference, Qwen: 5 | 150 | 23.1 | | |
+| Ablations | Block format and order with the reference, GPT-4o: 3 | 150 | 2.4 | | $9 |
+| Ablations | `forget_scope: writer` on Graphiti and on A-MEM: 2 | 60 | 5.0 | $31 | |
+
+255.1 hours of cells and 3.3 of judging: **10.8 days** (about 8 to 15).
+**$1,130**: extraction $927, assistant $72, primary judge $80, second
+judge on every judged answer $51. The paper could no longer claim:
+- stress results on Mem0 beyond concurrency and a wrong-user writer,
+  and those at 30 users; none on Graphiti or A-MEM;
+- judged scores for agent count, for GPT-4o under stress and for stress
+  on Mem0;
+- v2 results for Llama, or GPT-4o on Graphiti and A-MEM; v1 results for
+  Llama beyond in-house, or GPT-4o on Graphiti;
+- the H = 1 level on Graphiti;
+- 150 users for every scored cell. `BENCHMARK_V2.md`, Amendment 7, says
+  it, so choosing (b) or (c) changes that sentence;
+- v1's judged gap on A-MEM at the grid's commit (there A-MEM's answers
+  equal in-house's, so it added no independent evidence: C2.3);
+- latency under load: the load mode is out of both options.
+
+**Not repeated in any option.** LongMemEval and the LangGraph cells
+(Subtasks 21 and 22) ran on library version `1f62ed606cf786f5`, today's.
+They stand unless the library changes before the grid. The benchmark's
+controls are not run apart: on the kernel they are ablations under
+another name (`ABLATION.md`). Their replicated and native cells, and
+`no_delete`, are dropped.
+
+**Why (c).** (b) supports the four claims, each on its narrowest
+reading. (c) costs five more days and about $620, and buys the three
+things a reviewer is most likely to ask for: the H = 1 level, a second
+model on v2 and under stress, and heterogeneity on every v2 backend.
+Part 1 asks for nothing that (a) adds beyond (c).
+
+**References.** Every H = 2 cell has its H = 0 cell. An ablated cell
+without a reference in its own row is paired with the stress or v2 cell
+that ran the same condition, on the same users.
+
+**Still missing before (c) can start:**
+- a v2 schedule for H = 2, balanced within blocks of 30;
+- the harness switch for the native k;
+- a v1 driver for Mem0 at the grid's commit, and 150 users with their
+  schedule in the v1 drivers, which fix `pilot_v1`;
+- 60, 90 and 150 users, and GPT-4o, in the stress and ablation drivers,
+  which fix `pilot_v2`; ablations on Graphiti and A-MEM;
+- Llama in any of these drivers;
+- the judge window's tooling ("The judge window"), and Subtask 23's
+  pre-registration.
+
+`run_bench_v2.sh` already takes a dataset, a user count and GPT-4o,
+`run_pilot_v1_graphiti.sh` already takes `JUDGE=none`, and v1's 150-user
+schedule exists (Cerebrum `e04e472`).
+
+**Order**, so that a stop leaves a whole result: v1 first, then (b)'s
+other cells, then the rest of (c). All GPT-4o and gpt-4o extraction
+cells before 2027-04-14. No cell is judged until the last has run.
+
+### 4. The judges
+
+**Why 9 of 30 told nothing.** The rule picks the second judge's users by
+echo stratum, not by variant. Of the six V2 and V4 consumers at H = 2,
+who carry the gap, it picked one (user 27), and two of the nine V2
+writers. On those 9 the primary judge's own gap shrinks too (Qwen
+Profile +0.95 to +0.72, GPT-4o +1.18 to +0.83).
+
+**How many are enough.** The share of draws in which Claude's 95%
+interval excludes 0 in the right direction, for the pooled kernel −
+replicated gap at H = 2 (4,000 resamples of the pilot's 30 users; the
+range is over the two models and Profile and Integration):
+
+| Users | At the observed gap | At half of it |
+|---:|---|---|
+| 9 | 0.18 to 0.52 | 0.04 to 0.11 |
+| 30 | 0.89 to 1.00 | 0.23 to 0.56 |
+| 45 | 0.98 to 1.00 | 0.39 to 0.76 |
+| 60 | 1.00 | 0.52 to 0.89 |
+| 90 | 1.00 | 0.73 to 0.98 |
+
+The criterion used here is 0.80 power for Claude at half the pilot's
+gap. That needs 53 to 73 users for three of the four rows and 115 for
+Qwen's Profile. So the minimum is **115 users, or about 75 if Qwen's
+Profile is left out**, and on fewer than 150 users the subset must be
+chosen to keep the variants' shares. At the full pilot gap 30 are
+enough. The present rule's 45 users are fairly balanced on v1's 150-user
+schedule (9 of them V2 or V4 consumers, the design's 20%), and reach
+0.39 to 0.76.
+
+**Every cell or a subset: every judged answer.** In option (c) that is
+13,500 judgments and $51, against $15 for 30%. It removes the question
+of which users, and it gives a second, steadier score for each judged
+claim. This changes a decided rule ("The second judge's subset" below
+and `METRICS.md`, "In the full grid"). Nothing has run under it.
+
+### 5. Running conditions: requirements for Subtask 23a's driver
+
+Each is a refusal or a record, with a test.
+
+1. **Power.** Refuse to start a cell on battery. Stop the cell when the
+   power source changes to battery.
+2. **Sleep.** `caffeinate -i` does not stop a lid-close sleep (known
+   issue 62). Prevent it where the system allows, and detect it always:
+   compare a clock that stops during sleep with one that does not, per
+   trial, and read the system's power log per cell. Record the power
+   source and any sleep in every trial. A cell with a sleep in it is
+   set aside and run again whole, decided before any judging.
+3. **One Ollama client.** On Dec 9 another process's `gemma2:9b` calls
+   evicted Qwen 29 times inside one cell (known issue 63). Refuse to
+   start when a model the cell does not name is loaded. After each cell,
+   read the server's log: a request or a load that is not the cell's
+   fails it.
+4. **The runner.** Record per cell its command line (batch size, context,
+   mmap), its loads and reloads, and the server's version. Refuse a
+   batch size or a version that differs from the first cell's. Ollama
+   has downloaded 0.40.21 and takes it at its next restart: take it
+   before the first cell, or keep it out until the last.
+5. **The prompt cache: clear it between cells, do not turn it off.** The
+   extension's three differing answers were each a fresh evaluation
+   against a restored one, across cells. Unloading the model at each
+   cell's start empties the cache, so every cell meets its prompts
+   fresh, and within a cell the shared prefix is still reused. Cost: a
+   load of about 3 seconds a cell (median 2.5 in the log), plus
+   evaluating again what short cells now restore. 15% of the log's
+   generations were whole-prompt restores, and option (c)'s local
+   prompts take about 30 hours to evaluate in all, so at most about 5
+   hours, 2% of the run. Turning it off is not shown to be possible:
+   Ollama writes the runner's command line itself. Count the restores
+   per cell either way. That this makes answers repeat exactly is not
+   shown; it removes the one condition every difference had in common.
+6. **The analysis refuses a short comparison.** It raises when a
+   comparison has no labelled item, or fewer than the schedule lists,
+   and names the missing trials. Today a label file that matches no
+   trial gives NOT SUPPORTED at n = 0 without an error.
+7. **Every served model is checked.** Each judge's, against the snapshot
+   registered for it, on every row and not only in a check run. The same
+   for the assistant and the extractor. The memory backends call LiteLLM
+   directly, and no record holds the model that answered them.
+8. **Disk.** Refuse to start under 20 GB free. Option (c) writes about
+   14 GB: results 3, their archived copy 3, the Neo4j database 2.5,
+   Ollama's logs 3, backups 2.5. Free on 2026-12-12: 44 GB of 460.
+9. **The known hazards of the LongMemEval driver** (known issue 66) are
+   not carried over: a new driver, or each one fixed.
+
+### 6. For Prof. Zhang
+
+| | Option (c) on this laptop | What lab compute would change |
+|---|---|---|
+| Cost | $1,130; $1,280 with a 15% re-run allowance | nothing: every dollar is an API call. A local extractor on a lab GPU could replace up to $927 of it, if it passed step 2's rule; none is tested in step 2 |
+| of which extraction | $927 (82%) | $78 with gpt-5.4-nano, $291 with -mini, if they pass |
+| of which judges | $131 | nothing |
+| Wall time | 10.8 days, about 8 to 15; 12.4 with re-runs | about 190 of the 255 cell hours are a local 7B or 8B model generating, which a GPU shortens. The other 65 are GPT-4o's cells, Azure extraction, the stores and the harness, which only running cells in parallel shortens. The gain is not measured |
+| Risk | one laptop, on power, lid open and otherwise unused for two weeks | removes it, and the sleep, shared-server and battery failures met in Subtasks 15 and 21 |
+| Deadline | every gpt-4o cell done before 2027-04-14, and any re-judging before 2027-09-02 | leaves time for a full re-run before that date |
+| Scope | Qwen on 112 cells, GPT-4o on 52, Llama on 6 in v1 in-house | Llama and a larger local model on v2, at no API cost in-house |
+| Condition | | all compared cells on one kind of machine; the cluster's address admitted by the Azure resource; Ollama or an equal server |
+
+### What could not be checked from recorded data
+
+1. Which models the Azure resource has deployed, its region, its own
+   prices and its rate limits.
+2. What was billed: whether the cached-input discount applied.
+3. Whether gpt-5.4-nano or -mini works as an extractor at all: that
+   Mem0, Graphiti and A-MEM can call it with their settings
+   (temperature 0, JSON output, tool calls), and what it stores.
+4. The size of the v2 gap at H = 2, and the seconds of every cell with
+   no measurement (GPT-4o on v2, Llama, H = 2 on v2: rules R1 to R7).
+5. That the first 30 users' spread holds for the other 120.
+6. The laptop's speed over two weeks; the range comes from the fastest
+   and slowest stored cells.
+7. The re-run allowance. 15% is a guess; the pilot re-ran 1 cell of 36.
+8. That unloading the model removes the differing answers.
+9. The public prices: Microsoft's blog for gpt-5.4-mini and -nano (March
+   2026), price aggregators for the rest. Microsoft's rate card showed
+   no numbers.
+
+### Needed from the user
+
+1. The option: (a), (b) or (c).
+2. Whether step 2 runs, at a ceiling of $144; or gpt-4o stays.
+3. From the Azure portal, for step 2: the list of deployments (model,
+   version, type); whether gpt-5.4-nano and gpt-5.4-mini can be
+   deployed; and the rate limit of each.
+4. From Azure Cost Management: the gpt-4o charge for November, split
+   into input, cached input and output. That tells what extraction
+   really costs.
+5. The paper's deadline, and whether cells may have to be repeated
+   after 2027-04-14.
+6. Leave to change the decided rules that (b) or (c) changes:
+   - 150 users for every scored cell;
+   - the second judge's 30% subset;
+   - scored runs for the stress dimensions: (b) judges none, (c) 18 of
+     its 60 stress cells;
+   - judged `budget` and `threshold` ablations: (b) drops them, (c) runs
+     them on Qwen only;
+   - the switch of the Graphiti and A-MEM ablations, which was open:
+     `forget_scope` here.
+
+**Sources read on the web, 2026-12-12.** Retirement dates:
+[Microsoft's schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule)
+(dated 2026-11-18). Caching:
+[Microsoft](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/prompt-caching)
+and [OpenAI](https://openai.com/index/api-prompt-caching). Prices:
+[Microsoft's blog](https://techcommunity.microsoft.com/t5/microsoft-foundry-blog/introducing-openai-s-gpt-5-4-mini-and-gpt-5-4-nano-for-low/ba-p/4500569)
+and two aggregators,
+[inference.net](https://inference.net/content/azure-openai-pricing-explained/) and
+[pricepertoken.com](https://pricepertoken.com/endpoints/azure).
 
 ## Cells decided so far
 
@@ -574,7 +1089,9 @@ days with the judge's pass. GPT-4o's rows do not move.
 **(a) Run everything as sized.** 455 cells at 150 users: 58.9 days run
 serially (50.3 to 80.9 by the bounds above) and about $12,580, before
 re-runs.
-- It needs first, and none of it exists: an H = 1 and H = 2 schedule
+- It needs first, and none of it existed on 2026-11-20 (what is still
+  missing is listed under "The design", option (c)): an H = 1 and
+  H = 2 schedule
   for v1's 150 users (`pilot_v1_schedule.json` covers 30) and a v2
   schedule for H = 2 (`BENCHMARK_V2.md`, "Loci and backends"); the
   harness switch for the native k; drivers for 150 users (the stress
