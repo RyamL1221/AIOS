@@ -78,6 +78,19 @@ GUARD = {"AIOS_NETWORK_GUARD": "1",
          "PYTHONPATH": str(ROOT / "tests" / "ci" / "guard")}
 
 
+# The kernel's /status, and Ollama's version and models.
+CURL = """#!/bin/bash
+[ -z "${SIM_NO_OLLAMA:-}" ] || case "$*" in *11434*) exit 7 ;; esac
+case "$*" in
+    */api/version) printf '{"version":"0.40.16"}' ;;
+    */api/tags) echo '{"models": [
+        {"name": "qwen2.5:7b", "digest": "a"},
+        {"name": "other", "digest": "c"},
+        {"name": "nomic-embed-text:latest", "digest": "b"}]}' ;;
+esac
+"""
+
+
 def launch(tmp_path, **env):
     aios = tmp_path / "AIOS"
     if not aios.exists():
@@ -85,6 +98,7 @@ def launch(tmp_path, **env):
         v2.executable(aios / ".venv" / "bin" / "python", KERNEL)
         v2.executable(tmp_path / "Cerebrum" / ".venv" / "bin" / "python",
                       HARNESS)
+        v2.executable(tmp_path / "bin" / "curl", CURL)
     time.sleep(1.1)  # each launch's logs get their own names
     calls = tmp_path / "calls.log"
     calls.write_text("")
@@ -333,6 +347,32 @@ def test_code_edited_during_a_run_ends_it_at_that_cell(tmp_path):
     assert len(harness_calls(calls)) == 1
     assert not (window_dir(tmp_path) / "v2_mem0"
                 / "results_kernel_shared.json").exists()
+
+
+def test_code_may_be_fixed_after_a_cell_nobody_read(tmp_path):
+    """Azure refuses the first request, the request's code is fixed: no
+    cell was read, so nothing is incomparable."""
+    real_git(tmp_path)
+    done, _ = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                     SIM_KERNEL_LINE="litellm.BadRequestError: 400")
+    assert done.returncode == 8
+    (tmp_path / "Cerebrum" / "cerebrum" / "a.py").write_text("fixed\n")
+    commit(tmp_path / "Cerebrum")
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                         RERUN="v2_mem0")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(harness_calls(calls)) == 3
+
+
+def test_a_silent_model_server_is_refused_not_frozen(tmp_path):
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                         SIM_NO_OLLAMA="1")
+    assert done.returncode == 1 and "does not answer" in done.stderr
+    assert not harness_calls(calls)
+    done, _ = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (window_dir(tmp_path).parent / "model_server").read_text() == (
+        '{"version":"0.40.16"}\nnomic-embed-text:latest b\nqwen2.5:7b a\n')
 
 
 @pytest.mark.parametrize("what", ["config_sha256", "model_server"])

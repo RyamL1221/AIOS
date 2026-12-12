@@ -167,7 +167,9 @@ same_code() {  # $1, $2 = a harness and a kernel commit; the working
     git -C "$CEREBRUM" diff --quiet "$1" -- "${CEREBRUM_CODE[@]}" \
         && git -C "$AIOS" diff --quiet "$2" -- "${AIOS_CODE[@]}"
 }
-# $ROOT/ran_at: the commits of every cell that ran, in any window.
+# $ROOT/ran_at: the commits of every cell that was read, in any window.
+# A check, or a cell set aside, is not there: the code may be fixed after
+# one, as long as nothing has been read.
 if [ -s "$ROOT/ran_at" ]; then
     while read -r harness kernel <&3; do
         same_code "$harness" "$kernel" || {
@@ -198,9 +200,15 @@ for m in sorted(tags, key=lambda m: m["name"]):
     if m["name"] in ("qwen2.5:7b", "nomic-embed-text:latest"):
         print(m["name"], m["digest"])'
 }
+SERVER="$(server)"
+case "$SERVER" in
+    *version*nomic-embed-text:latest\ *qwen2.5:7b\ *) ;;
+    *) echo "the local model server does not answer, or lacks qwen2.5:7b" \
+            "or nomic-embed-text" >&2; exit 1 ;;
+esac
 frozen config_sha256 "$(shasum -a 256 < "$CONFIG" 2>/dev/null \
     || sha256sum < "$CONFIG")"
-frozen model_server "$(server)"
+frozen model_server "$SERVER"
 LEDGER="$ROOT/$WINDOW/spend.jsonl"
 LOGS="$ROOT/$WINDOW/logs"
 mkdir -p "$LOGS"
@@ -289,7 +297,6 @@ run_cell() {  # name benchmark provider first users variant
     esac
     local writers=(--heterogeneity 0)
     [ "$variant" = - ] || writers=(--variants "$variant")
-    echo "$HARNESS_COMMIT $KERNEL_COMMIT" >> "$ROOT/ran_at"
     cp "$SAVED" "$CONFIG"
     mode "$benchmark" "$provider" || exit 1
     start_kernel "$name"
@@ -346,12 +353,16 @@ run_cell() {  # name benchmark provider first users variant
     rule absolute --window "$WINDOW" --root "$OUTROOT" \
         ${OPTIONS[@]+"${OPTIONS[@]}"}
     local lines=$?
+    state=$(state_of "$name")
+    case "$name:$state" in
+        check_*) ;;
+        *:complete) echo "$HARNESS_COMMIT $KERNEL_COMMIT" >> "$ROOT/ran_at" ;;
+    esac
     if [ "$lines" -eq 5 ] && [ "$WINDOW" != reference ]; then
         echo "$(date) $WINDOW FAILED an absolute line: the window ends"
         exit 5
     fi
     [ "$status" -eq 4 ] && exit 4
-    state=$(state_of "$name")
     case "$lines:$state" in
         0:complete|5:complete) ;;  # the reference's own break is reported
         *) echo "$(date) UNREADABLE $name: $state. Look before going on"
