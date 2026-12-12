@@ -4418,6 +4418,14 @@ probe, `private_value_rows` in a shared row).
   candidate's cell written while Ollama was slow to answer could never
   be compared with the reference) and two needless refusals. Those last
   fixes were checked by the author with tests, not by a fourth pass.
+- **Suites** at AIOS `af51330`, Cerebrum `771ea9c`: AIOS 1,372 passed,
+  19 skipped; Cerebrum 2,019 passed, 6 skipped, 5 xfailed. The dry run
+  at the same commits did what each of its seven steps expects, and
+  nothing left the machine. Archive: `repo-artifacts/AIOS/s20c_step2/`.
+- **Waiting for the user**, before window (a): whether gpt-5.4-nano and
+  gpt-5.4-mini are deployed, their deployment names and rate limits, and
+  the yes for the window ($7.33 expected, $10 ceiling). Not tagged: the
+  step is not complete.
 
 ### Subtask 20d
 
