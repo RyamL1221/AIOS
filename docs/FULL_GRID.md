@@ -120,8 +120,12 @@ The total ceiling stays $144.
     v1's write that stored nothing. It counts as one lost write, no
     value in any block and coverage 0, and is never run again. Part 2
     did not say. Left open, such a cell could have been drawn again
-    until it lost nothing. A trial that fails for any other reason stops
-    the cell, and the cell runs again only on the user's word.
+    until it lost nothing. One case stays unclear: v1 cannot tell a write
+    that stored nothing from one the kernel refused (`BENCHMARK_V2.md`,
+    Amendment 9), and counts both. A trial that fails for any other
+    reason stops the cell. That cell, and one set aside because Azure
+    refused or dropped a call, runs again only on the user's word, and
+    is paid for again.
 
 **4. The gpt-4o retirement date is unconfirmed.** The proposal read
 2027-04-14 on Microsoft's public schedule; the public pages disagree.
@@ -359,7 +363,11 @@ output. Extraction cost with no cached discount, for options (b) and
   is set aside unread, its absolute lines too, since a write such a call
   lost can break one. Otherwise an absolute line broken in a trial that
   ran fails the candidate, whatever its cell lacks. Two cells are
-  compared only under the same settings, library and inputs.
+  compared only under the same settings, decoding, library, inputs, and
+  local models and server. The driver refuses a launch when the code,
+  `config.yaml` or the local server changed since the test's first cell,
+  and each reference cell is checked against the candidate's as soon as
+  it has run.
 - **Reported, not decisive:** rows per write, and strict recency on
   Mem0, which moved for 5 and 10 of 30 users between two gpt-4o runs.
 - **Rule, fixed now:** the cheapest candidate that passes on every
@@ -379,10 +387,10 @@ the recorded output tokens, rounded up; gpt-4o's is 15% over.
 | gpt-4o, reference | $86 | $99 |
 | gpt-5.4-nano | $7 | $10 |
 | gpt-5.4-mini, only if nano fails | $27 | $35 |
-| **All** | **$93, or $120 with mini** | **$144** |
+| **All** | **$93, or $121 with mini** | **$144** |
 
 **Whether it is worth it.** For option (c), passing saves $849 (nano) or
-$636 (mini), against a test of $93 to $120 and one or two days. The
+$636 (mini), against a test of $93 to $121 and one or two days. The
 other gain may be time, if gpt-4o retires before a review asks for a
 re-run ("Decided", 4). The cost is a second
 change at once. The grid's extracting cells would no longer match any

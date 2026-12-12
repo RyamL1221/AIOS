@@ -4408,6 +4408,12 @@ probe, `private_value_rows` in a shared row).
     second draw: it now counts as the extractor's loss.
   - A relaunch after any commit would have bought finished cells again.
   - A stub test pinned the old answer, so the AIOS suite was red.
+- **What the verify pass found** (3 errors, so a third pass ran on their
+  fixes): Azure's 403, 500 and 502 were not recognized as provider
+  errors, and would have been charged to the model; a document edited
+  during a window would have locked its paid cells out of every later
+  launch; and the rule for whose fault a failed trial is matched harness
+  errors too. It found no path to a paid call without an approval.
 
 ### Subtask 20d
 
