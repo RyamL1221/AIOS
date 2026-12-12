@@ -35,6 +35,7 @@ case "$REPO" in
               || cp aios/config/config.yaml.example aios/config/config.yaml
           SET=(tests/modules/memory tests/modules/syscall
                tests/modules/scheduler tests/modules/llm/test_decoding.py
+               tests/modules/llm/test_served_model.py
                tests/environment tests/ci)
           # A service-gated test no backend job runs fails the job.
           ORPHANS=(--orphan-skips) ;;
