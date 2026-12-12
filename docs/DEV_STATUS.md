@@ -85,7 +85,7 @@ do not describe this branch.
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
-| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Close-out (rule 6, suites, CI, tags) in progress |
+| 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Done: two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Tag `neurips-subtask-21` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 
 ### Subtask 1
@@ -5178,43 +5178,66 @@ analysis stand.
 **Mutation run** (rule 6, once, on the final code: Cerebrum `506ca7d`,
 AIOS `2a72144`; `EXTERNAL_BENCHMARK.md`, "Rule 6's review", "Mutation
 run"). Eight module owners wrote 174 mutants; the module tests killed
-96, and the other 78 survived each repository's whole unit set (with
-the Ollama-gated tests; the kernel's one survivor was rerun with
-Ollama allowed after the run; no unit test of the other repository
-runs a mutated file). Of the 78:
+96, and the other 78 survived each repository's whole unit set: with
+the Ollama-gated tests for the run's, judges', analysis's and writers'
+56; with Ollama refused for the other 22, whose files no Ollama-gated
+test loads but the kernel's, and the kernel's survivor that is not
+equivalent was rerun after the run with Ollama and Neo4j (218 gated
+tests passed, none skipped, with and without it). No unit test of the
+other repository runs a mutated file. Of the 78:
 - 4 are equivalent;
-- 18 now fail a test (Cerebrum `a42ae1b`, AIOS
-  `159ad7b`), each checked against its mutant: every one
-  that, re-run on the recorded inputs, changes a reported number or
-  outcome (clause (a) accepting the interval [0, 0]: written strictly,
-  every outcome at 210 and 240 reads NOT SUPPORTED, since every
-  recorded H = 0 comparison had b = c = 0; the exact lower bound; the
-  reported tables; three measures; the driver's rule at 240 reading
-  each judge's own labels), and every one that would let a judge window
-  spend without the user's yes, beyond it, or on a wrong stated bound;
-- 56 hold in the code, but no test pins them, and this file claims no
-  more; none changes a recorded result. They are listed in
-  `EXTERNAL_BENCHMARK.md`. Killing tests for 43 of them are written and
-  checked in the archive; none was added, since none changes a
-  reported number or guards a judge window's spending.
+- 19 now fail a test (Cerebrum `a42ae1b` and `0681068`, AIOS
+  `159ad7b`; 13 tests, 8 of them new), each checked against its
+  mutant: every one that, replayed on the recorded cells and labels
+  with no judge call, silently changes a reported number or outcome
+  (clause (a) accepting the interval [0, 0]: written strictly, both
+  looks read NOT SUPPORTED, since every recorded H = 0
+  kernel-versus-replicated comparison had b = c = 0; the label key,
+  without which the analysis finds no label and every rule reads NOT
+  SUPPORTED on n = 0; the exact lower bound; the reported tables;
+  three measures; the driver's rule at 240 reading each judge's own
+  labels), and every one that would let a judge window spend without
+  the user's yes, beyond it, or on a wrong stated bound;
+- 55 hold in the code, but no test pins them, and this file claims no
+  more. None changed a recorded result (every recorded run ran the
+  unmutated code), and none, replayed with no judge call, changes a
+  reported number; had one run instead, some would have failed
+  loudly, some changed fields no analysis reads, and three changed a
+  judge's labels with FC12 passing. They are listed in
+  `EXTERNAL_BENCHMARK.md`. Killing tests for 42 of them are written
+  and checked in the archive; none was added, since none meets either
+  criterion above.
 
-Beside them: six of the converter's rules are pinned only by the
+Beside them: a fact-check of the record (four read-only agents, after
+the run) corrected it in place and found the label key, the 19th
+survivor to get a test; the rule does not refuse a comparison with no
+labelled question (a label file whose keys match no trial gives n = 0
+and NOT SUPPORTED without an error; not fixed: the recorded files match
+every trial). Six of the converter's rules are pinned only by the
 derived file's digest test, which skips without the source (CI does
 not fetch it); the functional check, re-run against today's manifest,
 fails FC2 (the derived file was re-versioned after it ran; the
 archived manifest reproduces the recorded pass); known issue 67, found
 by the kernel's owner. CI's AIOS unit set (`scripts/ci/unit_job.sh`)
 did not include `tests/modules/llm/test_served_model.py`; it does now.
-The mutants, results, logs and proposed tests are in
-`repo-artifacts/AIOS/mutation21/`.
+The mutants, results, logs, proposed tests, reruns and the fact-check
+are in `repo-artifacts/AIOS/mutation21/` (`ERRATA.md` corrects its
+README).
 
-**Suites** at the end (AIOS `159ad7b`, Cerebrum `a42ae1b`, each through
+**Suites** at the end (AIOS `159ad7b`, Cerebrum `0681068`, each through
 `scripts/ci/unit_job.sh` under the network guard, whose logs stayed
 empty; Ollama and Neo4j local, so the service-gated tests ran): AIOS
 1,308 passed, 19 skipped (live-kernel and CI-only end-to-end tests);
-Cerebrum 1,879 passed, 6 skipped (live-kernel), 5 xfailed (1,871 at
-`506ca7d`, so the mutation run's 8 new tests; its other new checks are
-in existing tests).
+Cerebrum 1,880 passed, 6 skipped (live-kernel), 5 xfailed (1,871 at
+`506ca7d`, so 9 more: the 8 new tests and one new case of an existing
+one).
+
+**Close-out** (2026-12-11): Cerebrum CI green on `0681068` (run
+48908884448: the unit job and the five backend jobs, with AIOS pinned
+at `a75b497`; the AIOS commits after it change docs only); records
+backed up after the extension's two archives and the mutation archive
+(`3c0fbbe6…`, `21c86f7b…`, `1f0e7b05…`); tag `neurips-subtask-21` on
+both repositories' final commits, pushed with `neurips-subtask-21-code`.
 
 ### Subtask 22
 
@@ -6531,11 +6554,15 @@ These fail on `workshop-postrun` too and are not caused by later work.
     `litellm.exceptions.NotFound`, which LiteLLM 1.83.0 does not have.
     An exception that none of the earlier branches classifies (auth,
     rate limit, bad request, timeout, connection, API error) therefore
-    comes back as an `LLMResponse` with status code 500 whose error is
-    "Unhandled exception: module 'litellm.exceptions' has no attribute
-    'NotFound'", not a classified error. Found by Subtask 21's mutation
-    run (the kernel's owner);
-    no recorded LongMemEval failure carries it. Not fixed.
+    comes back as an `LLMResponse` whose error is "Unhandled exception:
+    module 'litellm.exceptions' has no attribute 'NotFound'" instead
+    of the handler's own "LLM Error with model '<name>': An unexpected
+    error occurred." The status code is 500 either way, and a real
+    not-found never reaches the branch: LiteLLM's `NotFoundError` is
+    an `openai.APIError`, which the branch before takes (502). Found by
+    Subtask 21's mutation run (the kernel's owner; corrected by its
+    fact-check); no recorded LongMemEval failure carries it. Not
+    fixed.
 
 ## Fixed
 
