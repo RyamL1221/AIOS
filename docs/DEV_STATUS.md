@@ -5175,6 +5175,47 @@ analysis stand.
   66). Skeptic checks ran for 13 findings before the usage limit and
   confirmed all 13; the rest were checked against the files by hand.
 
+**Mutation run** (rule 6, once, on the final code: Cerebrum `506ca7d`,
+AIOS `2a72144`; `EXTERNAL_BENCHMARK.md`, "Rule 6's review", "Mutation
+run"). Eight module owners wrote 174 mutants; the module tests killed
+96, and the other 78 survived each repository's whole unit set (with
+the Ollama-gated tests; the kernel's one survivor was rerun with
+Ollama allowed after the run; no unit test of the other repository
+runs a mutated file). Of the 78:
+- 4 are equivalent;
+- 18 now fail a test (Cerebrum `a42ae1b`, AIOS
+  `159ad7b`), each checked against its mutant: every one
+  that, re-run on the recorded inputs, changes a reported number or
+  outcome (clause (a) accepting the interval [0, 0]: written strictly,
+  every outcome at 210 and 240 reads NOT SUPPORTED, since every
+  recorded H = 0 comparison had b = c = 0; the exact lower bound; the
+  reported tables; three measures; the driver's rule at 240 reading
+  each judge's own labels), and every one that would let a judge window
+  spend without the user's yes, beyond it, or on a wrong stated bound;
+- 56 hold in the code, but no test pins them, and this file claims no
+  more; none changes a recorded result. They are listed in
+  `EXTERNAL_BENCHMARK.md`. Killing tests for 43 of them are written and
+  checked in the archive; none was added, since none changes a
+  reported number or guards a judge window's spending.
+
+Beside them: six of the converter's rules are pinned only by the
+derived file's digest test, which skips without the source (CI does
+not fetch it); the functional check, re-run against today's manifest,
+fails FC2 (the derived file was re-versioned after it ran; the
+archived manifest reproduces the recorded pass); known issue 67, found
+by the kernel's owner. CI's AIOS unit set (`scripts/ci/unit_job.sh`)
+did not include `tests/modules/llm/test_served_model.py`; it does now.
+The mutants, results, logs and proposed tests are in
+`repo-artifacts/AIOS/mutation21/`.
+
+**Suites** at the end (AIOS `159ad7b`, Cerebrum `a42ae1b`, each through
+`scripts/ci/unit_job.sh` under the network guard, whose logs stayed
+empty; Ollama and Neo4j local, so the service-gated tests ran): AIOS
+1,308 passed, 19 skipped (live-kernel and CI-only end-to-end tests);
+Cerebrum 1,879 passed, 6 skipped (live-kernel), 5 xfailed (1,871 at
+`506ca7d`, so the mutation run's 8 new tests; its other new checks are
+in existing tests).
+
 ### Subtask 22
 
 The second runtime: the pipeline library's shared memory layer on
@@ -6485,6 +6526,16 @@ These fail on `workshop-postrun` too and are not caused by later work.
     results files record one digest. Not fixed:
     this design is not run again (240 is the dataset's ceiling). Fix
     these before any reuse.
+67. The kernel's `LLMAdapter._handle_completion_error`
+    (`aios/llm_core/adapter.py`, since 2025-04-27) names
+    `litellm.exceptions.NotFound`, which LiteLLM 1.83.0 does not have.
+    An exception that none of the earlier branches classifies (auth,
+    rate limit, bad request, timeout, connection, API error) therefore
+    comes back as an `LLMResponse` with status code 500 whose error is
+    "Unhandled exception: module 'litellm.exceptions' has no attribute
+    'NotFound'", not a classified error. Found by Subtask 21's mutation
+    run (the kernel's owner);
+    no recorded LongMemEval failure carries it. Not fixed.
 
 ## Fixed
 
