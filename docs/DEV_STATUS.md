@@ -84,6 +84,7 @@ do not describe this branch.
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
+| 20c | The full grid's redesign (`FULL_GRID.md`, "The design") | Step 1, the document, written 2026-12-12; the options and step 2 (an extractor test) wait for the user |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
 | 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Done: two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Tag `neurips-subtask-21` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
@@ -4338,6 +4339,25 @@ false.
   (known issue 35's `test_kernel_shared_delta_is_zero` passed this
   time).
 
+### Subtask 20c
+
+**Step 1, the redesign of the full grid** (2026-12-12, document only:
+`FULL_GRID.md`, "The design"). No model, kernel, judge or paid call ran;
+the numbers are recomputed from recorded results, and public prices and
+retirement dates were read on the web. Recommended, not decided: option
+(c), 170 cells, about $1,130 and 10.8 days, against the 455 cells,
+$12,580 and 58.9 days sized in Subtask 20. Step 2, a test of a cheaper
+extractor (ceiling $144), waits for the user's yes.
+- Azure retires gpt-4o `2024-11-20` on 2027-04-14 and gpt-5.4 on
+  2027-09-02 (Microsoft's schedule, dated 2026-11-18).
+- The cost records apply no cached-input discount. Mem0's extraction
+  repeats one 7,606-token prompt, so up to $193 of the $574.12 may not
+  have been billed. Only the invoice tells.
+- Rule 6: one review (17 findings) and one verify pass (8 in the changed
+  text, 3 of them errors). Those last fixes were checked by the author,
+  not by a third pass. Scripts and outputs:
+  `repo-artifacts/AIOS/s20c_design/`.
+
 ### Subtask 20d
 
 Two parts (the user, 2026-12-04). Part A: the work moves off iCloud
@@ -5238,6 +5258,13 @@ at `a75b497`; the AIOS commits after it change docs only); records
 backed up after the extension's two archives and the mutation archive
 (`3c0fbbe6…`, `21c86f7b…`, `1f0e7b05…`); tag `neurips-subtask-21` on
 both repositories' final commits, pushed with `neurips-subtask-21-code`.
+
+**Accepted** (the user, 2026-12-12). Rulings: the calibration's
+`no_memory` cell is not run again (the scored run's accuracy without
+memory, 0.048 over 210 awake questions, makes the failing case not
+credible; the sleep stays disclosed); the 55 survivors stay unpinned;
+C2.9's wording in `PAPER_NOTES.md` stands; known issues 66 and 67 stay
+unfixed.
 
 ### Subtask 22
 
