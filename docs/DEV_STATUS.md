@@ -4378,7 +4378,7 @@ probe, `private_value_rows` in a shared row).
   `--backend-priced-as`; `metrics.task_values_in_block`; `amem_notes`
   and `served_models` per trial; the `extractor` block of every results
   file; `extractor_test.py` (cells, cost statement, order, rule).
-- AIOS: `set_memory_mode.py --backend-llm`,
+- AIOS: `set_memory_mode.py --backend-llm PROVIDER/MODEL[@API_VERSION]`,
   `scripts/run_extractor_test.sh` (a window; exit 3 without
   `EXTRACTOR_SPEND_APPROVED=<window>`) and
   `scripts/extractor_dry_run.sh` (CI's container, the stub server, the
@@ -4396,6 +4396,18 @@ probe, `private_value_rows` in a shared row).
   venv records no served model, so the first paid cell would have been
   unreadable (the driver now checks the copy first); the stub could not
   answer a v1 writer through the kernel.
+- **What the review found** (rule 6; 5 errors, 11 imprecisions, all
+  fixed or stated):
+  - Graphiti's and A-MEM's calls to a gpt-5 model would have gone out as
+    `json_schema` at API version 2024-02-15-preview, which Azure is
+    reported to refuse: the candidates now pin 2024-10-21
+    (`memory.backend_llm.api_version`), and a check of one user per
+    backend opens their window. What Azure answers is still unseen.
+  - `DRY_RUN` could reach a paid model without an approval.
+  - A trial the extractor failed left a cell undecided and open to a
+    second draw: it now counts as the extractor's loss.
+  - A relaunch after any commit would have bought finished cells again.
+  - A stub test pinned the old answer, so the AIOS suite was red.
 
 ### Subtask 20d
 

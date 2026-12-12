@@ -111,6 +111,10 @@ memory:
   backend_llm:
     provider: "azure_openai"
     model: "gpt-4o"
+    # An optional api_version: "..." here sends this LLM's calls at an
+    # Azure API version of its own (absent: AZURE_API_VERSION, as every
+    # other Azure call). Graphiti and A-MEM need 2024-08-01-preview or
+    # later with a gpt-5 model (scripts/set_memory_mode.py --backend-llm).
     # Fixed decoding for Mem0's own extraction, as for the assistant and
     # writers (Subtask 10; 0.1 with no seed before). Azure treats the
     # seed as best effort.

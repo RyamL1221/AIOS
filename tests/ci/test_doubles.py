@@ -677,10 +677,10 @@ def test_a_writers_schema_request_is_answered_from_its_input():
                                                           "n": 0}
     assert scripted.reply([{"role": "user", "content": "[1]"}],
                           listed) == "{}"
-    # Not JSON, or no schema: as before.
+    # Not JSON: an empty object. (No schema, as the kernel asks:
+    # test_a_v1_writer_through_the_kernel_gets_its_fields.)
     plain = [{"role": "user", "content": "hello"}]
     assert scripted.reply(plain, schema) == "{}"
-    assert scripted.reply(messages, "json") == "{}"
 
 
 def test_backend_langgraph_selects_its_marked_tests(tmp_path):

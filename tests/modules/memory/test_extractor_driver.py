@@ -9,6 +9,7 @@ the exit statuses the test sets.
 """
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ DRIVER = ROOT / "scripts" / "run_extractor_test.sh"
 KERNEL = """#!/bin/bash
 echo "$*" >> "$CALLS"
 if [ "$2" = pytest ]; then exit "${SIM_STALE_SDK:-0}"; fi
+if [ "$1" = -c ]; then exec "$SIM_PYTHON" "$@"; fi  # is the guard loaded?
 if [ "$1" = "-m" ]; then
     [ -n "${SIM_KERNEL_LINE:-}" ] && echo "$SIM_KERNEL_LINE"
     exec sleep 600
@@ -31,15 +33,28 @@ fi
 exit 0
 """
 
-# The Cerebrum venv's python: the rule module, and the harness, which
-# writes its cell unless $SIM_HARNESS_EXIT says otherwise.
+# The Cerebrum venv's python: the rule module, whose ``state`` of a cell
+# is what its results file holds, and the harness, which writes
+# $SIM_CELL there (default "complete").
 HARNESS = """#!/bin/bash
 echo "$*" >> "$CALLS"
 if [ "$2" = benchmarks.shared_memory.extractor_test ]; then
     case "$3" in
-        cost) echo "COST STATEMENT $5"; exit 0 ;;
+        cost) echo "COST STATEMENT $*"; exit 0 ;;
         gate) exit "${SIM_GATE:-0}" ;;
-        window) echo "azure_openai/gpt-5.4-nano 10.0 azure/gpt-5.4-nano" ;;
+        window) model=azure_openai/gpt-5.4-nano@2024-10-21
+                for word in "$@"; do
+                    case "$word" in "$WINDOW"=*) model=${word#*=} ;; esac
+                done
+                echo "$model 10.0 azure/gpt-5.4-nano" ;;
+        commits) [ -z "${SIM_COMMITS:-}" ] || echo "$SIM_COMMITS" ;;
+        state) while [ $# -gt 0 ]; do
+                   [ "$1" = --root ] && root=$2
+                   [ "$1" = --cell ] && cell=$2
+                   shift
+               done
+               file="$root/$WINDOW/$cell/results_kernel_shared.json"
+               if [ -e "$file" ]; then cat "$file"; else echo absent; fi ;;
         cells) echo "v2_mem0 v2 mem0 90 1 -"
                echo "v2_graphiti_v5 v2 graphiti 90 1 profile_agent=V5"
                echo "v1_mem0 v1 mem0 90 1 -" ;;
@@ -52,10 +67,14 @@ while [ $# -gt 0 ]; do
     [ "$1" = --output ] && out=$2
     shift
 done
-mkdir -p "$out" && echo "${SIM_CELL:-done}" > "$out/results_kernel_shared.json"
+mkdir -p "$out" && echo "${SIM_CELL:-complete}" > "$out/results_kernel_shared.json"
 [ "${SIM_HARNESS_EXIT:-0}" = 4 ] && echo "STOPPED AT THE CEILING: {}"
 exit "${SIM_HARNESS_EXIT:-0}"
 """
+
+
+GUARD = {"AIOS_NETWORK_GUARD": "1",
+         "PYTHONPATH": str(ROOT / "tests" / "ci" / "guard")}
 
 
 def launch(tmp_path, **env):
@@ -70,13 +89,16 @@ def launch(tmp_path, **env):
     calls.write_text("")
     clean = {k: v for k, v in os.environ.items() if k not in (
         "EXTRACTOR_SPEND_APPROVED", "DRY_RUN", "EXTRACTORS", "USERS",
-        "CEILING", "AIOS_NETWORK_GUARD")}
+        "CEILING", "AIOS_NETWORK_GUARD", "KERNEL_SESSIONS", "RERUN",
+        "PYTHONPATH", "OUTROOT")}
+    launch.count = getattr(launch, "count", 0) + 1
     done = subprocess.run(
         ["bash", str(DRIVER)], cwd=aios, capture_output=True, text=True,
         timeout=120, env={
             **clean, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
-            "CALLS": str(calls), "WINDOW": "nano", "RUN_PREFIX": "t1",
-            "OUTROOT": "results/x", **env})
+            "CALLS": str(calls), "WINDOW": "nano",
+            "SIM_PYTHON": sys.executable,
+            "RUN_PREFIX": f"t{launch.count}", **env})
     assert (aios / "aios" / "config" / "config.yaml").read_text() == \
         "memory: {}\n"
     return done, calls.read_text().splitlines()
@@ -90,7 +112,12 @@ def kernels(calls):
     return [c for c in calls if "uvicorn" in c]
 
 
-@pytest.mark.parametrize("approved", [None, "mini", "1", "yes"])
+def window_dir(tmp_path, window="nano"):
+    return (tmp_path / "Cerebrum" / "results" / "extractor_s20c" / window)
+
+
+@pytest.mark.parametrize("approved", [None, "mini", "1", "yes", "nano:",
+                                      "nano:all", "nano:-5", "mini:10"])
 def test_no_call_is_made_without_the_users_yes_for_this_window(tmp_path,
                                                                approved):
     """The statement is printed and the driver stops; a yes for another
@@ -98,7 +125,8 @@ def test_no_call_is_made_without_the_users_yes_for_this_window(tmp_path,
     done, calls = launch(tmp_path, **(
         {"EXTRACTOR_SPEND_APPROVED": approved} if approved else {}))
     assert done.returncode == 3, done.stdout + done.stderr
-    assert "COST STATEMENT nano" in done.stdout
+    assert "COST STATEMENT" in done.stdout
+    assert "--window nano" in done.stdout
     assert "NOT APPROVED" in done.stdout
     assert not harness_calls(calls) and not kernels(calls)
 
@@ -117,7 +145,8 @@ def test_the_approved_window_runs_every_cell(tmp_path):
     assert len(ran) == len(kernels(calls)) == 3
     for call in ran:
         for flag in ("--first-user 90", "--method kernel_shared",
-                     "--extractor azure_openai/gpt-5.4-nano", "--no-judge",
+                     "--extractor azure_openai/gpt-5.4-nano@2024-10-21",
+                     "--no-judge",
                      "--backend-ceiling 10.0", "--kernel-sessions on",
                      "--assistant-model qwen2.5:7b:ollama"):
             assert flag in call, (flag, call)
@@ -137,11 +166,11 @@ def test_each_cells_kernel_has_its_benchmarks_settings(tmp_path):
     v2_mode = ("--kernel-memory on --extract off --recency session "
                "--barrier-timeout-ms 60000 --k 30 --budget 300 "
                "--supersession exclude --write-quota off --ablate none "
-               "--backend-llm azure_openai/gpt-5.4-nano")
+               "--backend-llm azure_openai/gpt-5.4-nano@2024-10-21")
     v1_mode = ("--kernel-memory on --extract on --recency off "
                "--barrier-timeout-ms 60000 --k 10 --budget 2000 "
                "--supersession off --write-quota off --ablate none "
-               "--backend-llm azure_openai/gpt-5.4-nano")
+               "--backend-llm azure_openai/gpt-5.4-nano@2024-10-21")
     assert [m.split("--provider ")[1] for m in modes] == [
         f"mem0 {v2_mode}", f"graphiti {v2_mode}", f"mem0 {v1_mode}"]
 
@@ -173,6 +202,89 @@ def test_the_ceiling_stops_the_window(tmp_path):
                          SIM_HARNESS_EXIT="4")
     assert done.returncode == 4 and "stop and ask" in done.stdout
     assert len(harness_calls(calls)) == 1
+    # The same yes does not go on, nor does one for no more.
+    for approved in ("nano", "nano:10"):
+        done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED=approved)
+        assert done.returncode == 4 and "ask the user" in done.stdout
+        assert not harness_calls(calls)
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano:15",
+                         RERUN="v2_mem0")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "--ceiling 15" in done.stdout
+    assert all("--backend-ceiling 15 " in c for c in harness_calls(calls))
+
+
+def test_a_cell_stopped_at_a_failed_trial_is_read_then_looked_at(tmp_path):
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                         SIM_HARNESS_EXIT="5", SIM_CELL="failed trials: 90")
+    assert done.returncode == 7
+    assert "UNREADABLE v2_mem0: failed trials: 90" in done.stdout
+    assert [c for c in calls if "extractor_test absolute" in c]
+    assert len(harness_calls(calls)) == 1
+
+
+def test_a_second_draw_is_the_users_word(tmp_path):
+    """A relaunch never runs again a cell that has results."""
+    launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+           SIM_CELL="failed trials: 90")
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 7 and "RERUN=v2_mem0" in done.stdout
+    assert not harness_calls(calls)
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                         RERUN="v2_mem0")
+    assert done.returncode == 0 and len(harness_calls(calls)) == 3
+    (aside,) = (window_dir(tmp_path) / "set_aside").glob("v2_mem0_*")
+    assert "failed trials" in (
+        aside / "results_kernel_shared.json").read_text()
+
+
+def test_a_run_prefix_is_used_once(tmp_path):
+    """Under an old prefix the store's tombstones would hide a forget
+    that does not work (known issue 36)."""
+    launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano", RUN_PREFIX="same",
+           SIM_HARNESS_EXIT="1")
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                         RUN_PREFIX="same")
+    assert done.returncode == 1 and "used by an earlier" in done.stderr
+    assert not harness_calls(calls)
+
+
+def test_the_ledgers_directory_is_fixed(tmp_path):
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                         OUTROOT="results/other")
+    assert done.returncode == 1 and "start the ledger anew" in done.stderr
+    assert not harness_calls(calls)
+
+
+def test_the_test_runs_in_kernel_sessions_only(tmp_path):
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                         KERNEL_SESSIONS="off")
+    assert done.returncode == 1 and not harness_calls(calls)
+
+
+def test_changed_code_is_refused_not_paid_for_again(tmp_path):
+    """Cells of two code versions are not comparable; a commit that
+    touches only documents is no change. Either way no finished cell is
+    bought twice."""
+    launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    git = tmp_path / "bin" / "git"
+    for changed, code in (("docs", 0), ("benchmarks", 1), ("aios", 1)):
+        v2.executable(git, f"""#!/bin/bash
+echo "git $*" >> "$CALLS"
+case "$*" in
+    *rev-parse*) echo head ;;
+    *"diff --quiet ran"*" {changed} "*) exit 1 ;;
+esac
+""")
+        done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
+                             SIM_COMMITS="ranH ranK")
+        assert done.returncode == code, (changed, done.stdout, done.stderr)
+        assert not harness_calls(calls)
+    compared = [c for c in calls if "diff --quiet ran" in c]
+    assert any("diff --quiet ranH HEAD -- cerebrum benchmarks" in c
+               for c in compared)
+    assert any("diff --quiet ranK HEAD -- aios runtime" in c
+               for c in compared)
 
 
 def test_a_broken_line_outranks_the_ceiling(tmp_path):
@@ -190,35 +302,45 @@ def test_a_failed_harness_stops_the_window(tmp_path):
     assert len(harness_calls(calls)) == 1
 
 
-def test_a_rate_limited_cell_is_set_aside_not_read(tmp_path):
-    """A call Azure refused for its rate lost a write the model never
+@pytest.mark.parametrize("line", [
+    "litellm.RateLimitError: 429", "Error code: 400 - {'error': ...}",
+    "litellm.Timeout: the read timed out",
+    "litellm.APIConnectionError: Connection reset"])
+def test_a_cell_with_provider_errors_is_set_aside_not_read(tmp_path, line):
+    """A call Azure refused or dropped lost a write the model never
     saw."""
     done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano",
-                         SIM_KERNEL_LINE="litellm.RateLimitError: 429")
+                         SIM_KERNEL_LINE=line)
     assert done.returncode == 8, done.stdout
     assert not [c for c in calls if "extractor_test absolute" in c]
-    window = tmp_path / "Cerebrum" / "results" / "x" / "nano"
+    window = window_dir(tmp_path)
     assert not (window / "v2_mem0").exists()
     assert len(list((window / "set_aside").glob("v2_mem0_*"))) == 1
 
 
-def test_a_resume_runs_only_the_unfinished_cells(tmp_path):
+def test_a_resume_runs_only_the_cells_without_results(tmp_path):
     launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
-    window = tmp_path / "Cerebrum" / "results" / "x" / "nano"
-    (window / "v1_mem0" / "results_kernel_shared.json").write_text("part")
+    window = window_dir(tmp_path)
+    (window / "v1_mem0" / "results_kernel_shared.json").unlink()
+    (window / "v1_mem0" / "part").write_text("part")
     done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
     assert done.returncode == 0
     (ran,) = harness_calls(calls)
     assert "users_v1" in ran
     (aside,) = (window / "set_aside").glob("v1_mem0_*")
-    assert (aside / "results_kernel_shared.json").read_text() == "part"
+    assert (aside / "part").read_text() == "part"
 
 
 @pytest.mark.parametrize("env, why", [
-    ({"DRY_RUN": "1", "EXTRACTORS": "nano=ollama/s"},
-     "AIOS_NETWORK_GUARD"),
+    ({"DRY_RUN": "1", "EXTRACTORS": "nano=ollama/s"}, "network guard"),
+    # The variable alone loads nothing.
     ({"DRY_RUN": "1", "AIOS_NETWORK_GUARD": "1",
-      "EXTRACTORS": "nano=azure_openai/gpt-4o"}, "not a local model"),
+      "EXTRACTORS": "nano=ollama/s"}, "network guard"),
+    ({"DRY_RUN": "1", **GUARD, "EXTRACTORS": "nano=azure_openai/gpt-4o"},
+     "not a local model"),
+    # Another window's stub does not stand for this one's model.
+    ({"DRY_RUN": "1", **GUARD, "EXTRACTORS": "mini=ollama/s"},
+     "nano's model is azure_openai/gpt-5.4-nano"),
     ({"EXTRACTORS": "nano=ollama/s"}, "DRY_RUN's only"),
     ({"CEILING": "500"}, "DRY_RUN's only"),
     ({"WINDOW": "all"}, "nano, mini or reference")])
@@ -231,12 +353,13 @@ def test_the_dry_runs_way_past_the_approval_reaches_no_paid_model(
 
 def test_the_dry_run_passes_its_models_on(tmp_path):
     done, calls = launch(
-        tmp_path, DRY_RUN="1", AIOS_NETWORK_GUARD="1", USERS="1",
+        tmp_path, DRY_RUN="1", **GUARD, USERS="1",
         EXTRACTORS="nano=ollama/stub-nano mini=ollama/stub-mini",
         CEILING="0.5")
     assert done.returncode == 0, done.stdout + done.stderr
     rule = [c for c in calls if "extractor_test" in c
-            and "extractor_test cost" not in c]
+            and "extractor_test cost" not in c
+            and "extractor_test commits" not in c]
     assert all("--extractor nano=ollama/stub-nano --extractor "
                "mini=ollama/stub-mini --users 1" in c for c in rule)
     assert all("--backend-ceiling 0.5" in c for c in harness_calls(calls))

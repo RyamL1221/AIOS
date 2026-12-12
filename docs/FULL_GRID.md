@@ -80,8 +80,9 @@ The total ceiling stays $144.
   no reference is run for it.
 - **After window (c)** the paired and relative lines decide, as part 2
   has them.
-- **This order changes when the reference is paid for, not the rule.**
-  Before it, the reference was to run whatever the candidates did.
+- **This order changes when the reference is paid for, not the rule**,
+  but for consequence (i) below. Before it, the reference was to run
+  whatever the candidates did.
 - **Two consequences of the order, recorded before any run.** (i) Part 2
   had `private_value_rows` as "no more trials than gpt-4o", and let a
   line of 0 that gpt-4o itself breaks become "no more than gpt-4o".
@@ -89,16 +90,38 @@ The total ceiling stays $144.
   lines: 0 is the line. gpt-4o meets it where that can be read today.
   In the Graphiti stores of the two v2 smokes (Subtasks 16 and 17, H =
   0), no row but a private statement's own carries its value, in 0 of
-  60 kernel and 0 of 60 replicated user-trials; on Mem0, in 0 of 25
-  kernel trials (Subtask 20b). Those are the first 30 users, not the
-  test's. (ii) If nano passes the absolute lines and then fails a
+  60 kernel and 0 of 60 replicated user-trials (the first 30 users,
+  each twice); on Mem0, in 0 of 25 kernel trials (Subtask 20b: five
+  users, each under five conditions). None is one of the test's users.
+  (ii) If nano passes the absolute lines and then fails a
   relative one, window (b) opens after window (c), on the reference
   already paid for.
 - **Read before window (c) is asked for:** the candidate's writes that
   stored no fact, and whether one of them states a fact later revoked.
   Part 2 accepts none of those whatever gpt-4o does, so a candidate
   with one cannot pass. The window's report says so, and the user
-  decides whether a reference is still worth its price.
+  decides whether a reference is still worth its price. It also shows
+  the candidate's own values on every line the reference will decide.
+- **Three settings the review of the tooling forced** (2026-12-12,
+  before any run; the user may overrule them):
+  - *The candidates' Azure API version is 2024-10-21*, their own
+    (`memory.backend_llm.api_version`). Graphiti and A-MEM ask for a
+    JSON schema. At the project's version, 2024-02-15-preview, LiteLLM
+    turns that into a forced tool call for gpt-4o, but sends it as it is
+    for a gpt-5 model, and Azure is reported to refuse it before
+    2024-08-01-preview. gpt-4o keeps the project's version, as in every
+    recorded run. So each extractor is tested as the grid would call it,
+    and the two are not called alike.
+  - *One user (89) on each backend comes first in a candidate's window*,
+    $0.07 with nano, read only for whether the calls work. It decides
+    nothing. Azure's answer to these requests cannot be known offline.
+  - *A trial that fails on the extractor's reply is the extractor's
+    loss*, not a gap: a reply that is no JSON or not the schema's, or
+    v1's write that stored nothing. It counts as one lost write, no
+    value in any block and coverage 0, and is never run again. Part 2
+    did not say. Left open, such a cell could have been drawn again
+    until it lost nothing. A trial that fails for any other reason stops
+    the cell, and the cell runs again only on the user's word.
 
 **4. The gpt-4o retirement date is unconfirmed.** The proposal read
 2027-04-14 on Microsoft's public schedule; the public pages disagree.
@@ -317,20 +340,26 @@ output. Extraction cost with no cached discount, for options (b) and
   - the extractor as a setting: `set_memory_mode.py --backend-llm`,
     checked before a run by `--extractor`, and an `extractor` block in
     every results file, with the models that answered;
-  - the ceiling: `--backend-ceiling` with a ledger of every trial's
-    spend, failed and set-aside trials included. A run stops before a
-    user that could pass it, judging by the cell's dearest user so far,
-    so it can pass the ceiling by less than one user's cost; an unknown
-    spend also stops it;
+  - the ceiling: `--backend-ceiling` with a ledger of each trial's
+    tokens at list prices, failed and set-aside trials included. A run
+    stops before a user that could pass it, judging by the cell's
+    dearest user so far, so it can pass the ceiling by less than one
+    user's cost. Only a yes for a higher ceiling goes on. A spend that
+    cannot be read stops the window. The ledger misses what no record
+    holds: the user in flight when a process dies, a call Azure answered
+    after the client gave up, and one made after a trial's cost read.
+    The invoice decides;
   - the cells, the order and the rule: `extractor_test.py`. The driver:
     `scripts/run_extractor_test.sh`, which makes no call without the
     window's own approval (`EXTRACTOR_SPEND_APPROVED=<window>`).
-- **What decides nothing** (fixed before any run): a cell with a failed
-  trial, a missing user, another extractor, or more than one served
-  model is not read, and the run stops for the user to look. A call
-  Azure refused for its rate sets its cell aside: that is the
-  deployment's limit, not the model's loss. An absolute line broken in a
-  trial that did run still fails the candidate.
+- **What decides nothing** (fixed before any run): a cell with a missing
+  user, a trial that failed on something other than the extractor's
+  reply, another extractor, or more than one served model. The run stops
+  for the user to look. A cell in which Azure refused or dropped a call
+  is set aside unread, its absolute lines too, since a write such a call
+  lost can break one. Otherwise an absolute line broken in a trial that
+  ran fails the candidate, whatever its cell lacks. Two cells are
+  compared only under the same settings, library and inputs.
 - **Reported, not decisive:** rows per write, and strict recency on
   Mem0, which moved for 5 and 10 of 30 users between two gpt-4o runs.
 - **Rule, fixed now:** the cheapest candidate that passes on every
@@ -339,7 +368,7 @@ output. Extraction cost with no cached discount, for options (b) and
   failed candidate is not re-run with another prompt or setting. Every
   v2 line applies to the V5 cells too, per cell. A line of 0 that the
   gpt-4o reference itself breaks becomes "no more than gpt-4o", and is
-  reported. At its ceiling a run stops and asks.
+  reported (superseded: "Decided", 3 (i)). At its ceiling a run stops and asks.
 - **Time:** 11.6 hours per extractor here.
 
 **Cost to approve.** A candidate's ceiling is its cost with three times

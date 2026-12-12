@@ -11,8 +11,12 @@
 #   1. window (a) as the user would first launch it: the cost statement
 #      and the refusal without approval;
 #   2. window (a) on the stub, then windows (b) (refused: nano did not
-#      fail) and (c), then the report;
-#   3. window (a) in a new root with a ceiling of $0.005: the stop.
+#      fail) and (c), then the report; (c) again, which is refused;
+#   3. window (a) in a new root with a ceiling of $0.005: the stop, and
+#      the refusal to go on under the same ceiling.
+# The stub answers on Ollama's API, so it cannot show what Azure does
+# with a request: Cerebrum's tests/agents/test_extractor_additions.py
+# pins what is sent, and a window's check cells show the rest.
 # Output in $CI_OUT (default ci-out/extractor_dry_run).
 set -euo pipefail
 AIOS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,20 +66,26 @@ expect() {  # $1 = exit status, $2 = what, then VAR=value words
 }
 RUN=results/extractor_dry_run
 LOW=results/extractor_dry_run_ceiling
-rm -rf "${CEREBRUM:?}/$RUN" "${CEREBRUM:?}/$LOW"
+rm -rf "${CEREBRUM:?}/$RUN" "${CEREBRUM:?}/$LOW" \
+    "${CEREBRUM:?}/results/extractor_s20c"
 mkdir -p "$CEREBRUM/$RUN" "$CEREBRUM/$LOW"
 STUBS="nano=ollama/stub-nano mini=ollama/stub-mini reference=ollama/stub-reference"
 DRY=(DRY_RUN=1 USERS=2 "EXTRACTORS=$STUBS")
 
-expect 3 "window (a), no approval" WINDOW=nano OUTROOT="$RUN"
+expect 3 "window (a), no approval" WINDOW=nano
 expect 0 "window (a) on the stub" WINDOW=nano OUTROOT="$RUN" \
     RUN_PREFIX=dry1 "${DRY[@]}"
 expect 6 "window (b) while nano has not failed" WINDOW=mini \
     OUTROOT="$RUN" RUN_PREFIX=dry2 "${DRY[@]}"
 expect 0 "window (c) on the stub" WINDOW=reference OUTROOT="$RUN" \
     RUN_PREFIX=dry3 "${DRY[@]}"
+expect 6 "window (c) again: nothing waits for it" WINDOW=reference \
+    OUTROOT="$RUN" RUN_PREFIX=dry5 "${DRY[@]}"
 expect 4 "window (a) with a \$0.005 ceiling" WINDOW=nano OUTROOT="$LOW" \
     RUN_PREFIX=dry4 CEILING=0.005 "${DRY[@]}"
+
+expect 4 "window (a) again under the same ceiling" WINDOW=nano \
+    OUTROOT="$LOW" RUN_PREFIX=dry6 CEILING=0.005 "${DRY[@]}"
 
 cp -R "$CEREBRUM/$RUN" "$OUT/results"
 cp -R "$CEREBRUM/$LOW" "$OUT/results_ceiling"
