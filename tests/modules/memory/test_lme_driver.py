@@ -198,6 +198,12 @@ def test_no_judge_runs_without_the_users_approval(tmp_path):
     assert judge.returncode == 3
     assert not any(" judge --judge" in c
                    for c in calls(aios, "lme_judge"))
+    # Only the value 1 approves (the mutation run).
+    for value in ("0", "no"):
+        refused = launch(aios, "judge", JUDGE_SPEND_APPROVED=value)
+        assert refused.returncode == 3, refused.stdout + refused.stderr
+    assert not any(" judge --judge" in c
+                   for c in calls(aios, "lme_judge"))
 
 
 def test_fc12_states_its_cost_and_needs_approval(tmp_path):
@@ -257,7 +263,8 @@ def test_the_extensions_judge_window_and_the_rule_at_240(tmp_path):
     for judge, rule in zip(("primary", "gpt54", "claude"), rules):
         assert rule.count("results/prior/") == 5  # 4 cells + labels
         assert rule.count("results/sim/") == 6   # 4 cells + labels + out
-        assert f"labels_{judge}.jsonl" in rule
+        # Both windows' labels are this judge's (the mutation run).
+        assert rule.count(f"labels_{judge}.jsonl") == 2
         assert all(f"results_{c}.json" in rule for c in (
             "kernel_h0", "replicated_h0", "kernel_h2", "replicated_h2"))
     agreements = [a for a in analyses if " agreement " in a]

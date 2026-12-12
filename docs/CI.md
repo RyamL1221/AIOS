@@ -134,8 +134,9 @@ server and no Neo4j, through `scripts/ci/unit_job.sh aios|cerebrum`:
 
 - AIOS: `tests/modules/memory`, `tests/modules/syscall`,
   `tests/modules/scheduler`, `tests/modules/llm/test_decoding.py`,
-  `tests/environment`, `tests/ci` (the set DEV_STATUS's test baselines
-  name, with `tests/ci`). With `--orphan-skips`: a test that skips for a
+  `tests/modules/llm/test_served_model.py` (Subtask 21; added to the
+  set at its close), `tests/environment`, `tests/ci` (the set
+  DEV_STATUS's test baselines name, with `tests/ci`). With `--orphan-skips`: a test that skips for a
   missing backend service (Ollama, Neo4j, A-MEM) and belongs to no
   backend fails the job, since no backend job would run it either.
 - Cerebrum: `tests/test_live_kernel_guard.py`, `tests/agents`. Its
