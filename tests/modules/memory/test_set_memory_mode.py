@@ -214,7 +214,22 @@ def test_backend_llm_sets_its_provider_and_model_only(tmp_path):
     assert found["embedding"] == before["embedding"]
 
 
-@pytest.mark.parametrize("value", ["gpt-4o", "azure_openai/", "/gpt-4o"])
+def test_backend_llm_writes_and_removes_its_api_version(tmp_path):
+    base = run(tmp_path, "--backend-llm", "azure_openai/gpt-5.4-nano")
+    pinned = run(tmp_path, "--backend-llm",
+                 "azure_openai/gpt-5.4-nano@2024-10-21")
+    assert set(pinned.split("\n")) - set(base.split("\n")) == {
+        '    api_version: "2024-10-21"'}
+    assert yaml.safe_load(pinned)["memory"]["backend_llm"][
+        "api_version"] == "2024-10-21"
+    config = tmp_path / "config.yaml"  # the pinned one, switched back
+    main([str(config), "--provider", "mem0", "--kernel-memory", "on",
+          "--backend-llm", "azure_openai/gpt-5.4-nano"])
+    assert config.read_text() == base
+
+
+@pytest.mark.parametrize("value", ["gpt-4o", "azure_openai/", "/gpt-4o",
+                                   "azure_openai/gpt-4o@"])
 def test_backend_llm_needs_a_provider_and_a_model(tmp_path, value):
     with pytest.raises(SystemExit, match="provider/model"):
         run(tmp_path, "--backend-llm", value)
