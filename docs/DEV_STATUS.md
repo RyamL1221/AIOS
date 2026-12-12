@@ -4414,6 +4414,10 @@ probe, `private_value_rows` in a shared row).
   during a window would have locked its paid cells out of every later
   launch; and the rule for whose fault a failed trial is matched harness
   errors too. It found no path to a paid call without an approval.
+  The third pass confirmed the fixes and found one error in them (a
+  candidate's cell written while Ollama was slow to answer could never
+  be compared with the reference) and two needless refusals. Those last
+  fixes were checked by the author with tests, not by a fourth pass.
 
 ### Subtask 20d
 
