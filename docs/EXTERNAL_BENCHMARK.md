@@ -2798,3 +2798,126 @@ fix); the property tests accept `history`; the spend-gate comments in
 both repositories name the rule as both documents number it (standing
 rule 7, DEV_STATUS rule 8); the driver's header names `MODE=fc12`. Only
 the first changes behaviour.
+
+**Mutation run** (2026-12-11, once, on the final code: Cerebrum
+`506ca7d`, AIOS `2a72144`, whose code is unchanged since). Eight
+module owners (the converter, the schedule, the run, the judges, the
+analysis, the writers, the kernel's Subtask 21 lines, and the driver
+with `set_memory_mode.py`), each in a worktree of its own, wrote 174
+mutants of rules this document states, and a canary each (all eight
+killed). The module tests killed 96. Each of the other 78 was rerun
+against its repository's whole unit set and survived:
+- the Ollama-gated tests ran on the Cerebrum survivors of the run,
+  judge, analysis and writers modules; the converter's and schedule's
+  owners refused Ollama, and no Ollama-gated test imports either
+  module; the kernel's survivor (M09) was rerun after the run against
+  AIOS's Ollama-gated tests with Ollama allowed (182 passed, as
+  without it); no Ollama-gated test runs the driver or
+  `set_memory_mode.py`;
+- no unit test of the other repository runs a mutated file: AIOS's
+  driver test stubs the harness, no Cerebrum module imports
+  `aios.llm_core`, and no Cerebrum test runs the scripts.
+
+Of the 78:
+- 4 are equivalent: the rule testing SUPPORTED before NOT SUPPORTED
+  (disjoint while the minimum difference is above 0), `complete`'s
+  length test (implied when no trial failed), `sort_keys` on V5's
+  two-key payload (already in order), `served_model`'s default when a
+  reply has no `model` (LiteLLM's replies always have the field).
+- 18 now fail a test (Cerebrum `a42ae1b`, AIOS
+  `159ad7b`), each checked against its mutant: those that,
+  re-run on the recorded inputs, change a reported number or outcome,
+  and those that would let a judge window spend without the user's
+  yes, beyond it, or on a wrong stated bound:
+  - clause (a) accepting the interval [0, 0]: every recorded H = 0
+    comparison had b = c = 0, so with (a) written strictly both looks
+    would read NOT SUPPORTED, 240 under each judge;
+  - the exact interval's lower bound at α/2 (at α each lower bound
+    rises, at 240 the primary's from +0.027 to +0.034);
+  - the reported tables: the Wilson intervals, the
+    difference-in-differences interval, each type's accuracy over its
+    own questions, the per-type differences as kernel minus
+    replicated, the by-evidence split, kernel minus native, the
+    block's token mean, and raw agreement over the answers both judges
+    labelled (over the primary's, 0.95 would read 0.46);
+  - the measures: evidence in the block read from the block's events
+    (466 recorded measures would change), one leaked row a leak
+    (native H = 2's 19 leaks would read 18), a block cut by the cap
+    alone not budget-bound (1,216);
+  - the driver's rule at 240 reading each judge's own labels of both
+    windows;
+  - spending: `lme_judge fc12` refused without approval (the driver
+    relies on its refusal), FC12 calling each kernel judge on its 2
+    items whatever the cell holds, each judge's bound its own, and the
+    driver's gate approving only `JUDGE_SPEND_APPROVED=1`.
+- 56 hold in the code, but no test pins them; none changes a recorded
+  result (each owner checked its own against the archived results).
+  For 43 of them a killing test was written and checked against its
+  mutant (in the archive below); for the writers' 2 and the driver's 11
+  one is only described. None was added:
+  - the converter (2): the source file's missing-file refusal (a
+    missing source still fails, as `FileNotFoundError`); `fetch`'s hash
+    check (a build checks the source again);
+  - the schedule (5): a partial block refused, blocks per role and type,
+    native_leak's private-writer condition, the functional check drawing
+    from scored questions only, the metadata key FC2 reads; each leaves
+    the committed schedule byte-identical, which two golden tests pin;
+  - the run (13): the pre-flight's `block_recency`, the full kernel's
+    ablation switches (the barrier's mutated; of the 11 only visibility
+    is tested), the write quota, a barrier timeout below 60,000 ms,
+    `auto_inject` and the kernel cell's library version;
+    `check_commits` (no test calls it: the tag and dirty-tree
+    refusals); `run_cell`'s schedule-order check (no test runs
+    `run_cell`); an empty block's missing session, `events_repeated` and
+    the 300-word boundary (each, broken, fails recorded questions
+    loudly); a V2 consumer's rewritten id in the listing; the stored
+    digest's reading of row text;
+  - the judges (9): `item_key`'s separator; failed trials left
+    unjudged; their abstention template (no lme_v1 id reaches it); the
+    gpt-5.4 judge's model (FC12 checks only the primary's served model;
+    all 518 gpt-5.4 rows record gpt-5.4); error rows retried on resume;
+    Claude's `max_tokens` (1,024); Claude's text blocks read; an
+    unlabelled answer `None`; FC12's every-reply-parses clause;
+  - the analysis (13): `paired` leaving out a missing second label; (b)
+    requiring a lower bound above 0, (c) strict, (d) at a zero mean;
+    the difference-in-differences' H = 0 sign; the calibration's
+    threshold at exactly g = 0.25; FC2's derived-hash, FC4's k and
+    FC10's kernel-leak checks; the merge's role check on the first file
+    and its `complete`; the sensitivity analysis refusing an unlabelled
+    same-prompt pair; the calibration command's s (broken, it fails);
+  - the writers (2): V5's fact key read from `fact_key` (no producer
+    gives an event a different one); V5's payload bytes (their key
+    order; every V5 row's text would change; the recorded runs ran this
+    code);
+  - the kernel (1): `served_model` on a tool-call reply (no LongMemEval
+    call sends tools);
+  - the driver (11): `set_memory_mode.py`'s one-path-line refusal and
+    its block pattern; `MODE=extension` (no test launches it); decision
+    8's `--recency session`; each cell's own agent stores; `cell_done`'s
+    commits; an unfinished attempt moved, not copied, aside; a kernel
+    cell's stored-turns check; the file the outcome line reads; the
+    refusal of a derived file that fails its hash; an existing
+    `ARCHIVE`.
+
+Beside the survivors:
+- Six of the converter's rules (the shuffle's single generator, the
+  300-word boundary, every evidence turn of a session, the writers'
+  order, the event id's format, an evidence session listed once) are
+  pinned only by the test of the derived file's digest, which skips
+  without the 277 MB source; CI does not fetch it.
+- The functional check, re-run today against the current manifest,
+  fails FC2: commit `57d869e` re-versioned the derived file after the
+  check ran. With the manifest archived beside its cells
+  (`lme_v1_fc1/derived`) it reproduces the recorded pass.
+- The kernel's `_handle_completion_error` (since 2025-04) names
+  `litellm.exceptions.NotFound`, which LiteLLM 1.83.0 lacks: an
+  exception no earlier branch classifies comes back with status code
+  500 and an error naming the missing attribute, not a classified
+  error (DEV_STATUS known issue 67; no recorded failure carries it).
+- The kernel's owner ran two commands before setting
+  `LITELLM_LOCAL_MODEL_COST_MAP`; LiteLLM then fetches its public price
+  list from GitHub on import, so each probably made one
+  unauthenticated request (no key sent, no model called).
+
+The mutants, their results and logs, the proposed tests and the
+reruns are in `repo-artifacts/AIOS/mutation21/`.
