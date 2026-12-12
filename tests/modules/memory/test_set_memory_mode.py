@@ -195,3 +195,26 @@ def test_inhouse_path_sets_only_that_line(tmp_path):
     memory = yaml.safe_load(after)["memory"]
     assert memory["chroma_inhouse"]["path"] == "/tmp/x y/store"
     assert memory["mem0"] == yaml.safe_load(before)["memory"]["mem0"]
+
+
+def test_backend_llm_sets_its_provider_and_model_only(tmp_path):
+    """Subtask 20c: the extractor is a setting a driver can make. The
+    decoding and every other ``model`` or ``provider`` line (the
+    embedder's, the assistant's) stay."""
+    base = run(tmp_path)
+    after = run(tmp_path, "--backend-llm", "azure_openai/gpt-5.4-nano")
+    assert changed_lines(base, after) == ['    model: "gpt-4o"']
+    before, memory = (yaml.safe_load(t)["memory"] for t in (base, after))
+    assert memory["backend_llm"] == {**before["backend_llm"],
+                                     "model": "gpt-5.4-nano"}
+    local = run(tmp_path, "--backend-llm", "ollama/qwen2.5:7b")
+    found = yaml.safe_load(local)["memory"]
+    assert (found["backend_llm"]["provider"],
+            found["backend_llm"]["model"]) == ("ollama", "qwen2.5:7b")
+    assert found["embedding"] == before["embedding"]
+
+
+@pytest.mark.parametrize("value", ["gpt-4o", "azure_openai/", "/gpt-4o"])
+def test_backend_llm_needs_a_provider_and_a_model(tmp_path, value):
+    with pytest.raises(SystemExit, match="provider/model"):
+        run(tmp_path, "--backend-llm", value)

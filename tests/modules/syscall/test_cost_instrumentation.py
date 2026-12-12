@@ -214,6 +214,7 @@ def test_embedding_calls_count_separately_per_trial():
     assert usage.summarize(alice, usage.EMBEDDING) == {
         "calls": 1, "prompt_tokens": 3, "completion_tokens": 0,
         "total_tokens": 3, "models": ["ollama/nomic-embed-text"],
+        "served_models": [],
     }
     assert usage.summarize(alice, usage.BACKEND_EXTRACTION)["calls"] == 0
     assert len(accumulator.take("bob")) == 1
