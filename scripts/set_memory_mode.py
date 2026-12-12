@@ -8,6 +8,7 @@ included).
         [--recency off|time|session] [--barrier-timeout-ms N] [--k N]
         [--budget N] [--supersession off|exclude] [--write-quota on|off]
         [--ablate none | --ablate SWITCH[=VALUE] ...]
+        [--backend-llm PROVIDER/MODEL]
 
 ``--kernel-memory`` sets ``auto_inject`` and ``auto_extract`` together;
 ``--extract`` then sets ``auto_extract`` alone (benchmark v2 kernel runs
@@ -31,6 +32,9 @@ docs/STRESS_DIMENSIONS.md). ``--ablate`` sets the whole
 ``memory.ablate`` block (docs/ABLATION.md): each switch it names to
 its value (a bare switch to its ablated value), every other switch to
 the full kernel's; ``--ablate none`` is the full kernel.
+``--backend-llm`` sets ``memory.backend_llm``'s provider and model, the
+LLM the memory backends extract with (docs/FULL_GRID.md, "The extraction
+model"); its temperature and seed stay.
 
 Run drivers call it between runs, never during one.
 """
@@ -213,6 +217,32 @@ def set_inhouse_path(text: str, path: str) -> str:
     return text
 
 
+def set_backend_llm(text: str, extractor: str) -> str:
+    """Set ``memory.backend_llm``'s ``provider`` and ``model`` from
+    ``provider/model``, each matched exactly once inside the block, its
+    comment kept in its column."""
+    provider, _, model = extractor.partition("/")
+    if not provider or not model:
+        raise SystemExit("--backend-llm must be provider/model")
+    match = re.search(r"^  backend_llm:\n((?:    .*\n|[ \t]*#.*\n)*)", text,
+                      flags=re.M)
+    if match is None:
+        raise SystemExit("expected a memory.backend_llm block")
+    block = match.group(1)
+    for name, value in (("provider", provider), ("model", model)):
+        block, count = re.subn(
+            rf'^(    {name}: )("[^"]*")([ \t]*)(#.*)?$',
+            _keep_column(json.dumps(value)), block, flags=re.M,
+        )
+        if count != 1:
+            raise SystemExit(f"expected one backend_llm.{name} line, got "
+                             f"{count}")
+    text = text[:match.start(1)] + block + text[match.end(1):]
+    found = yaml.safe_load(text)["memory"]["backend_llm"]
+    assert (found["provider"], found["model"]) == (provider, model)
+    return text
+
+
 def _yaml_value(value) -> str:
     if value is None:
         return "null"
@@ -281,6 +311,8 @@ def main(argv=None) -> None:
     parser.add_argument("--write-quota", choices=["on", "off"])
     parser.add_argument("--inhouse-path",
                         help="memory.chroma_inhouse.path (Subtask 21)")
+    parser.add_argument("--backend-llm", metavar="PROVIDER/MODEL",
+                        help="memory.backend_llm (Subtask 20c)")
     parser.add_argument(
         "--ablate", action="append",
         help="'none', or SWITCH[=VALUE], repeatable; switches: "
@@ -305,6 +337,8 @@ def main(argv=None) -> None:
         text = set_ablation(text, ablation_switches(args.ablate))
     if args.inhouse_path:
         text = set_inhouse_path(text, args.inhouse_path)
+    if args.backend_llm:
+        text = set_backend_llm(text, args.backend_llm)
     with open(args.config, "w") as handle:
         handle.write(text)
 

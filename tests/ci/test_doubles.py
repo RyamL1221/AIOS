@@ -103,6 +103,19 @@ def test_amem_analysis_and_declined_evolution():
     assert evolution["should_evolve"] is False
 
 
+def test_a_v1_writer_through_the_kernel_gets_its_fields():
+    """The kernel asks for ``json_object`` with no schema, whatever the
+    writer sent (Subtask 20c's dry run): the writer's JSON input is
+    answered as it is. Other input gets an empty object."""
+    given = {"user_name": "Ana", "preferred_tools": ["vim"]}
+    ask = [{"role": "system", "content": "Extract the profile."}]
+    assert json.loads(scripted.reply(
+        ask + [{"role": "user", "content": json.dumps(given)}],
+        "json")) == given
+    assert scripted.reply(
+        ask + [{"role": "user", "content": "I use vim."}], "json") == "{}"
+
+
 def test_the_assistant_echoes_the_injected_rows():
     reply = scripted.reply([
         {"role": "system", "content": "Memory:\n- I like tea.\n2. Friday"},

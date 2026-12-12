@@ -197,7 +197,15 @@ def reply(messages: List[Dict[str, Any]],
         fields = writer_reply(user, fmt["properties"])
         if fields is not None:
             return json.dumps(fields)
-    if isinstance(fmt, dict) or fmt == "json":
+    if fmt == "json":
+        # A v1 writer through the kernel, which asks for ``json_object``
+        # and no schema: its input, when that is a JSON object.
+        try:
+            given = json.loads(user)
+        except ValueError:
+            given = None
+        return json.dumps(given if isinstance(given, dict) else {})
+    if isinstance(fmt, dict):
         return "{}"
     return assistant_reply(messages)
 
