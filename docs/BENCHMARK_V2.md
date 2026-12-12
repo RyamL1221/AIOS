@@ -1849,3 +1849,36 @@ pick blind to length: 73 and 4). The kinds are tied to slots by
 construction: a rule that knew each slot's role would score 0.47, and
 0.97 knowing the item; one prompt does not show the roles. The grid's
 rule: `FULL_GRID.md`, "The decision items".
+
+## Amendment 11 (2026-12-12, Subtask 20c, before any grid run)
+
+**Amends Amendment 7's "The full grid's sensitivity cell"**, which
+speaks of "the 150-user grid", and the same size wherever this file or
+`FULL_GRID.md` gives it for every scored cell. Amendment 7's text is
+left as written.
+
+**Decided by the user:** the full grid is option (c) of `FULL_GRID.md`,
+"The design". A cell has 150 users only where that option says so. On
+v2:
+
+| Cells | Users |
+|---|---:|
+| Qwen and GPT-4o in-house, three loci, H 0 and 2; `no_memory`, both models; the judged ablations | 150 |
+| Qwen on Mem0, three loci, H 0 and 2; the 18 scored stress cells | 90 |
+| Qwen on Graphiti and A-MEM, and GPT-4o on Mem0, three loci, H 0 and 2; the judge-free ablations; the unscored in-house stress cells | 60 |
+| Stress on Mem0 | 30 |
+
+**Amendment 7's sensitivity cell stays**, native Graphiti at k = 30, at
+60 users, as its k = 10 cell has.
+
+**Why.** At the users' spread on record, the judge-free measures these
+cells carry need 39 to 91 users for the power the design uses; only the
+judged locus gap needs 150 (`FULL_GRID.md`, "The design", part 1).
+
+**What does not change.** The dataset (`users_v2`, 150 users), the
+scoring, the probes, k, the budget, and the rule that a paired
+difference is taken over the users both cells ran. A cell of n < 150
+users takes the first n, and an H = 2 cell needs a schedule balanced
+within them, which is still to be made.
+
+**Given up:** the claims `FULL_GRID.md` lists under "Decided", 1.

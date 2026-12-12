@@ -56,7 +56,9 @@ do not describe this branch.
    yes. Local work (Qwen on Ollama, local embeddings) runs without
    asking. The LongMemEval driver and judge enforce it: they judge
    only with `JUDGE_SPEND_APPROVED=1`, set for a window the user
-   approved, and otherwise state the cost and stop (exit 3).
+   approved, and otherwise state the cost and stop (exit 3). The
+   extractor test's driver does the same per window
+   (`EXTRACTOR_SPEND_APPROVED=<window>`).
 
 ## Subtasks
 
@@ -84,7 +86,7 @@ do not describe this branch.
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
-| 20c | The full grid's redesign (`FULL_GRID.md`, "The design") | Step 1, the document, written 2026-12-12; the options and step 2 (an extractor test) wait for the user |
+| 20c | The full grid's redesign (`FULL_GRID.md`, "The design") | Step 1 accepted 2026-12-12: option (c). Step 2 (the extractor test): its tooling done and dry-run; window (a) waits for the deployments and the user's yes |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
 | 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Done: two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Tag `neurips-subtask-21` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
@@ -4344,12 +4346,13 @@ false.
 **Step 1, the redesign of the full grid** (2026-12-12, document only:
 `FULL_GRID.md`, "The design"). No model, kernel, judge or paid call ran;
 the numbers are recomputed from recorded results, and public prices and
-retirement dates were read on the web. Recommended, not decided: option
-(c), 170 cells, about $1,130 and 10.8 days, against the 455 cells,
-$12,580 and 58.9 days sized in Subtask 20. Step 2, a test of a cheaper
-extractor (ceiling $144), waits for the user's yes.
-- Azure retires gpt-4o `2024-11-20` on 2027-04-14 and gpt-5.4 on
-  2027-09-02 (Microsoft's schedule, dated 2026-11-18).
+retirement dates were read on the web. Recommended, and decided by the
+user the same day: option (c), 170 cells, about $1,130 and 10.8 days,
+against the 455 cells, $12,580 and 58.9 days sized in Subtask 20.
+- **gpt-4o's retirement date on Azure is unconfirmed.** Microsoft's
+  schedule, dated 2026-11-18, gave 2027-04-14 (and 2027-09-02 for
+  gpt-5.4); the public pages disagree. Nothing is planned around a date
+  until the user reports the one shown on the deployment.
 - The cost records apply no cached-input discount. Mem0's extraction
   repeats one 7,606-token prompt, so up to $193 of the $574.12 may not
   have been billed. Only the invoice tells.
@@ -4357,6 +4360,42 @@ extractor (ceiling $144), waits for the user's yes.
   text, 3 of them errors). Those last fixes were checked by the author,
   not by a third pass. Scripts and outputs:
   `repo-artifacts/AIOS/s20c_design/`.
+
+**The rulings** (the user, 2026-12-12; `FULL_GRID.md`, "Decided", with
+the claims (c) gives up): 150 users only where (c) says
+(`BENCHMARK_V2.md`, Amendment 11); the second judge scores every judged
+answer (`METRICS.md`, "Amendment, 2026-12-12"); 18 scored stress cells;
+`budget` and `threshold` judged on Qwen only; `forget_scope` for the
+Graphiti and A-MEM ablations. Step 2 runs in three windows, each on its
+own yes: (a) gpt-5.4-nano, $10; (b) gpt-5.4-mini, $35, only if nano
+failed; (c) the gpt-4o reference, $99, only once a candidate passed
+every absolute line (0 trials each: `revoked_value_rows`, the deletion
+probe, `private_value_rows` in a shared row).
+
+**Step 2's tooling** (2026-12-12; no paid call, no judge):
+- Cerebrum: `run_evaluation.py --first-user`, `--extractor`,
+  `--backend-ledger`, `--backend-ceiling` (exit 4) and
+  `--backend-priced-as`; `metrics.task_values_in_block`; `amem_notes`
+  and `served_models` per trial; the `extractor` block of every results
+  file; `extractor_test.py` (cells, cost statement, order, rule).
+- AIOS: `set_memory_mode.py --backend-llm`,
+  `scripts/run_extractor_test.sh` (a window; exit 3 without
+  `EXTRACTOR_SPEND_APPROVED=<window>`) and
+  `scripts/extractor_dry_run.sh` (CI's container, the stub server, the
+  network guard).
+- **gpt-4o on the private-value line**, read from the stores the two
+  Graphiti smokes left in the local Neo4j (read only): no row but a
+  private statement's own carries its value, 0 of 60 kernel and 0 of 60
+  replicated user-trials. Script and output:
+  `repo-artifacts/AIOS/s20c_step2/`.
+- **A deployment must carry its model's name** (`gpt-5.4-nano`,
+  `gpt-5.4-mini`): LiteLLM looks a model's abilities up by the
+  deployment's name, and Mem0 refuses one it does not know. Checked
+  offline on LiteLLM 1.83.0.
+- What the dry run found, all fixed: a stale SDK copy in the kernel's
+  venv records no served model, so the first paid cell would have been
+  unreadable (the driver now checks the copy first); the stub could not
+  answer a v1 writer through the kernel.
 
 ### Subtask 20d
 

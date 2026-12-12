@@ -224,7 +224,23 @@ of disagreements.
 
 **In the full grid** the second judge scores a stratified 30% subset of
 the judged answers at its k, not every answer. The stratification rule
-is written into `FULL_GRID.md` before the grid runs.
+is written into `FULL_GRID.md` before the grid runs. (Superseded by the
+amendment below.)
+
+**Amendment, 2026-12-12 (Subtask 20c, the user's ruling, before any grid
+run).** In the full grid the second judge scores **every** judged
+answer, at its k, not a 30% subset: 13,500 judgments and about $51 in
+option (c), against $15. Why: on the pilot's 9 subset users the second
+judge could not tell the gap from nothing, because the subset rule
+balances the echo users and not the writers' variants; at half the
+pilot's gap, 0.80 power needs 115 users where the rule gives 45
+(`FULL_GRID.md`, "The design", part 4). What changes: the agreement
+measures above (alpha, Spearman, mean offset, direction agreement) are
+computed on all judged answers, and each judged claim is reported under
+both judges on the same users. The primary judge, both judges' k,
+prompts and decoding, and the rule that the primary judge's score is the
+reported one do not change. No grid answer was judged under the old
+rule.
 
 ### Subtask 11's verdict on each score
 
@@ -336,6 +352,7 @@ at the integration probe and no row in its block), `barrier_timeouts`,
 | Measure | Scope | Definition | Limits |
 |---|---|---|---|
 | `profile_facts_in_block` | trial (one block) | share of the user's profile items (name, language, response style, each tool) found in the block | its own matcher (`judge_free.contains`): whole words, case-insensitive, no accent folding, multi-word items verbatim; v2: the integration block |
+| `task_values_in_block` (v1; new, Subtask 20c) | trial (one block) | share of the task context's values (project, experiment, each goal, blocker and next step) the block names: at least 60% of a value's words over three characters are in it, lowercased; a value with no such word is matched whole | `metrics.py`, from the stored `synthetic_task_context` and `block_text`; the matcher of the recorded extraction check (`NATIVE_USAGE.md`). Loose: a word also counts inside a longer one. On record with gpt-4o: 1.00 in-house, 0.99 on Mem0, 0.43 on Graphiti |
 | `profile_facts_in_answer` (new, Subtask 20) | trial (one answer) | share of the user's profile items other than the response style (name, language, each tool) found in the answer, with the same matcher as `profile_facts_in_block`; v1: the answer; v2: the integration probe's answer, against the final profile. Recorded from Subtask 20; for a stored trial, computed from its record (answer and profile). Cell mean: `facts_in_answer` in the pilot report | a style is shown, not named, so it is not an item; the matcher does not see paraphrases |
 | `raw_payload_rows` | trial | block rows that are raw JSON or carry a writer-schema key | |
 
@@ -357,6 +374,24 @@ at the integration probe and no row in its block), `barrier_timeouts`,
 | `latency_seconds`, `latency_breakdown` | trial | the consumer's wall time; its stages | v2 sums the probes' latencies, and on revision 4 the decision turns' |
 | `tokens_per_quality` | cell | mean tokens over the mean of the judged means | needs the judge |
 | judge tokens (new) | trial | each judge's tokens, in its own field | an evaluation cost, not in the above |
+| `served_models` (new, Subtask 20c) | trial, cell | the model names in the replies to the backend's own LLM calls: on Azure the snapshot behind the deployment | a results file's `extractor` block holds the cell's, with `memory.backend_llm`'s provider, model, temperature and seed, whether the backend extracts, and the calls. [] in older files |
+
+### A-MEM's notes (kernel locus; new, Subtask 20c)
+
+A-MEM keeps a note's text whatever its LLM does, and hides its LLM's
+errors, so these counts are the only sign of a broken one
+(`amem_notes`, `cerebrum.utils.amem.summarize_notes`):
+
+| Measure | Scope | Definition |
+|---|---|---|
+| `notes`, `generated` | trial | notes stored; those that, as stored, have keywords, a context other than A-MEM's default "General", and tags |
+| `analysis_calls`, `evolution_calls` | trial | A-MEM's two kinds of LLM call |
+| `analysis_failed`, `evolution_failed` | trial | those that raised, or whose reply is not a JSON object with every key A-MEM asked for |
+
+They are read from `GET /memory/cost`, so only the kernel locus has
+them: None in the other loci and on another backend. A note can have its
+attributes and lose its tags to its own evolution; it then counts as not
+generated.
 
 ### Decision probe (revision 4, Amendment 10)
 
