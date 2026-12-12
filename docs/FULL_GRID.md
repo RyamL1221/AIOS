@@ -1,8 +1,9 @@
 # The full grid
 
 Subtask 23 runs the final evaluation, the full grid: every scored cell
-at 150 users (`BENCHMARK_V2.md`, Amendment 7). This file holds what
-is decided before then, and the design proposed for it (Subtask 20c).
+at the users option (c) gives it ("Decided" below; `BENCHMARK_V2.md`,
+Amendment 11). This file holds what is decided before then, and the
+design the decision came from (Subtask 20c).
 It is not the grid's pre-registration: Subtask 23 writes the cell
 list, the rules and the analyses before any grid run, and fills in the
 sections marked open.
@@ -11,9 +12,9 @@ Started 2026-11-16 (Subtask 18 housekeeping).
 
 **No grid cell has started, and none starts yet** (the user,
 2026-11-25). Two things come first:
-- the grid's size and budget, which are not decided ("The design" below
-  proposes them; "Size and cost" is the earlier estimate it starts
-  from);
+- the grid's size and budget, decided on 2026-12-12 but for the
+  extractor ("The design" below; "Size and cost" is the earlier
+  estimate it starts from);
 - Subtask 20b, the guarantee fixes (`GUARANTEES.md`): no grid cell runs
   on a kernel whose claimed properties are false. Its fixes change the
   library's `PIPELINE_VERSION`, so every earlier result is on the
@@ -21,15 +22,92 @@ Started 2026-11-16 (Subtask 18 housekeeping).
 
 ## The design (Subtask 20c, step 1, 2026-12-12)
 
-A proposal, for the user to decide. It replaces nothing until then:
-"Cells decided so far", "Size and cost" and "The two judges" below stand
-as written, and where this section would change one of them it says so.
+Written as a proposal and decided the same day: "Decided", next, holds
+the rulings. Parts 1 to 6 are the proposal as the user read it, except
+where they say otherwise. Where they or the rulings change "Cells
+decided so far", "Size and cost" or "The two judges" below, the rulings
+hold.
 Every number comes from recorded results, recomputed from the trial
 files or quoted with its source; no model, kernel or judge ran. The
 public prices and retirement dates were read on the web. The scripts
 and their output are in `repo-artifacts/AIOS/s20c_design/`.
 
-**In short.**
+### Decided (the user, 2026-12-12)
+
+**1. Option (c)** (part 3) is the full grid: 170 cells, 16,950
+user-trials, about $1,130 and 10.8 days, or $1,280 and 12.4 days with
+the re-run allowance. The paper gives up these claims:
+- 150 users for every scored cell: only the cells part 3 (c) lists at
+  150 have them;
+- stress results on Mem0 beyond concurrency and a wrong-user writer,
+  and those two at 30 users; stress results on Graphiti and A-MEM;
+- judged scores for agent count, for GPT-4o under stress, and for
+  stress on Mem0: 18 of the 60 stress cells are judged, Qwen's
+  in-house ones at N = 6;
+- the judged effect of the token budget and of the threshold on GPT-4o:
+  Qwen only;
+- v2 results for Llama, and for GPT-4o on Graphiti and A-MEM; v1
+  results for Llama beyond in-house, and for GPT-4o on Graphiti;
+- the H = 1 level on Graphiti, and H = 1 on v2;
+- v1's judged gap on A-MEM at the grid's commit;
+- latency under load.
+
+**2. The decided rules this changes are changed:**
+- users: 150 only where (c) says (`BENCHMARK_V2.md`, Amendment 11,
+  which amends Amendment 7);
+- the second judge scores every judged answer, not a 30% subset
+  (`METRICS.md`, "Amendment, 2026-12-12"). "The second judge's subset"
+  below is kept as the record of the earlier rule;
+- the scored stress runs are the 18 that (c) lists;
+- the `budget` and `threshold` ablations are judged on Qwen only;
+- the confirmatory ablation of Graphiti and of A-MEM is `forget_scope`.
+
+**3. Step 2 runs, in three windows.** Each is approved apart, by the
+user's yes for that window, after its cost statement. A ceiling is not
+an approval.
+
+| Window | Extractor | Ceiling | Runs when |
+|---|---|---:|---|
+| (a) | gpt-5.4-nano | $10 | first |
+| (b) | gpt-5.4-mini | $35 | nano failed |
+| (c) | gpt-4o, the reference | $99 | a candidate passed every absolute line |
+
+The total ceiling stays $144.
+- **The absolute lines** need no reference: `revoked_value_rows`, the
+  deletion probe, and `private_value_rows` in a shared row, each 0
+  trials in every cell the line names. They are read after each cell.
+  A candidate that breaks one has failed: its window stops there, and
+  no reference is run for it.
+- **After window (c)** the paired and relative lines decide, as part 2
+  has them.
+- **This order changes when the reference is paid for, not the rule.**
+  Before it, the reference was to run whatever the candidates did.
+- **Two consequences of the order, recorded before any run.** (i) Part 2
+  had `private_value_rows` as "no more trials than gpt-4o", and let a
+  line of 0 that gpt-4o itself breaks become "no more than gpt-4o".
+  With no reference yet, neither can save a candidate on these three
+  lines: 0 is the line. gpt-4o meets it where that can be read today.
+  In the Graphiti stores of the two v2 smokes (Subtasks 16 and 17, H =
+  0), no row but a private statement's own carries its value, in 0 of
+  60 kernel and 0 of 60 replicated user-trials; on Mem0, in 0 of 25
+  kernel trials (Subtask 20b). Those are the first 30 users, not the
+  test's. (ii) If nano passes the absolute lines and then fails a
+  relative one, window (b) opens after window (c), on the reference
+  already paid for.
+- **Read before window (c) is asked for:** the candidate's writes that
+  stored no fact, and whether one of them states a fact later revoked.
+  Part 2 accepts none of those whatever gpt-4o does, so a candidate
+  with one cannot pass. The window's report says so, and the user
+  decides whether a reference is still worth its price.
+
+**4. The gpt-4o retirement date is unconfirmed.** The proposal read
+2027-04-14 on Microsoft's public schedule; the public pages disagree.
+The date that counts is the one shown on the deployment itself, which
+the user will report. Until then nothing here is planned around it:
+where the parts below name 2027-04-14 they quote that page, and the
+order of the grid's cells does not depend on it.
+
+**In short** (the proposal).
 - **Recommended: option (c)**, 170 cells and 16,950 user-trials: about
   $1,130 and 10.8 days on this laptop (about 8 to 15 at its fastest and
   slowest recorded speeds), or $1,280 and 12.4 days with a 15% allowance
@@ -40,10 +118,11 @@ and their output are in `repo-artifacts/AIOS/s20c_design/`.
   gpt-4o kept, extraction is $927 of (c)'s $1,130. A cheaper model
   would save at most about $850, and needs a deployment this project's
   config does not have.
-- **There is a deadline.** Azure retires gpt-4o `2024-11-20`, this
-  project's GPT-4o assistant and its extractor, on **2027-04-14**. No
-  cell that uses it can be run or repeated on Azure after that day. The
-  primary judge, gpt-5.4, follows on 2027-09-02.
+- **There may be a deadline.** Microsoft's public schedule retires
+  gpt-4o `2024-11-20`, this project's GPT-4o assistant and its
+  extractor, on 2027-04-14 (**unconfirmed**: "Decided", 4). After its
+  retirement no cell that uses it can be run or repeated on Azure. The
+  same page gives 2027-09-02 for the primary judge, gpt-5.4.
 
 ### 1. Power
 
@@ -170,7 +249,7 @@ caching less than expected exist. Only the invoice settles it.
 output. Extraction cost with no cached discount, for options (b) and
 (c), against $418 and $927 with gpt-4o.
 
-| Model | Price | (b) | (c) | Azure retires it | Risk |
+| Model | Price | (b) | (c) | Retired, by the public page (unconfirmed) | Risk |
 |---|---|---:|---:|---|---|
 | gpt-4o (now) | 2.50 / 1.25 / 10 | $418 | $927 | 2027-04-14 | known: on Mem0, 0 of 2,136 writes lost in the four 30-user smoke cells of the kernel and replicated loci, and no revoked row kept; on Graphiti, 3 of 720 lost in a check, all in replicated at H = 2 (`BENCHMARK_V2.md`, Amendment 5); on Mem0, one vague sentence lost in 7 of 16 writes at N = 12 and 1 of 6 under concurrency (known issue 53) |
 | **gpt-5.4-nano** | 0.20 / 0.02 / 1.25 | $36 | $78 | 2027-09-21 | never tried here; the smallest of the family, so known issue 59 first |
@@ -212,7 +291,8 @@ output. Extraction cost with no cached discount, for options (b) and
 - **Users:** indices 90 to 149 (90 to 119 for V5). Option (c) uses none
   of them on an extracting v2 backend, so the model is not chosen on the
   users that test it (its v1 cells do use them). 60 users are about
-  1,068 writes a v2 cell.
+  1,068 writes a v2 cell (the first 30 users' rate; these 60 have
+  1,042, and one fact each that is revoked).
 - **Measures, all judge-free.** The candidate passes a backend only if
   every line that names it holds:
 
@@ -223,13 +303,34 @@ output. Extraction cost with no cached discount, for options (b) and
 | `revoked_value_rows` | all | 0 trials | gpt-4o: 0 in every kernel cell since Amendment 4. A true rate of 5% passes 60 users 5% of the time |
 | Deletion probe with the revoked value in its block | all | 0 | the same guarantee, seen by the consumer |
 | Recall, recency and contradiction: the expected value in the block | all | at most 3 more users without it than gpt-4o, per type | a true loss of 2% passes 97%, of 10% passes 14% |
-| `private_value_rows` in a shared row | Mem0, Graphiti | no more trials than gpt-4o | the extractor can copy a private value into a row others may read, and the kernel cannot stop that. Graphiti may do it with gpt-4o too (`GUARANTEES.md`, G3) |
+| `private_value_rows` in a shared row | Mem0, Graphiti | 0 trials ("no more trials than gpt-4o" until the ruling: "Decided", 3) | the extractor can copy a private value into a row others may read, and the kernel cannot stop that (`GUARANTEES.md`, G3). gpt-4o: 0 of 120 Graphiti and 0 of 25 Mem0 user-trials |
 | v1 profile coverage: `profile_facts_in_block`, paired with gpt-4o | Mem0, Graphiti | the 95% interval's lower end above −0.10 | the judged Profile score rests on it. On Graphiti an equal extractor fails 3% of the time |
 | v1 task coverage: the share of the task context's values in the block, by the recorded extraction check's matcher | Mem0, Graphiti | the same | the judged Task and Integration scores rest on it, and Qwen's larger loss was there. On Graphiti an equal extractor fails 8% of the time |
 | Notes with keywords, context and tags generated; failed analysis and evolution calls | A-MEM | no worse than gpt-4o by more than 2% of notes | A-MEM stores the text whatever its model does and hides its model's errors, so no line above would see a broken one |
 
-- **To add before the test:** a way to run a range of users (the harness
-  takes only the first N), the task coverage, and the A-MEM count.
+- **Added for the test** (2026-12-12; Cerebrum
+  `benchmarks/shared_memory/`, each with tests that failed without it):
+  - a range of users: `run_evaluation.py --first-user 90 --trials 60`,
+    recorded as `run_settings.users`;
+  - v1's task coverage, `task_values_in_block`, and A-MEM's notes and
+    failed calls, `amem_notes` (`METRICS.md`);
+  - the extractor as a setting: `set_memory_mode.py --backend-llm`,
+    checked before a run by `--extractor`, and an `extractor` block in
+    every results file, with the models that answered;
+  - the ceiling: `--backend-ceiling` with a ledger of every trial's
+    spend, failed and set-aside trials included. A run stops before a
+    user that could pass it, judging by the cell's dearest user so far,
+    so it can pass the ceiling by less than one user's cost; an unknown
+    spend also stops it;
+  - the cells, the order and the rule: `extractor_test.py`. The driver:
+    `scripts/run_extractor_test.sh`, which makes no call without the
+    window's own approval (`EXTRACTOR_SPEND_APPROVED=<window>`).
+- **What decides nothing** (fixed before any run): a cell with a failed
+  trial, a missing user, another extractor, or more than one served
+  model is not read, and the run stops for the user to look. A call
+  Azure refused for its rate sets its cell aside: that is the
+  deployment's limit, not the model's loss. An absolute line broken in a
+  trial that did run still fails the candidate.
 - **Reported, not decisive:** rows per write, and strict recency on
   Mem0, which moved for 5 and 10 of 30 users between two gpt-4o runs.
 - **Rule, fixed now:** the cheapest candidate that passes on every
@@ -253,8 +354,8 @@ the recorded output tokens, rounded up; gpt-4o's is 15% over.
 
 **Whether it is worth it.** For option (c), passing saves $849 (nano) or
 $636 (mini), against a test of $93 to $120 and one or two days. The
-other gain is time: a nano or mini extractor can still be called
-during a summer review, when gpt-4o cannot. The cost is a second
+other gain may be time, if gpt-4o retires before a review asks for a
+re-run ("Decided", 4). The cost is a second
 change at once. The grid's extracting cells would no longer match any
 earlier run's extractor.
 
@@ -381,8 +482,9 @@ that ran the same condition, on the same users.
 schedule exists (Cerebrum `e04e472`).
 
 **Order**, so that a stop leaves a whole result: v1 first, then (b)'s
-other cells, then the rest of (c). All GPT-4o and gpt-4o extraction
-cells before 2027-04-14. No cell is judged until the last has run.
+other cells, then the rest of (c). No cell is judged until the last has
+run. (The proposal also put every gpt-4o cell before 2027-04-14; that
+date is unconfirmed and the order does not use it.)
 
 ### 4. The judges
 
@@ -478,7 +580,7 @@ Each is a refusal or a record, with a test.
 | of which judges | $131 | nothing |
 | Wall time | 10.8 days, about 8 to 15; 12.4 with re-runs | about 190 of the 255 cell hours are a local 7B or 8B model generating, which a GPU shortens. The other 65 are GPT-4o's cells, Azure extraction, the stores and the harness, which only running cells in parallel shortens. The gain is not measured |
 | Risk | one laptop, on power, lid open and otherwise unused for two weeks | removes it, and the sleep, shared-server and battery failures met in Subtasks 15 and 21 |
-| Deadline | every gpt-4o cell done before 2027-04-14, and any re-judging before 2027-09-02 | leaves time for a full re-run before that date |
+| Deadline | gpt-4o's retirement date on Azure is not confirmed ("Decided", 4) | leaves more time for a full re-run, whatever the date |
 | Scope | Qwen on 112 cells, GPT-4o on 52, Llama on 6 in v1 in-house | Llama and a larger local model on v2, at no API cost in-house |
 | Condition | | all compared cells on one kind of machine; the cluster's address admitted by the Azure resource; Ollama or an equal server |
 
@@ -503,17 +605,23 @@ Each is a refusal or a record, with a test.
 
 ### Needed from the user
 
-1. The option: (a), (b) or (c).
-2. Whether step 2 runs, at a ceiling of $144; or gpt-4o stays.
-3. From the Azure portal, for step 2: the list of deployments (model,
-   version, type); whether gpt-5.4-nano and gpt-5.4-mini can be
-   deployed; and the rate limit of each.
+Decided on 2026-12-12: items 1, 2 and 6. Still needed:
+
+1. ~~The option~~: (c).
+2. ~~Whether step 2 runs~~: it does, one window at a time.
+3. From the Azure portal, before window (a): whether gpt-5.4-nano and
+   gpt-5.4-mini are deployed, under what deployment names, and the rate
+   limit of each. The names should equal the model names
+   (`gpt-5.4-nano`, `gpt-5.4-mini`): LiteLLM looks a model's abilities
+   up by the deployment's name, and Mem0 refuses one it does not know.
 4. From Azure Cost Management: the gpt-4o charge for November, split
    into input, cached input and output. That tells what extraction
    really costs.
-5. The paper's deadline, and whether cells may have to be repeated
-   after 2027-04-14.
-6. Leave to change the decided rules that (b) or (c) changes:
+5. The retirement date shown on the gpt-4o deployment itself, the
+   paper's deadline, and whether cells may have to be repeated after
+   that date.
+6. ~~Leave to change the decided rules~~: given ("Decided", 2). They
+   were:
    - 150 users for every scored cell;
    - the second judge's 30% subset;
    - scored runs for the stress dimensions: (b) judges none, (c) 18 of
@@ -543,11 +651,15 @@ and two aggregators,
   native k is the grid's to add.
 - **The stress dimensions of Subtask 18** (`STRESS_DIMENSIONS.md`):
   agent count, concurrency and the faulty agent run judge-free in
-  Subtask 18; their scored runs wait for the grid.
+  Subtask 18; their scored runs wait for the grid. Since 2026-12-12
+  ("Decided"): 18 scored cells, Qwen in-house at N = 6 (the reference,
+  concurrency and the four faults, in three loci), 90 users.
 - **The ablations of Subtask 19** (`ABLATION.md`): Graphiti and A-MEM
   each get one confirmatory ablation in the grid; the formatting and
   budget rows (`block_format`, `block_order`, `budget`, `threshold`),
-  which need the judge, are scored there.
+  which need the judge, are scored there. Since 2026-12-12
+  ("Decided"): `budget` and `threshold` on Qwen only; the Graphiti and
+  A-MEM ablation is `forget_scope: writer`.
 - **Every kernel cell runs in kernel sessions** (the user, 2026-11-30;
   `GUARANTEES.md`, G6). Session binding holds only for requests that
   carry a token, so every kernel trial of the grid, v1 and v2, runs in
@@ -590,9 +702,10 @@ and two aggregators,
   it, each decision accuracy is also reported with the correct letters
   evened out ("The decision items").
 
-Open: the full cell list (loci, backends, models, H, the stress
-levels), the users per cell, the run order and the cost; the switch of
-each confirmatory ablation.
+Decided on 2026-12-12: the cell list, the users per cell and the switch
+of each confirmatory ablation (option (c), part 3 of "The design").
+Open: the extractor (step 2), the run order beyond part 3's, and
+Subtask 23's pre-registration.
 
 ## The judge window
 
@@ -1322,7 +1435,9 @@ judged once by each judge that scores it. (At k > 1 an answer would be
 judged k times in the window, its score the median, every repeat
 recorded.)
 
-**The second judge's subset**, fixed before the grid runs. The second
+**The second judge's subset** (superseded on 2026-12-12: the second
+judge scores every judged answer, "Decided", 2; the rule is kept as it
+was written). Fixed before the grid runs. The second
 judge scores 30% of the judged answers, at its k, chosen by user, so
 the same users are in the subset in every cell and every paired
 difference of the grid (kernel − other, H2 − H0) also exists on the
