@@ -374,7 +374,7 @@ at the integration probe and no row in its block), `barrier_timeouts`,
 | `latency_seconds`, `latency_breakdown` | trial | the consumer's wall time; its stages | v2 sums the probes' latencies, and on revision 4 the decision turns' |
 | `tokens_per_quality` | cell | mean tokens over the mean of the judged means | needs the judge |
 | judge tokens (new) | trial | each judge's tokens, in its own field | an evaluation cost, not in the above |
-| `served_models` (new, Subtask 20c) | trial, cell | the model names in the replies to the backend's own LLM calls: on Azure the snapshot behind the deployment | a results file's `extractor` block holds the cell's, with `memory.backend_llm`'s provider, model, temperature and seed, whether the backend extracts, and the calls. [] in older files |
+| `served_models` (new, Subtask 20c) | trial, cell | the model names in the replies to the backend's own LLM calls: on Azure the snapshot behind the deployment | a results file's `extractor` block holds the cell's, with `memory.backend_llm`'s provider, model, temperature, seed and API version, whether the backend extracts, and the calls. [] in older files |
 
 ### A-MEM's notes (kernel locus; new, Subtask 20c)
 

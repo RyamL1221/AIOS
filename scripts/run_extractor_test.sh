@@ -29,11 +29,12 @@
 #   exit 8  when the provider refused or dropped a call: that cell is
 #           set aside unread, since such a call is not the model's loss.
 # Resumable: a complete cell is skipped, whatever was committed since;
-# one a crash left without results, or exit 8 set aside, runs whole
-# again. A cell whose results cannot be read runs again only when the
-# user says so, RERUN=<cell>: a second draw must not be the driver's
-# choice. A launch is refused when the code the earlier cells ran on has
-# changed. What any cell spent stays in the ledger, so OUTROOT is the one
+# one a crash left without results runs whole again. A cell whose results
+# cannot be read, or that exit 8 set aside, runs again, and is paid for
+# again, only when the user says so, RERUN=<cell>: a second draw must not
+# be the driver's choice. The window stops, and a launch is refused, when
+# the code the cells run on, config.yaml or the local model server has
+# changed since the test's first cell. What any cell spent stays in the ledger, so OUTROOT is the one
 # directory of the three windows, results/extractor_s20c, under Cerebrum;
 # RUN_PREFIX is new for every launch (known issue 36).
 #
@@ -70,6 +71,8 @@ OUTROOT="${OUTROOT:-$RESULTS}"
 ROOT="$CEREBRUM/$OUTROOT"
 OPTIONS=()
 if [ "$DRY_RUN" = 1 ]; then
+    [ "$OUTROOT" != "$RESULTS" ] || {
+        echo "DRY_RUN needs an OUTROOT of its own" >&2; exit 1; }
     "$AIOS/.venv/bin/python" -c 'import sys, socket
 guard = sys.modules.get("sitecustomize")
 sys.exit(0 if getattr(guard, "_installed", False) else 1)' || {
@@ -121,7 +124,8 @@ if [ -s "$STOPPED" ] && ! python3 -c 'import sys
 sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2]) else 1)' \
         "$WINDOW_CEILING" "$(tail -1 "$STOPPED")"; then
     echo "stopped at its ceiling of \$$(tail -1 "$STOPPED"): ask the user" \
-         "for a higher one (EXTRACTOR_SPEND_APPROVED=$WINDOW:<dollars>)"
+         "for a higher one (EXTRACTOR_SPEND_APPROVED=$WINDOW:<dollars>), and" \
+         "for the cell it cut, which is bought again whole (RERUN=<cell>)"
     exit 4
 fi
 [ -n "${RUN_PREFIX:-}" ] || {
@@ -149,31 +153,63 @@ clean() {  # $1 = repo: prints HEAD, or fails on tracked changes
 HARNESS_COMMIT=$(clean "$CEREBRUM") || exit 1
 KERNEL_COMMIT=$(clean "$AIOS") || exit 1
 echo "$(date) Cerebrum $HARNESS_COMMIT AIOS $KERNEL_COMMIT"
-same_code() {  # $1 = repo, $2 = commit an earlier cell ran at, paths
-    local repo=$1 commit=$2
-    shift 2
-    git -C "$repo" diff --quiet "$commit" HEAD -- "$@"
+# What the cells run on, per repo. Documents, tests, the LongMemEval
+# cells and the rule itself (extractor_test.py) are not in it.
+CEREBRUM_CODE=(cerebrum benchmarks/shared_memory requirements-lock.txt
+    ':(exclude)benchmarks/shared_memory/extractor_test.py'
+    ':(exclude)benchmarks/shared_memory/lme_*'
+    ':(exclude)benchmarks/shared_memory/*.md')
+AIOS_CODE=(aios runtime scripts/set_memory_mode.py requirements-lock.txt
+    ':(exclude)aios/config/config.yaml.example')
+same_code() {  # $1, $2 = a harness and a kernel commit; the working
+    # trees' code against them (a document may change during a run)
+    [ "$DRY_RUN" = 1 ] && return 0
+    git -C "$CEREBRUM" diff --quiet "$1" -- "${CEREBRUM_CODE[@]}" \
+        && git -C "$AIOS" diff --quiet "$2" -- "${AIOS_CODE[@]}"
 }
-if [ "$DRY_RUN" != 1 ]; then
+# $ROOT/ran_at: the commits of every cell that ran, in any window.
+if [ -s "$ROOT/ran_at" ]; then
     while read -r harness kernel <&3; do
-        [ -n "$harness" ] || continue
-        same_code "$CEREBRUM" "$harness" cerebrum benchmarks \
-            requirements-lock.txt \
-            ':(exclude)benchmarks/shared_memory/extractor_test.py' \
-            && same_code "$AIOS" "$kernel" aios runtime \
-                scripts/set_memory_mode.py requirements-lock.txt || {
+        same_code "$harness" "$kernel" || {
             echo "the code changed since a cell ran ($harness, $kernel):" \
                  "its cells and new ones are not comparable. Ask." >&2
             exit 1; }
-    done 3<<< "$(rule commits --root "$OUTROOT")"
+    done 3< <(sort -u "$ROOT/ran_at")
 fi
+frozen() {  # $1 = name, $2 = value: as at the test's first cell
+    local file="$ROOT/$1"
+    if [ ! -e "$file" ]; then
+        mkdir -p "$ROOT"; echo "$2" > "$file"
+    elif [ "$(cat "$file")" != "$2" ]; then
+        echo "$1 changed since the test's first cell: new cells could not" \
+             "be compared with those. Ask." >&2
+        exit 1
+    fi
+}
+server() {  # the local model server: its version, the models' digests
+    curl -s -m 5 localhost:11434/api/version
+    echo
+    curl -s -m 5 localhost:11434/api/tags | python3 -c 'import json, sys
+try:
+    tags = json.load(sys.stdin)["models"]
+except ValueError:
+    tags = []
+for m in sorted(tags, key=lambda m: m["name"]):
+    if m["name"] in ("qwen2.5:7b", "nomic-embed-text:latest"):
+        print(m["name"], m["digest"])'
+}
+frozen config_sha256 "$(shasum -a 256 < "$CONFIG" 2>/dev/null \
+    || sha256sum < "$CONFIG")"
+frozen model_server "$(server)"
 LEDGER="$ROOT/$WINDOW/spend.jsonl"
 LOGS="$ROOT/$WINDOW/logs"
 mkdir -p "$LOGS"
 LEDGER="$(cd "$(dirname "$LEDGER")" && pwd)/spend.jsonl"
 echo "$RUN_PREFIX" >> "$ROOT/$WINDOW/launches"
 
-PROVIDER_ERRORS='RateLimitError|Error code: [45][0-9][0-9]|APIConnectionError|APITimeoutError|litellm\.Timeout|InternalServerError|ServiceUnavailableError|AuthenticationError|PermissionDeniedError|BadRequestError|NotFoundError'
+# A call that failed: any error LiteLLM raises (Azure's 403 and 500 are
+# litellm.APIError), or the OpenAI client's own.
+PROVIDER_ERRORS='litellm\.([A-Za-z]+Error|Timeout)|AzureException|Error code: [45][0-9][0-9]|RateLimitError|BadGatewayError|APIConnectionError|APITimeoutError|InternalServerError|ServiceUnavailableError|AuthenticationError|PermissionDeniedError|BadRequestError|NotFoundError|UnprocessableEntityError'
 KERNEL=""
 SAVED="$(mktemp)"
 cp "$CONFIG" "$SAVED"
@@ -220,6 +256,8 @@ start_kernel() {  # $1 = cell
 }
 
 state_of() {  # $1 = cell: absent, complete, or why it cannot be read
+    [ -e "$ROOT/$WINDOW/$1/not_again" ] && {
+        echo "set aside: provider errors, or the code changed"; return 0; }
     rule state --window "$WINDOW" --root "$OUTROOT" --cell "$1" \
         ${OPTIONS[@]+"${OPTIONS[@]}"}
 }
@@ -228,6 +266,11 @@ set_aside() {  # $1 = cell: never overwritten, never read again
     mkdir -p "$(dirname "$to")"
     mv "$ROOT/$WINDOW/$1" "$to"
     echo "$(date) set aside $1: $2"
+}
+
+mark() {  # $1 = cell: set aside, and not to run again by itself
+    mkdir -p "$ROOT/$WINDOW/$1"
+    : > "$ROOT/$WINDOW/$1/not_again"
 }
 
 run_cell() {  # name benchmark provider first users variant
@@ -246,6 +289,7 @@ run_cell() {  # name benchmark provider first users variant
     esac
     local writers=(--heterogeneity 0)
     [ "$variant" = - ] || writers=(--variants "$variant")
+    echo "$HARNESS_COMMIT $KERNEL_COMMIT" >> "$ROOT/ran_at"
     cp "$SAVED" "$CONFIG"
     mode "$benchmark" "$provider" || exit 1
     start_kernel "$name"
@@ -265,6 +309,10 @@ run_cell() {  # name benchmark provider first users variant
         --output "$OUTROOT/$WINDOW/$name" > "$LOGS/$name.log" 2>&1)
     local status=$?
     stop_kernel
+    same_code "$HARNESS_COMMIT" "$KERNEL_COMMIT" || {
+        [ -e "$ROOT/$WINDOW/$name" ] && set_aside "$name" "code changed"
+        mark "$name"
+        echo "$(date) CODE CHANGED during $name: it is not read"; exit 1; }
     # None of these is in any recorded kernel log of the four backends'
     # smokes. A write such a call lost can also break an absolute line,
     # so the cell is not read at all.
@@ -272,15 +320,22 @@ run_cell() {  # name benchmark provider first users variant
     refused=$(cat "$KLOG" "$LOGS/$name.log" | grep -cE "$PROVIDER_ERRORS")
     if [ "$refused" -gt 0 ]; then
         [ -e "$ROOT/$WINDOW/$name" ] && set_aside "$name" "provider errors"
+        mark "$name"
         echo "$(date) PROVIDER ERRORS in $name: $refused lines"
         cat "$KLOG" "$LOGS/$name.log" | grep -E "$PROVIDER_ERRORS" \
             | cut -c1-300 | sort | uniq -c | sort -rn | head -3
+        echo "it runs again, and is paid for again, on RERUN=$name"
         exit 8
     fi
     if [ "$status" -eq 4 ]; then
         grep "STOPPED AT THE CEILING" "$LOGS/$name.log"
-        echo "$(date) CEILING in $name: stop and ask"
-        echo "$WINDOW_CEILING" >> "$STOPPED"
+        if grep -q '"unknown_spend": true' "$LOGS/$name.log"; then
+            echo "$(date) UNKNOWN SPEND in $name: find it out and write it" \
+                 "into $LEDGER"
+        else
+            echo "$(date) CEILING in $name: stop and ask"
+            echo "$WINDOW_CEILING" >> "$STOPPED"
+        fi
     elif [ "$status" -eq 5 ]; then
         grep "STOPPED AT A FAILED TRIAL" "$LOGS/$name.log"
     elif [ "$status" -ne 0 ]; then
