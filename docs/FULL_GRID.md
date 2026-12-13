@@ -695,6 +695,42 @@ and two aggregators,
 [inference.net](https://inference.net/content/azure-openai-pricing-explained/) and
 [pricepertoken.com](https://pricepertoken.com/endpoints/azure).
 
+## Build order (Subtask 23a, 2026-12-12)
+
+What option (c) needs before a grid cell can start, in the order it is
+built, each with the test that proves it. It merges "Still missing
+before (c) can start" and part 5's running conditions. Free: no Azure or
+Anthropic call and no judge. No grid cell starts in Subtask 23a.
+
+**One driver, not five.** (c)'s 170 cells run through one new driver,
+AIOS `scripts/run_grid.py`, from one cell list, Cerebrum
+`benchmarks/shared_memory/grid.py`. The v1, v2, stress and ablation
+drivers each fix a dataset, a user count or a set of models; teaching
+each of them (c)'s would leave five resume rules and five sets of known
+issue 66 to keep right. They stay as they are for what they ran. v1's
+driver alone also learns the 150-user schedule, as ruled.
+
+| # | Item | Proved by |
+|---|---|---|
+| 1 | **v2's H = 2 schedule**: 150 users, the pilot's 30-user design drawn again for each block of 30 and shuffled only within it | each block of 30, so each of the first 30, 60 and 90 users too, has every variant 3 times in each slot and 6 V2 or V4 consumers; the committed file is what the code generates |
+| 2 | **v1's 150-user schedule** in the v1 driver and the grid's v1 cells | the driver passes `users_v1` with its schedule, never `pilot_v1`'s; the harness refuses a schedule of another dataset |
+| 3 | **The native k switch**: `--native-k`, native locus only | native consumers search with it and the results record it; refused elsewhere; the default sends what it sent |
+| 4 | **The cell list**: 170 cells as data (block, model, locus, backend, users, H, condition, judged or not, the cell it is compared with), in the decided order | the counts, users, hours and dollars are the decided table's, per row and in all; every compared cell exists and covers its partner's users; each cell's command line is accepted by the harness's own parser and constructor |
+| 5 | **Cost and time statement**, per block and in total, before any cell; the measured spend beside it | it reproduces $1,130 and 258 h; the ledger counts the assistant, the writers and the backend, and a spend that cannot be read is booked at the cell's expected rate, marked, never at $0 |
+| 6 | **The harness records what a trial ran under**: the power source, the lid and any sleep, per trial; the assistant's served model | a clock that stops in sleep against one that does not, with a faked sleep; a reply's served model reaches the results |
+| 7 | **The host checks**: power, lid, disk, the local model server's version, digests, loaded models, batch size, reloads, other clients | each refusal on a faked host, and the parser on excerpts of this laptop's own server log, the 2026-12-09 eviction among them |
+| 8 | **The prompt cache**: every local model is unloaded at a cell's start, then loaded; the restores inside the cell are counted | the calls made, and the count on a log excerpt |
+| 9 | **The driver**: the order, one kernel per cell, resume, the approval gate, never a judge | in a tree of stubs: a finished cell is not run again; a paid cell does not start without the user's yes; no command it can build holds a judge |
+| 10 | **Known issue 66, not repeated** | a cell whose log check fails is moved aside, not left complete; a complete cell is accepted only for its own role, user list, settings and commits; a digest that differs from the first cell's refuses; stopping the driver stops the harness and the kernel |
+| 11 | **The judge window**: one pass over every judged answer after the last cell, interleaved, the anchors at both ends, 24 hours, both judges, behind an approval gate of its own | on scripted judges: the order, the resume, a window that passes its bound is refused; no judge is called without the yes; every row's served model is checked |
+| 12 | **The analysis** of each rule Subtask 23 will register: the paired tests, the variant-adjusted analysis under a name of its own, the judge-free measures, the second judge on every judged answer, the decision items with the letter and length cues | known answers on synthetic cells; a comparison with no labelled item, or fewer than scheduled, raises and names the missing trials |
+| 13 | **The dry run**: all 170 cells on the stub, two users each; then one real local cell | its output |
+
+**The length cue.** DEV_STATUS (Subtask 20, "The grid's letter rule")
+states it as proposed for Subtask 23: in a model's `no_memory` cell, the
+share of picks that are the shortest statement, beside its letters.
+Built so, as a reading that decides nothing.
+
 ## Cells decided so far
 
 - **Native k = 30 on Graphiti**, beside its k = 10 cell, to measure how
