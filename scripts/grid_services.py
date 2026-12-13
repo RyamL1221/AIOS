@@ -254,14 +254,14 @@ def start_neo4j(processes: Processes, folder: Path, work: Path,
     found = {"NEO4J_URI": f"bolt://127.0.0.1:{port}", "NEO4J_USER": "neo4j",
              "NEO4J_PASSWORD": password}
     try:
-        wait_for(lambda: _cypher(found), process, "Neo4j",
+        wait_for(lambda: _bolt(found), process, "Neo4j",
                  folder / "neo4j.log", 300)
     finally:
         env_file.unlink(missing_ok=True)
     return found
 
 
-def _cypher(env: Dict[str, str]) -> bool:
+def _bolt(env: Dict[str, str]) -> bool:
     from neo4j import GraphDatabase
     from neo4j.exceptions import DriverError, Neo4jError
 
@@ -269,7 +269,8 @@ def _cypher(env: Dict[str, str]) -> bool:
         with GraphDatabase.driver(
                 env["NEO4J_URI"], auth=(env["NEO4J_USER"],
                                         env["NEO4J_PASSWORD"])) as driver:
-            driver.execute_query("RETURN 1")
+            # Not a query: the driver repeats one for half a minute.
+            driver.verify_connectivity()
         return True
     except (DriverError, Neo4jError, OSError):
         return False

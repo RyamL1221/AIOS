@@ -139,6 +139,16 @@ def test_a_job_holds_everything_it_needs(grid):
     assert job["dry"] is False
 
 
+def test_the_probe_asked_for_alone_tries_the_database_too(grid):
+    """The first job on a new site: no free cell uses Neo4j, the paid ones
+    do."""
+    made = grid([cell("a")])
+    made.root.mkdir()
+    made.probe(graph=True)
+    job = json.loads((grid.root / "probe/job.json").read_text())
+    assert job["cell"]["backend"] == "graphiti"
+
+
 def test_a_dry_runs_probe_is_a_dry_one(grid):
     grid([cell("a")], role="dry_run", users=2).run()
     job = json.loads((grid.root / "probe/job.json").read_text())
