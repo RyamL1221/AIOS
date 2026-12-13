@@ -1,0 +1,35 @@
+    raise self._handle_error(e=e, provider_config=provider_config)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/.venv/lib/python3.11/site-packages/litellm/llms/custom_httpx/llm_http_handler.py", line 4720, in _handle_error
+    raise provider_config.get_error_class(
+litellm.llms.ollama.common_utils.OllamaError: {"error":"prediction aborted, token repeat limit reached"}
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/aios/llm_core/adapter.py", line 743, in execute_llm_syscall
+    completed_response, finished = self._get_model_response(
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/aios/llm_core/adapter.py", line 959, in _get_model_response
+    raise api_err # Propagate the specific error
+    ^^^^^^^^^^^^^
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/aios/llm_core/adapter.py", line 897, in _get_model_response
+    response = litellm.completion(model=model, **completion_kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/.venv/lib/python3.11/site-packages/litellm/utils.py", line 1771, in wrapper
+    raise e
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/.venv/lib/python3.11/site-packages/litellm/utils.py", line 1592, in wrapper
+    result = original_function(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/.venv/lib/python3.11/site-packages/litellm/main.py", line 4411, in completion
+    raise exception_type(
+          ^^^^^^^^^^^^^^^
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/.venv/lib/python3.11/site-packages/litellm/litellm_core_utils/exception_mapping_utils.py", line 2456, in exception_type
+    raise e
+  File "/Users/u/Library/Mobile Documents/com~apple~CloudDocs/Documents/VSCode/AIOS/.venv/lib/python3.11/site-packages/litellm/litellm_core_utils/exception_mapping_utils.py", line 2425, in exception_type
+    raise APIConnectionError(
+litellm.exceptions.APIConnectionError: litellm.APIConnectionError: OllamaException - {"error":"prediction aborted, token repeat limit reached"}
+2026-11-01 16:43:40,358 - aios.llm_core.adapter - INFO - Finished processing batch for model 'llama3.1:8b'.
+2026-11-01 16:43:40,350 - aios.llm_core.adapter - WARNING - [llama3.1:8b] API call failed: APIConnectionError - litellm.APIConnectionError: OllamaException - {"error":"prediction aborted, token repeat limit reached"}
+2026-11-01 16:43:40,350 - aios.llm_core.adapter - WARNING - Model response generation failed for llama3.1:8b: litellm.APIConnectionError: OllamaException - {"error":"prediction aborted, token repeat limit reached"}
+2026-11-01 16:43:40,351 - aios.llm_core.adapter - ERROR - LLM completion error for model 'llama3.1:8b': litellm.APIConnectionError: OllamaException - {"error":"prediction aborted, token repeat limit reached"}

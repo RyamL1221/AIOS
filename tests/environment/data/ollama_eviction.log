@@ -1,0 +1,60 @@
+time=2026-12-09T16:46:42.609-05:00 level=INFO source=llama_server.go:467 msg="starting llama-server" cmd="/Applications/Ollama.app/Contents/Resources/llama-server --model /Users/u/.ollama/models/blobs/sha256-2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730 --port 51535 --host 127.0.0.1 --no-webui --offline -c 16384 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --no-jinja --chat-template chatml --flash-attn auto -b 1024 -ub 1024 --context-shift --keep 4"
+slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 16384, n_keep = 4, task.n_tokens = 666
+slot   operator(): id  0 | task 0 | cached n_tokens = 0, memory_seq_rm [0, end)
+time=2026-12-09T16:46:46.714-05:00 level=INFO source=sched.go:589 msg="llama-server model predicted to exceed available memory, evicting" predicted="6.2 GiB" predicted_num_ctx=4096 num_batch=512 available="4.1 GiB" gpu_free="6.6 GiB" system_free="4.1 GiB" system_limited=true
+[GIN] 2026/12/09 - 16:47:36 | 200 |    1m10s |       127.0.0.1 | POST     "/api/generate"
+time=2026-12-09T16:47:36.811-05:00 level=INFO source=llama_server.go:467 msg="starting llama-server" cmd="/Applications/Ollama.app/Contents/Resources/llama-server --model /Users/u/.ollama/models/blobs/sha256-ff1d1fc78170d787ee1201778e2dd65ea211654ca5fb7d69b5a2e7b123a50373 --port 51631 --host 127.0.0.1 --no-webui --offline -c 4096 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --no-jinja --chat-template chatml --load-mode none --flash-attn auto -b 512 -ub 512 --context-shift --keep 4"
+time=2026-12-09T16:47:40.882-05:00 level=INFO source=llama_server.go:467 msg="starting llama-server" cmd="/Applications/Ollama.app/Contents/Resources/llama-server --model /Users/u/.ollama/models/blobs/sha256-970aa74c0a90ef7482477cf803618e776e173c007bf957f635f1015bfcfef0e6 --port 51657 --host 127.0.0.1 --no-webui --offline -c 2048 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --flash-attn auto --embedding -b 2048 -ub 2048 --context-shift --keep 4"
+slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1510
+slot   operator(): id  0 | task 0 | cached n_tokens = 0, memory_seq_rm [0, end)
+slot   operator(): id  0 | task 0 | cached n_tokens = 512, memory_seq_rm [512, end)
+slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 74
+slot   operator(): id  0 | task 0 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:41 | 200 |    3.83s |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 2 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 69
+slot   operator(): id  0 | task 2 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:42 | 200 |  87.69ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 4 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 88
+slot   operator(): id  0 | task 4 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:42 | 200 |  87.87ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 6 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 99
+slot   operator(): id  0 | task 6 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:42 | 200 |  95.37ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 8 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 85
+slot   operator(): id  0 | task 8 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:42 | 200 |  83.49ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 10 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 60
+slot   operator(): id  0 | task 10 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:42 | 200 |  79.72ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 12 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 20
+slot   operator(): id  0 | task 12 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:42 | 200 |  87.69ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 14 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 75
+slot   operator(): id  0 | task 14 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:42 | 200 |  88.82ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 16 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 87
+slot   operator(): id  0 | task 16 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:43 | 200 | 112.92ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 18 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 72
+slot   operator(): id  0 | task 18 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:44 | 200 | 749.31ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 20 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 41
+slot   operator(): id  0 | task 20 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:44 | 200 | 247.73ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 0 | cached n_tokens = 998, memory_seq_rm [998, end)
+slot   operator(): id  0 | task 22 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 47
+slot   operator(): id  0 | task 22 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:45 | 200 | 309.42ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 24 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 47
+slot   operator(): id  0 | task 24 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:45 | 200 | 383.71ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 26 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 70
+slot   operator(): id  0 | task 26 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:45 | 200 | 400.87ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 28 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 58
+slot   operator(): id  0 | task 28 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:46 | 200 | 274.89ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 30 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 76
+slot   operator(): id  0 | task 30 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/09 - 16:47:46 | 200 | 260.99ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 32 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 57
