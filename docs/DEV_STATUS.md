@@ -90,6 +90,7 @@ do not describe this branch.
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
 | 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Done: two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Tag `neurips-subtask-21` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
+| 23a | Everything option (c) needs before a grid cell can start (`FULL_GRID.md`, "Build order" and "Built") | ROW23A |
 
 ### Subtask 1
 
@@ -5450,6 +5451,32 @@ Frozen tag `neurips-subtask-22-code` (AIOS `bbb305f`, Cerebrum
 - Records backed up after each archive (`78cae19e…`, `26991d12…`).
 - The pre-registered extension (R2) did not run: it was for MIXED only.
 
+### Subtask 23a
+
+**Everything the full grid needs before its first cell** (2026-12-12;
+`FULL_GRID.md`, "Build order", "Built", and "What the pre-registration
+still has to decide"). No Azure or Anthropic call, no judge, no grid
+cell.
+- **The cells** (Cerebrum `grid.py`): option (c)'s 170 as data, in the
+  decided order (48 v1, 63 of option (b)'s others, 59 more). Its
+  statement reproduces $1,130 and 258.3 hours. `users_v2_schedule.json`
+  is balanced in each block of 30; `--native-k` runs Amendment 7's cell.
+- **The driver** (AIOS `scripts/run_grid.py`, `grid_host.py`): one kernel
+  per cell; a cell is complete only with `cell.json`, written last;
+  nothing of known issue 66 is repeated; known issues 62 and 63 are
+  refusals and records. It holds no judge and spends only on a stage's
+  yes. The five older drivers are unchanged but for v1's, which learned
+  `DATASET=users_v1`.
+- **The harness records more**: each trial's power source, lid and sleep;
+  the models that answered the chats; a ledger of everything a cell
+  spends (`--ledger-scope all`).
+- **The judge window** (`grid_judge.py`, `scripts/run_grid_judge.py`) and
+  **the analysis** (`grid_analysis.py`). Checked against the records: the
+  pilot's paired and adjusted spreads, the evened-out accuracy and the
+  length cue come back as documented, and the anchors are the 165 answers
+  of Subtask 17.
+SUITES23A
+
 ## Notes for the paper
 
 What the paper must say, collected as found (Subtask 20 on; earlier
@@ -6587,7 +6614,9 @@ These fail on `workshop-postrun` too and are not caused by later work.
     log has GPU-driver fault lines inside four of the extension's
     generations suspended in flight. For Subtask 23a's list (the
     user): refuse to start on battery, prevent a lid-close sleep or
-    detect it, record the power source and any sleep per trial.
+    detect it, record the power source and any sleep per trial. Done in
+    Subtask 23a for every run of the harness (each trial's `machine`
+    record) and, as refusals, for the full grid's driver.
 63. The local model server is shared, and what it ran with is not in
     the results (Subtask 21, from Ollama's log). The results record
     Ollama's version and the model digests, not the runner's command
@@ -6607,6 +6636,9 @@ These fail on `workshop-postrun` too and are not caused by later work.
     210 prompts answered under both gave 210 identical answers.
     (c) An update (0.40.21) is downloaded and would load at Ollama's
     next restart; the runs used 0.40.16.
+    The full grid's driver (Subtask 23a) records the runner's settings,
+    the reloads and the requests of each cell, and refuses another
+    client, batch size or version; the older drivers do not.
 64. A stored turn longer than the embedder's context is embedded on
     its first 2,048 tokens, with no warning (Subtask 21, from Ollama's
     log; `nomic-embed-text`, whose context the kernel sets to 2,048).
@@ -6647,7 +6679,8 @@ These fail on `workshop-postrun` too and are not caused by later work.
     functional-check cells, run before the tag, their own), and all 24
     results files record one digest. Not fixed:
     this design is not run again (240 is the dataset's ceiling). Fix
-    these before any reuse.
+    these before any reuse. The full grid has a driver of its own
+    (Subtask 23a, `scripts/run_grid.py`), with a test for each.
 67. The kernel's `LLMAdapter._handle_completion_error`
     (`aios/llm_core/adapter.py`, since 2025-04-27) names
     `litellm.exceptions.NotFound`, which LiteLLM 1.83.0 does not have.

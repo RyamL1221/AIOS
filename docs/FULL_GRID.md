@@ -731,6 +731,98 @@ states it as proposed for Subtask 23: in a model's `no_memory` cell, the
 share of picks that are the shortest statement, beside its letters.
 Built so, as a reading that decides nothing.
 
+### Built (Subtask 23a)
+
+**How the grid runs.** From the AIOS checkout, on power, the lid open,
+nothing else on the local model server:
+
+```bash
+.venv/bin/python scripts/run_grid.py --role grid --statement
+nohup caffeinate -dims .venv/bin/python scripts/run_grid.py \
+    --role grid --prefix g1 >> ../Cerebrum/results/grid/driver.log 2>&1 &
+```
+
+It refuses to start until both repositories carry the tag
+`neurips-grid-prereg`, which Subtask 23 sets on the pre-registration.
+It stops (exit 3) at the first cell that calls Azure: the user approves
+a stage with a ceiling, `GRID_SPEND_APPROVED=v1:300`. The very first
+stage, v1, has 33 paid cells of 48. A relaunch with a new `--prefix`
+goes on where the last one stopped.
+
+| Stage | Cells | Paid | Run cost | Hours |
+|---|---:|---:|---:|---:|
+| v1 | 48 | 33 | $280 | 55.7 |
+| core: option (b)'s other cells | 63 | 22 | $274 | 131.6 |
+| rest | 59 | 42 | $445 | 67.7 |
+| The judge window, apart | | | $131 | 3.3 |
+
+**What stops what.**
+- *The cell is set aside, and the run goes on*: a failed trial, results
+  that are not the cell's, a memory request in a kernel with memory off,
+  a chat turn a v2 kernel stored. Two in a row stop the run.
+- *The run stops too*: battery power, a closed lid, under 20 GB free,
+  another client on the model server, a refused or dropped model call, a
+  stage's ceiling, and, before any cell runs, a batch size, server
+  version, model digest, config or code unlike the first cell's.
+- A cell set aside runs again only on `--rerun NAME`.
+
+**The judge window** (`scripts/run_grid_judge.py --window w1`) refuses
+while a judged cell is unfinished, and needs a yes of its own for each
+judge. **The analysis** (`grid_analysis.py results/grid --window ...`)
+reads a window only once it closed clean.
+
+**In (c), but not buildable as written:**
+1. *Preventing a lid-close sleep.* macOS gives a program no way to do it
+   without administrator rights. The lid is watched instead: a closed lid
+   ends the cell within seconds and stops the run, and every trial
+   records the sleep it had.
+2. *Refusing a second Ollama client.* Another model is caught within
+   seconds. Another client on the cell's own chat model is caught only
+   after the cell, by counting: the server must have served exactly as
+   many chats as the kernel sent. One that only embeds is not caught.
+3. *The load that empties the prompt cache* leaves one reload of the
+   embedding model in each cell, whose options the kernel sets itself.
+   It has no prompt cache.
+4. *A trial whose spend cannot be read* (a failed one) is booked at the
+   cell's expected rate and marked. The ledger is an estimate; the
+   invoice decides.
+5. *The 255 hours* leave out each cell's start: a kernel and the models,
+   under a minute, so about 2 hours over the grid.
+6. *Stress at H = 2* (N = 3, 6, 12) cannot use v2's schedule, which names
+   three agents. It keeps Subtask 18's seeded cycle: every variant falls
+   on the consumer 8 times in 60, so V2 and V4 consumers are 0.27 of the
+   users there and 0.20 in v2's cells.
+
+### What the pre-registration still has to decide (Subtask 23)
+
+1. **Which comparison decides which claim, and at what line.** The
+   analysis computes 1,666 comparisons. The minimum effects on record are
+   +0.25 judge points and +0.05 accuracy; the judge-free measures have
+   none (part 1 planned with 0.15). And whether anything is corrected for
+   their number.
+2. **The variant-adjusted interval's place**: beside the plain one, or
+   deciding. Its terms were chosen on the pilot's 30 users, who are among
+   the 150.
+3. **Growth with H**: H = 2 minus H = 0 only, as the pilot's rule, or a
+   trend over the three levels too, where H = 1 ran.
+4. **What is pooled**: Mem0 and in-house, as the pilot; whether Graphiti
+   and Llama stand apart.
+5. **A failed trial.** The driver sets its cell aside. How often a cell
+   may run again, what happens when the same user fails twice, and who
+   pays: a re-run spends from its stage's ceiling.
+6. **Each stage's ceiling**, with or without the 15% for re-runs.
+7. **The decision items**: the paired unit (the analysis takes a user's
+   share of their two items); whether Amendment 10's readings of the
+   no-memory check apply to each model; whether the letter and length
+   cues carry a line or stay readings.
+8. **The anchors' rule.** Each of three scores is tested at 5%, so a
+   judge that did not move spoils the window in up to 14% of cases, at
+   about $80 a pass. Keep it, or correct for three.
+9. **The two judges**: what is reported when they disagree on a claim.
+10. **Before the first cell**: Ollama 0.40.21, downloaded and waiting for
+    a restart, taken or kept out; native Mem0's install (DEV_STATUS open
+    decision 1); gpt-4o's retirement date on the deployment itself.
+
 ## Cells decided so far
 
 - **Native k = 30 on Graphiti**, beside its k = 10 cell, to measure how

@@ -484,6 +484,25 @@ So no one figure can be assumed for a model's accuracy without
 memory; how the grid measures it is open (`FULL_GRID.md`, "The
 decision items").
 
+### The full grid's analyses (Subtask 23a)
+
+`grid_analysis.py`. Each is reported under its own name, and each raises
+on fewer values than its cells were scheduled to have, naming the trials
+that lack one.
+
+| Name | Definition | Limits |
+|---|---|---|
+| `paired_t` | the mean over users of left minus right (over several backends: of a user's mean difference), its 95% t interval and two-sided p | |
+| `variant_adjusted` | at H = 2: the same mean, its interval from the residual of ordinary least squares on the consumer's variant (five terms) and a V2 writer, all centred; n − 7 degrees of freedom | the terms were chosen on the pilot. On the pilot: residual SD 1.02 and 0.79 (Qwen, Profile and Integration) and 0.82 and 0.99 (GPT-4o), against 1.25, 1.15, 1.62 and 1.60 |
+| `difference_in_differences` | a user's H = 2 difference less the same user's H = 0 one, as `paired_t` | |
+| `mcnemar` | a pass/fail outcome: users only one side passes, exact two-sided p | |
+| `evened_out` | a cell's decision accuracy for each correct letter on `d1` and on `d2`, and the mean of the eight | picking by the letter alone scores 0.25; undefined where a letter is never correct. Qwen without memory: 0.184 against 0.180 |
+| `shortest_share` (the length cue) | in a `no_memory` cell, the share of picks that are the shortest statement in characters, a tie counted half | a reading; decides nothing. Picking it throughout scores 0.38. Qwen without memory: 58 of 300, and 4 ties |
+
+A trial's `machine` record: the power source and the lid at its start and
+end, and `slept_seconds`, the difference over the trial of a clock that
+goes on in sleep and one that stops (under 1 s counts as none).
+
 ## Known limits
 
 - Exact matching misses paraphrases; the semantic score on probes is a
