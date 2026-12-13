@@ -1,0 +1,265 @@
+"""What a grid job starts for itself, and how the key reaches it
+(scripts/grid_services.py; NeurIPS Subtask 23a, docs/FULL_GRID.md, "On
+iLab"). The processes and files are real; the model server is a script
+that records what it was given."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import grid_services as services  # noqa: E402
+
+KEY = "-".join(["not", "a", "key"] * 2)
+
+
+# -- the key ------------------------------------------------------------------
+
+@pytest.fixture
+def key_file(tmp_path):
+    path = tmp_path / "grid.env"
+    path.write_text("".join(f'{name}="{value}"\n' for name, value in (
+        ("AZURE_API_KEY", KEY), ("AZURE_API_BASE", "https://x.y"),
+        ("NEO4J_PASSWORD", "the-shared-container's"))))
+    path.chmod(0o600)
+    return path
+
+
+def test_the_key_is_read_from_a_file_of_ones_own(key_file):
+    found = services.read_keys(key_file)
+    # The job's database is its own, not the file's.
+    assert found == {"AZURE_API_KEY": KEY, "AZURE_API_BASE": "https://x.y"}
+    assert services.secret_values(found) == [KEY]
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o620, 0o644])
+def test_a_key_file_others_can_read_is_refused(key_file, mode):
+    key_file.chmod(mode)
+    with pytest.raises(services.ServiceError, match="chmod 600") as e:
+        services.read_keys(key_file)
+    assert KEY not in str(e.value)
+
+
+def test_a_key_file_of_anothers_or_without_a_key_is_refused(
+        key_file, monkeypatch):
+    with pytest.raises(services.ServiceError, match="no key file"):
+        services.read_keys(key_file.with_name("gone"))
+    monkeypatch.setattr(services.os, "getuid", lambda: 10 ** 6)
+    with pytest.raises(services.ServiceError, match="another user"):
+        services.read_keys(key_file)
+    monkeypatch.undo()
+    key_file.write_text("COLOUR=blue\n")
+    with pytest.raises(services.ServiceError, match="holds no key"):
+        services.read_keys(key_file)
+
+
+def test_no_child_inherits_a_credential(monkeypatch):
+    for name in ("AZURE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "NEO4J_URI",
+                 "MY_SECRET", "HF_TOKEN"):
+        monkeypatch.setenv(name, "x" * 10)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    env = services.clean_env(AZURE_API_BASE="given")
+    assert not {"AZURE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "NEO4J_URI",
+                "MY_SECRET", "HF_TOKEN"} & set(env)
+    assert env["AZURE_API_BASE"] == "given"
+    assert env["CUDA_VISIBLE_DEVICES"] == "1"
+    # Nor does the kernel find the checkout's .env by itself.
+    assert env["PYTHON_DOTENV_DISABLED"] == "1"
+
+
+def test_the_switch_that_keeps_a_env_file_unread(tmp_path):
+    """It is python-dotenv's own: without it ``load_dotenv`` reads."""
+    (tmp_path / ".env").write_text("PLANTED=yes\n")
+    (tmp_path / "a.py").write_text(
+        "import os, dotenv; dotenv.load_dotenv()\n"
+        "print(os.environ.get('PLANTED'))\n")
+    for env, seen in ((services.clean_env(), "None"),
+                      (dict(os.environ, PYTHON_DOTENV_DISABLED=""), "yes")):
+        done = subprocess.run([sys.executable, str(tmp_path / "a.py")],
+                              capture_output=True, text=True, env=env)
+        assert done.stdout.strip() == seen
+
+
+def test_a_key_is_found_wherever_it_lies(tmp_path, monkeypatch):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "clean.log").write_text("nothing here")
+    (tmp_path / "sub" / "store.db").write_bytes(
+        b"\0" * 100 + KEY.encode() + b"\0")
+    # Across the edge of two blocks of the read.
+    edge = (1 << 22) - 5
+    (tmp_path / "edge.log").write_bytes(b"x" * edge + KEY.encode())
+    assert services.find_keys(tmp_path, [KEY]) == [
+        "edge.log", "sub/store.db"]
+    assert services.find_keys(tmp_path, []) == []
+
+
+# -- processes ----------------------------------------------------------------
+
+def test_stopping_the_harness_stops_what_it_started(tmp_path):
+    """Known issue 66: a stopped driver left its harness writing."""
+    processes = services.Processes(tmp_path / "pids.json")
+    child = tmp_path / "child"
+    process = processes.start(
+        ["bash", "-c", f"sleep 600 & echo $! > {child}; wait"], tmp_path,
+        tmp_path / "log", dict(os.environ))
+    assert json.loads((tmp_path / "pids.json").read_text()) == [process.pid]
+    deadline = time.monotonic() + 10
+    while not (child.exists() and child.read_text().strip()) \
+            and time.monotonic() < deadline:
+        time.sleep(0.05)
+    pid = int(child.read_text())
+    processes.stop_all()
+    assert process.returncode is not None and processes.running == []
+    assert json.loads((tmp_path / "pids.json").read_text()) == []
+
+    def alive():
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    for _ in range(100):
+        if not alive():
+            break
+        time.sleep(0.05)
+    assert not alive()
+
+
+def test_a_service_that_dies_is_not_waited_for(tmp_path):
+    processes = services.Processes()
+    process = processes.start(["false"], tmp_path, tmp_path / "x.log",
+                              dict(os.environ))
+    with pytest.raises(services.ServiceError, match="x died: see x.log"):
+        services.wait_for(lambda: False, process, "x", tmp_path / "x.log",
+                          30)
+    # Something else answers on its port.
+    process.wait()
+    with pytest.raises(services.ServiceError, match="x died"):
+        services.wait_for(lambda: True, process, "x", tmp_path / "x.log",
+                          30)
+
+
+# -- the model server ---------------------------------------------------------
+
+SERVER = f"""#!{sys.executable}
+import http.server, json, os, sys
+json.dump({{"args": sys.argv[1:], "env": dict(os.environ)}},
+          open(os.environ["HOME"] + "/seen.json", "w"))
+host, port = os.environ["OLLAMA_HOST"].split(":")
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+        self.wfile.write(b"{{}}")
+http.server.HTTPServer((host, int(port)), H).serve_forever()
+"""
+
+
+def test_two_jobs_have_a_model_server_each(tmp_path):
+    """Without root: a file, a port, a home and a log of the job's own;
+    the models are shared, and never pruned."""
+    binary, models = tmp_path / "bin" / "ollama", tmp_path / "models"
+    binary.parent.mkdir()
+    binary.write_text(SERVER)
+    binary.chmod(0o755)
+    processes = services.Processes()
+    try:
+        with pytest.raises(services.ServiceError, match="no Ollama models"):
+            services.start_ollama(processes, tmp_path, tmp_path,
+                                  str(binary), models)
+        (models / "manifests").mkdir(parents=True)
+        with pytest.raises(services.ServiceError, match="no Ollama at"):
+            services.start_ollama(processes, tmp_path, tmp_path,
+                                  str(tmp_path / "gone"), models)
+        urls = []
+        for name in ("one", "two"):
+            folder = tmp_path / name
+            folder.mkdir()
+            urls.append(services.start_ollama(
+                processes, folder, folder / "stores", str(binary), models))
+            seen = json.loads((folder / "stores" / "ollama_home"
+                               / "seen.json").read_text())
+            assert seen["args"] == ["serve"]
+            assert seen["env"]["OLLAMA_MODELS"] == str(models)
+            assert seen["env"]["OLLAMA_NOPRUNE"] == "1"
+            assert (folder / "ollama.log").exists()
+        assert urls[0] != urls[1] and all(map(services.answers, urls))
+    finally:
+        processes.stop_all()
+    assert not any(map(services.answers, urls))
+
+
+# -- Neo4j --------------------------------------------------------------------
+
+@pytest.mark.parametrize("how", [{"docker": "neo4j:x"},
+                                 {"singularity": "~/neo4j.sif"}])
+def test_the_databases_password_is_in_no_command(tmp_path, monkeypatch,
+                                                 how):
+    """Every user of a machine can read every command line."""
+    seen = {}
+
+    class Recorder:
+        def start(self, command, cwd, log, env):
+            seen.update(command=command, env=env)
+            file = tmp_path / "neo4j" / "env"
+            if file.exists():
+                seen["file"] = (file.read_text(),
+                                file.stat().st_mode & 0o777)
+
+    monkeypatch.setattr(services, "wait_for", lambda *a: None)
+    found = services.start_neo4j(Recorder(), tmp_path, tmp_path, how)
+    password, port = found["NEO4J_PASSWORD"], found["NEO4J_URI"][-5:]
+    assert len(password) == 32 and password not in " ".join(seen["command"])
+    if "docker" in how:
+        assert f"127.0.0.1:{port}:7687" in seen["command"]
+        text, mode = seen["file"]
+        assert f"NEO4J_AUTH=neo4j/{password}\n" in text and mode == 0o600
+        assert not (tmp_path / "neo4j" / "env").exists()
+    else:
+        for prefix in ("SINGULARITYENV_", "APPTAINERENV_"):
+            assert seen["env"][prefix + "NEO4J_AUTH"] \
+                == f"neo4j/{password}"
+            assert seen["env"][
+                prefix + "NEO4J_server_bolt_listen__address"].endswith(port)
+        assert seen["command"][0] == "singularity"
+        assert str(Path.home() / "neo4j.sif") in seen["command"]
+    other = services.start_neo4j(Recorder(), tmp_path, tmp_path, how)
+    assert other["NEO4J_PASSWORD"] != password
+
+
+# -- what a job runs on -------------------------------------------------------
+
+SMI = ("0, GPU-aaa, NVIDIA RTX A4000, 570.1, 16376 MiB, 4 MiB\n"
+       "1, GPU-bbb, NVIDIA RTX A4000, 570.1, 16376 MiB, 9000 MiB\n")
+
+
+@pytest.mark.parametrize("visible, ids", [
+    (None, ["GPU-aaa", "GPU-bbb"]), ("1", ["GPU-bbb"]),
+    ("GPU-aaa", ["GPU-aaa"]), ("", [])])
+def test_a_job_names_its_own_gpu(monkeypatch, visible, ids):
+    """``nvidia-smi`` lists the node's; the job has those Slurm gave."""
+    if visible is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+    found = services.gpus(lambda *command: SMI)
+    assert [g["uuid"] for g in found] == ids
+
+
+def test_the_machine_is_recorded(monkeypatch):
+    monkeypatch.setenv("SLURM_JOB_ID", "77")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(services.sys, "platform", "linux")
+    monkeypatch.setattr(services.platform, "machine", lambda: "x86_64")
+    found = services.hardware(lambda *command: SMI)
+    assert found["kind"] == {"platform": "linux-x86_64",
+                             "gpu": "NVIDIA RTX A4000"}
+    assert found["slurm"]["SLURM_JOB_ID"] == "77" and found["host"]
+    assert found["gpus"][0]["driver_version"] == "570.1"
+    # No GPU at all is a kind too: not a GPU's.
+    assert services.hardware(lambda *command: "")["kind"]["gpu"] is None

@@ -748,7 +748,7 @@ the order it is built:
 
 | # | What must change | How | Proved by |
 |---|---|---|---|
-| 14 | **The kernel's config**: each cell edited the checkout's `config.yaml`, which two cells at once would fight over | one file per cell in its folder, made from the committed `config.yaml.example` (no key in it) and named to the kernel by `AIOS_CONFIG` | the kernel loads the file named; the checkout's file is the same before and after; two jobs at once, each with its own settings |
+| 14 | **The kernel's config**: each cell edited the checkout's `config.yaml`, which two cells at once would fight over | one file per cell in its folder, made from the committed `config.yaml.example` (no key in it) and named to the kernel by `AIOS_KERNEL_CONFIG` | the kernel loads the file named; the checkout's file is the same before and after; two jobs at once, each with its own settings |
 | 15 | **Port 8000** is one per machine, and a node can hold several jobs | a free port per job, on 127.0.0.1, given to the harness by `CEREBRUM_KERNEL_URL` | two jobs at once |
 | 16 | **Ollama without root**: one server per machine, its log in the home directory, shared with whoever uses it | a server per job on a free port, from an unpacked release (`bin/ollama`, no install), its log and HOME in the job's folder; the models are read from one shared directory, never pruned | a private server on this laptop; the log lines of the Linux build parse |
 | 17 | **Neo4j under Singularity**: one Docker container served every cell | a database per job, on a free port with a password drawn for the job: `singularity exec` of the same image on iLab, `docker run` here; its data in the job's folder | the Singularity command runs the image as a plain user and answers a query, in a Linux container here |
