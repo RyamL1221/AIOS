@@ -653,6 +653,26 @@ def dry(plan: List[dict]) -> List[dict]:
     return out
 
 
+# The kernel runs the venv's copy of the SDK: a stale one records no
+# served model, and every cell would be run and refused. An iCloud
+# conflict copy is an old file beside the current one (Subtask 20b).
+PREFLIGHT = (
+    ("the AIOS venv's Cerebrum copy is stale: reinstall it",
+     ["-m", "pytest", "-q", "-p", "no:cacheprovider",
+      "tests/environment/test_cerebrum_sdk_consistency.py"]),
+    ("a conflict copy exists under the checkouts",
+     ["scripts/check_conflict_copies.py"]),
+)
+
+
+def preflight() -> None:
+    for why, command in PREFLIGHT:
+        done = subprocess.run([str(AIOS / ".venv/bin/python"), *command],
+                              cwd=AIOS, capture_output=True, text=True)
+        if done.returncode:
+            raise Stop(f"{why}: {done.stdout.strip()[-300:]}", REFUSED)
+
+
 def check_role(args) -> None:
     """What each role must bring before anything else is read."""
     if args.role == "dry_run":
@@ -717,6 +737,7 @@ def main(argv=None) -> int:
         if args.role == "grid" and args.only:
             raise Stop("--only is a check's or a dry run's: the grid runs "
                        "in its decided order", REFUSED)
+        preflight()
         plan = load_plan(args.users)
         if args.only:
             names = {c["name"] for c in plan}

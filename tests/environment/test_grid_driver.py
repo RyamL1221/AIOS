@@ -510,6 +510,17 @@ def test_a_role_without_what_it_needs_is_refused(tmp_path, args, why):
     assert not (tmp_path / "r").exists()
 
 
+@pytest.mark.parametrize("failing, why", [
+    ("pytest", "Cerebrum copy is stale"),
+    ("check_conflict_copies", "conflict copy")])
+def test_a_stale_sdk_copy_or_a_conflict_copy_is_refused(monkeypatch,
+                                                        failing, why):
+    monkeypatch.setattr(run_grid.subprocess, "run", lambda c, **k: (
+        SimpleNamespace(returncode=int(failing in " ".join(c)), stdout="")))
+    with pytest.raises(run_grid.Stop, match=why):
+        run_grid.preflight()
+
+
 def test_the_grid_needs_its_pre_registration(monkeypatch):
     """No tag, no grid cell, on a clean tree too (Subtask 23a starts
     none)."""
