@@ -340,6 +340,8 @@ def test_a_job_killed_outright_leaves_nothing_running(tmp_path,
     local.start(folder, cell("a"))
     (pid,) = json.loads((folder / "pids.json").read_text())
     assert not run_grid._is_ours(pid)
+    # A driver killed too leaves the job's own number for the next one.
+    assert json.loads((folder / "submitted.json").read_text())["pid"] > 1
     assert local.running([folder]) == set()
 
 

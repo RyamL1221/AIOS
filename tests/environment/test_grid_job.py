@@ -591,6 +591,38 @@ def test_a_kernel_that_does_not_start_ends_the_run(job):
     assert "the kernel died" in found and stop
 
 
+def test_a_cell_without_a_results_file_fails(job):
+    made = job(services=FakeServices(3, results=False))
+    del made.check_results
+    found, stop = failed(made)
+    assert "status 3" in found and "no results file" in found and not stop
+
+
+def test_a_paid_cell_ended_by_the_machine_books_its_user(job):
+    laptop = FakeMachine()
+    made = job(cell(paid=True), cap_usd=0.4, machine=laptop,
+               services=FakeServices(during=lambda: setattr(
+                   laptop, "power", "battery")))
+    failed(made)
+    (row,) = (made.folder / "spend.jsonl").read_text().splitlines()
+    assert json.loads(row)["usd"] == 0.1
+
+
+def test_a_cells_log_begins_where_the_loading_ended(tmp_path):
+    """The models' own loading is no chat of the cell."""
+    log = tmp_path / "ollama.log"
+    server = grid_host.Ollama("http://x", log, tmp_path)
+    assert server.mark() == 0
+    log.write_text((DATA / "ollama_restore.log").read_text())
+    before = server.since(0)
+    assert before["prompts"] == 1
+    mark = server.mark()
+    assert mark == log.stat().st_size
+    assert server.since(mark)["prompts"] == 0
+    log.write_text("")
+    assert server.since(mark)["rotated"]
+
+
 # -- what refuses, with nothing run -------------------------------------------
 
 def refused(made):

@@ -190,6 +190,12 @@ def test_a_service_that_dies_is_not_waited_for(tmp_path):
     with pytest.raises(services.ServiceError, match="x died: see x.log"):
         services.wait_for(lambda: False, process, "x", tmp_path / "x.log",
                           30)
+    waiting = processes.start(["sleep", "60"], tmp_path, tmp_path / "y.log",
+                              dict(os.environ))
+    with pytest.raises(services.ServiceError, match="y did not start"):
+        services.wait_for(lambda: False, waiting, "y", tmp_path / "y.log",
+                          0.1)
+    processes.stop(waiting)
     # Something else answers on its port.
     process.wait()
     with pytest.raises(services.ServiceError, match="x died"):
@@ -316,6 +322,8 @@ def test_the_machine_is_recorded(monkeypatch):
                              "gpu": "NVIDIA RTX A4000"}
     assert found["slurm"]["SLURM_JOB_ID"] == "77" and found["host"]
     assert found["gpus"][0]["driver_version"] == "570.1"
+    # A machine without the tool is asked, and has none.
+    assert services._run("no-such-program") == ""
     # No GPU at all is a kind too: not a GPU's.
     assert services.hardware(lambda *command: "")["kind"]["gpu"] is None
 
