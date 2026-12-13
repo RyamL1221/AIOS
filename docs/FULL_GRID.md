@@ -134,6 +134,23 @@ the user will report. Until then nothing here is planned around it:
 where the parts below name 2027-04-14 they quote that page, and the
 order of the grid's cells does not depend on it.
 
+**5. Step 2 is parked, and the grid's extractor is gpt-4o** (the user,
+2026-12-12). gpt-5.4-nano and gpt-5.4-mini cannot be deployed on this
+project's Azure resource. No window was run and nothing was spent, so
+item 3's windows are closed and its rule was never applied.
+- The grid extracts with gpt-4o, as every recorded run did:
+  `azure_openai/gpt-4o`, temperature 0, seed 20261105, the project's API
+  version. Option (c)'s $1,130 already assumes it.
+- The test's tooling stays (`scripts/run_extractor_test.sh`, Cerebrum
+  `extractor_test.py`) for a cheaper model that can be deployed later.
+- gpt-5.4, which is deployed, is the fallback candidate for one case
+  only: gpt-4o's retirement date, still unconfirmed (4), falling before
+  the grid can finish. It would first have to pass a test of its own;
+  the windows above do not cover it.
+- For the advisor: whether a gpt-5.4-nano deployment can be had. With it
+  the test can run as written, and passing would save about $849 of the
+  grid's extraction.
+
 **In short** (the proposal).
 - **Recommended: option (c)**, 170 cells and 16,950 user-trials: about
   $1,130 and 10.8 days on this laptop (about 8 to 15 at its fastest and
@@ -645,10 +662,10 @@ Each is a refusal or a record, with a test.
 Decided on 2026-12-12: items 1, 2 and 6. Still needed:
 
 1. ~~The option~~: (c).
-2. ~~Whether step 2 runs~~: it does, one window at a time.
-3. From the Azure portal, before window (a): whether gpt-5.4-nano and
-   gpt-5.4-mini are deployed, under what deployment names, and the rate
-   limit of each. The names should equal the model names
+2. ~~Whether step 2 runs~~: parked ("Decided", 5).
+3. ~~Whether gpt-5.4-nano and gpt-5.4-mini are deployed~~: they cannot
+   be. If that changes: under what deployment names, and the rate limit
+   of each. The names should equal the model names
    (`gpt-5.4-nano`, `gpt-5.4-mini`): LiteLLM looks a model's abilities
    up by the deployment's name, and Mem0 refuses one it does not know.
 4. From Azure Cost Management: the gpt-4o charge for November, split
@@ -741,7 +758,8 @@ and two aggregators,
 
 Decided on 2026-12-12: the cell list, the users per cell and the switch
 of each confirmatory ablation (option (c), part 3 of "The design").
-Open: the extractor (step 2), the run order beyond part 3's, and
+The extractor is gpt-4o ("Decided", 5). Open: the run order beyond
+part 3's, and
 Subtask 23's pre-registration.
 
 ## The judge window
