@@ -33,6 +33,7 @@ def module(args) -> list:
 
 
 def main(argv=None) -> int:
+    os.environ.update(services.direct(os.environ))
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--root", type=Path,
                         default=CEREBRUM / "results" / "grid")

@@ -740,6 +740,21 @@ def test_the_user_in_flight_is_booked(job, monkeypatch):
             (made.folder / "spend.jsonl").read_text().splitlines()]
     assert [row["usd"] for row in rows] == [0.05, 0.1]
     assert rows[1]["priced"] is False and rows[1]["run_id"] == "p-1--a"
+    # A full disk while it is written loses none of the lines before.
+    made = job(cell(paid=True), cap_usd=0.4)
+    path = made.folder / "spend.jsonl"
+    path.write_text('{"run_id": "p-1--a", "usd": 20.0}\n')
+    made.in_flight, write = True, Path.write_text
+
+    def full(self, text, *args, **options):
+        write(self, "")
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "write_text", full)
+        with pytest.raises(OSError):
+            made.book()
+    assert "20.0" in path.read_text()
     # One that ended by itself wrote its own.
     made = job(cell(paid=True), cap_usd=0.4)
     assert end(made, monkeypatch) == grid_job.DONE
@@ -839,6 +854,8 @@ def test_the_probe_reads_what_every_cell_must_meet(job):
     assert record["server"] == SERVER and record["runners"] == RUNNERS
     assert record["kernel"] is True
     assert made.services.started == ["ollama", "neo4j", "kernel"]
+    assert json.loads((made.folder / "work.json").read_text())[
+        "stores"] == str(made.work)
     bad = job({**cell("probe")}, role="probe", expected={},
               services=FakeServices(kernel_error="the kernel died"))
     assert failed(bad)[1]
