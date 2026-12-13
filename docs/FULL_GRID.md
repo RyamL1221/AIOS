@@ -758,13 +758,20 @@ goes on where the last one stopped.
 
 **What stops what.**
 - *The cell is set aside, and the run goes on*: a failed trial, results
-  that are not the cell's, a memory request in a kernel with memory off,
-  a chat turn a v2 kernel stored. Two in a row stop the run.
+  that are not the cell's, a sleep, a memory request in a kernel with
+  memory off, a chat turn a v2 kernel stored. Two in a row stop the run.
 - *The run stops too*: battery power, a closed lid, under 20 GB free,
-  another client on the model server, a refused or dropped model call, a
-  stage's ceiling, and, before any cell runs, a batch size, server
-  version, model digest, config or code unlike the first cell's.
-- A cell set aside runs again only on `--rerun NAME`.
+  another client on the model server, a refused or dropped call to
+  Azure, a server version or model digest that changed, changed code. A
+  reading that fails is asked again; five in a row end the cell.
+- *No cell starts* past those, with a paid cell that would not fit under
+  its stage's ceiling, or on a config or batch size unlike the first
+  cell's. The driver asks Ollama for batch 512 at each load: left to
+  itself it gave 512, 1,024 and 512 in three loads.
+- A cell set aside runs again only on `--rerun NAME`. A user whose trial
+  failed, and whose greedy answers would fail again, can be given up for
+  a cell on the user's word (`--accept-lost CELL:USER`): the analysis
+  then leaves them out of every comparison with that cell, and says so.
 
 **The judge window** (`scripts/run_grid_judge.py --window w1`) refuses
 while a judged cell is unfinished, and needs a yes of its own for each
@@ -796,7 +803,7 @@ reads a window only once it closed clean.
 ### What the pre-registration still has to decide (Subtask 23)
 
 1. **Which comparison decides which claim, and at what line.** The
-   analysis computes 1,666 comparisons. The minimum effects on record are
+   analysis computes 2,386 comparisons. The minimum effects on record are
    +0.25 judge points and +0.05 accuracy; the judge-free measures have
    none (part 1 planned with 0.15). And whether anything is corrected for
    their number.
@@ -804,12 +811,15 @@ reads a window only once it closed clean.
    deciding. Its terms were chosen on the pilot's 30 users, who are among
    the 150.
 3. **Growth with H**: H = 2 minus H = 0 only, as the pilot's rule, or a
-   trend over the three levels too, where H = 1 ran.
+   trend over the three levels too, where H = 1 ran. The same for the
+   agent count: N = 12 minus N = 3, or each step.
 4. **What is pooled**: Mem0 and in-house, as the pilot; whether Graphiti
    and Llama stand apart.
 5. **A failed trial.** The driver sets its cell aside. How often a cell
-   may run again, what happens when the same user fails twice, and who
-   pays: a re-run spends from its stage's ceiling.
+   may run again, when a user may be given up instead (`--accept-lost`),
+   and who pays: a re-run spends from its stage's ceiling. On record: 3
+   Llama writers in 300 trials (`pilot_v1`, before greedy decoding), none
+   in the 660 since.
 6. **Each stage's ceiling**, with or without the 15% for re-runs.
 7. **The decision items**: the paired unit (the analysis takes a user's
    share of their two items); whether Amendment 10's readings of the

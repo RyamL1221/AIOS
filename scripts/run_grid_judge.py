@@ -46,7 +46,12 @@ def main(argv=None) -> int:
         return first.returncode
     processes = run_grid.Processes(dry=False)
     saved = run_grid.CONFIG.read_bytes()
+    lock = None
+    run_grid.handle_signals()
     try:
+        lock = run_grid.hold_lock()
+        run_grid.BACKUP.touch(mode=0o600)
+        run_grid.BACKUP.write_bytes(saved)
         done = subprocess.run(
             [str(run_grid.AIOS / ".venv/bin/python"),
              str(run_grid.AIOS / "scripts/set_memory_mode.py"),
@@ -65,9 +70,14 @@ def main(argv=None) -> int:
     except run_grid.Stop as e:
         run_grid.say(f"STOP: {e}")
         return e.status
+    except KeyboardInterrupt:
+        run_grid.say("STOP: interrupted")
+        return run_grid.STOPPED
     finally:
         processes.stop_all()
         run_grid.CONFIG.write_bytes(saved)
+        if lock is not None:
+            lock.close()
 
 
 if __name__ == "__main__":

@@ -54,7 +54,7 @@ class FakeServer:
 
     def __init__(self, loaded=(), log="", version="0.40.16"):
         self.names, self.text, self.calls = list(loaded), log, []
-        self._version, self.position = version, 0
+        self._version, self.deaf = version, 0
 
     def version(self):
         return self._version
@@ -63,6 +63,9 @@ class FakeServer:
         return {"qwen2.5:7b": "a", EMBED: "b", "llama3.1:8b": "c"}
 
     def loaded(self):
+        if self.deaf:
+            self.deaf -= 1
+            raise TimeoutError("timed out")
         return list(self.names)
 
     def unload(self, name):
@@ -74,10 +77,14 @@ class FakeServer:
         self.names.append(name)
 
     def mark(self):
-        return 0
+        return "prepare" if not self.names else 0
 
     def since(self, mark):
-        return {"rotated": False, **grid_host.parse_log(self.text, BLOBS)}
+        seen = grid_host.parse_log(self.text, BLOBS)
+        if mark == "prepare":
+            seen["loads"] = [{"model": m, "batch": "512", "context": "1",
+                              "load_mode": None} for m in self.names]
+        return {"rotated": False, **seen}
 
 
 class FakeMachine:
@@ -110,19 +117,42 @@ needs_cerebrum = pytest.mark.skipif(
 pytestmark = needs_cerebrum
 
 
-@pytest.mark.parametrize("change, why", [
-    (dict(machine=dict(power="battery")), "on battery"),
-    (dict(machine=dict(power=None)), "power source cannot be read"),
-    (dict(machine=dict(lid=True)), "the lid is closed"),
-    (dict(machine=dict(lid=None)), "the lid cannot be read"),
-    (dict(free=19.9), "19.9 GB free")])
-def test_what_stops_a_cell_from_starting(change, why):
-    assert host().machine_problems() == []
+@pytest.mark.parametrize("change, known, why", [
+    (dict(machine=dict(power="battery")), True, "on battery"),
+    (dict(machine=dict(power=None)), False, "power source cannot be read"),
+    (dict(machine=dict(lid=True)), True, "the lid is closed"),
+    (dict(machine=dict(lid=None)), False, "the lid cannot be read"),
+    (dict(server=FakeServer(["gemma2:9b"])), True, "gemma2:9b loaded"),
+    (dict(free=19.9), True, "19.9 GB free")])
+def test_what_stops_a_cell_from_starting(change, known, why):
+    assert host().look([]) == ([], [])
     change = dict(change)
     if "machine" in change:
         change["machine"] = FakeMachine(**change["machine"])
-    (found,) = host(**change).machine_problems()
-    assert why in found
+    found, unread = host(**change).look(["qwen2.5:7b"])
+    assert why in (found if known else unread)[0]
+    assert not (unread if known else found)
+
+
+def test_the_batch_size_is_asked_for_at_the_load(monkeypatch):
+    """Ollama picks 512 or 1,024 from the free memory, and gave all of
+    512, 1,024 and 512 in three loads in a row."""
+    sent = []
+    server = grid_host.Ollama()
+    monkeypatch.setattr(server, "_call", lambda route, body=None, **k:
+                        sent.append((route, body)) or {})
+    server.load("qwen2.5:7b")
+    assert sent == [("/api/generate", {
+        "model": "qwen2.5:7b", "stream": False,
+        "options": {"num_ctx": 16384, "num_batch": 512}})]
+
+
+def test_a_load_the_log_does_not_show_is_no_load():
+    server = FakeServer()
+    server.since = lambda mark: {"rotated": False,
+                                 **grid_host.parse_log("", {})}
+    with pytest.raises(RuntimeError, match="no start of qwen2.5:7b"):
+        host(server).prepare(["qwen2.5:7b"])
 
 
 def test_a_cell_starts_on_an_empty_prompt_cache():
@@ -138,25 +168,29 @@ def test_a_cell_starts_on_an_empty_prompt_cache():
 def test_the_servers_work_after_a_cell():
     models = ["qwen2.5:7b", EMBED]
     bad = host(FakeServer(log=(DATA / "ollama_eviction.log").read_text()))
-    found = bad.after(0, models, 1)["problems"]
+    runners = {"qwen2.5:7b": {"batch": "512"}, EMBED: {"batch": "2048"}}
+    found = bad.after(0, models, 1, runners)["problems"]
+    assert "qwen2.5:7b came back with batch 1024, not 512" in found
     assert "another client loaded gemma2:9b" in found
     assert any("evictions" in f for f in found)
     quiet = host(FakeServer(log=(DATA / "ollama_restore.log").read_text()))
-    fine = quiet.after(0, models, 1)
+    fine = quiet.after(0, models, 1, runners)
     assert fine["problems"] == [] and fine["restored"] == 1
     # Another client on the cell's own model: more chats than its kernel
     # made.
-    assert quiet.after(0, models, 0)["problems"] == [
+    assert quiet.after(0, models, 0, runners)["problems"] == [
         "1 chat requests served, 0 made by the cell's kernel"]
 
 
 # -- the driver ---------------------------------------------------------------
 
-def cell(name, stage="v1", paid=False, locus="kernel", block="v1"):
+def cell(name, stage="v1", paid=False, locus="kernel", block="v1",
+         model="qwen2.5:7b"):
     return {"name": name, "stage": stage, "block": block, "paid": paid,
             "users": 2, "method": "kernel_shared", "locus": locus,
             "model": "qwen", "backend": "inhouse",
-            "local_models": ["qwen2.5:7b", EMBED], "rate_usd": 0.1,
+            "local_models": [m for m in (model, EMBED) if m],
+            "rate_usd": 0.1,
             "seconds": 1.0, "mode": ["--provider", "in-house"],
             "harness": ["--no-judge", "--trials", "2"],
             "sha256": f"sha-{name}"}
@@ -165,8 +199,10 @@ def cell(name, stage="v1", paid=False, locus="kernel", block="v1"):
 class FakeProcesses:
     """Writes the cell's log and results as the kernel and harness do."""
 
-    def __init__(self, status=0, log="", results=True, during=None):
+    def __init__(self, status=0, log="", results=True, during=None,
+                 harness_log=""):
         self.status, self.log, self.results = status, log, results
+        self.harness_log = harness_log
         self.during, self.ran, self.running = during, [], []
         self.stopped = 0
 
@@ -176,6 +212,7 @@ class FakeProcesses:
     def harness(self, args, log, stores):
         self.ran.append(args)
         self.kernel_log.write_text(self.log)
+        log.write_text(self.harness_log)
         out = Path(args[args.index("--output") + 1])
         if self.results:
             (out / "results_kernel_shared.json").write_text("{}")
@@ -200,6 +237,8 @@ def grid(tmp_path, monkeypatch):
     config.write_text("memory: {}\n")
     monkeypatch.setattr(run_grid, "CONFIG", config)
     monkeypatch.setattr(run_grid, "BACKUP", tmp_path / "state" / "b.yaml")
+    monkeypatch.setattr(run_grid, "LOCK", tmp_path / "state" / "lock")
+    monkeypatch.setattr(run_grid, "_answers", lambda url: False)
     monkeypatch.setattr(run_grid, "WATCH_SECONDS", 0.0)
     monkeypatch.setattr(run_grid, "same_code", lambda commits: [])
     monkeypatch.setattr(run_grid, "git", lambda repo, *a: SimpleNamespace(
@@ -326,17 +365,152 @@ def test_another_client_ends_the_cell_and_the_run(grid):
         during=lambda: server.names.append("gemma2:9b")))
     with pytest.raises(run_grid.Stop, match="gemma2:9b"):
         made.run()
-    with pytest.raises(run_grid.Stop, match="holds gemma2:9b"):
+    with pytest.raises(run_grid.Stop, match="no cell starts.*gemma2:9b"):
         grid([cell("a")], host=host(FakeServer(["gemma2:9b"])),
              rerun=["a"]).run()
 
 
-def test_a_refused_model_call_stops_the_run(grid):
-    made = grid([cell("a"), cell("b")], processes=FakeProcesses(
-        log="litellm.APIError: AzureException APIError - Forbidden"))
+REFUSED = "litellm.APIError: AzureException APIError - Forbidden"
+
+
+@pytest.mark.parametrize("locus, logs", [
+    ("kernel", dict(log=REFUSED)),
+    # Agents that keep their own memory extract in the harness's process.
+    ("native", dict(harness_log=REFUSED))])
+def test_a_refused_model_call_stops_the_run(grid, locus, logs):
+    made = grid([cell("a", locus=locus), cell("b")],
+                processes=FakeProcesses(**logs))
     with pytest.raises(run_grid.Stop, match="refused or dropped"):
         made.run()
     assert len(made.processes.ran) == 1
+
+
+def test_the_local_servers_own_error_stops_nothing(grid):
+    """A Llama call once ended with Ollama's "token repeat limit
+    reached": the writer asks again, and a trial it fails is a failed
+    trial. It is counted."""
+    plan = [cell("a")]
+    made = grid(plan, processes=FakeProcesses(
+        log="litellm.APIConnectionError: OllamaException - token repeat "
+            "limit reached"))
+    assert made.run() == run_grid.DONE
+    record = json.loads((made.folder(plan[0]) / "cell.json").read_text())
+    assert record["local_errors"] == 1
+
+
+def test_a_cell_of_another_model_follows(grid):
+    """The last cell's chat model is the grid's own, not another
+    client's: 8 times in the decided order a GPT-4o or Llama cell follows
+    a Qwen one, the first at the 19th cell."""
+    server = FakeServer()
+    plan = [cell("qwen"), cell("gpt4o", model=None),
+            cell("llama", model="llama3.1:8b"), cell("again")]
+    made = grid(plan, host=host(server))
+    assert made.run() == run_grid.DONE
+    assert len(made.processes.ran) == 4 and server.names == []
+    # Left loaded by a launch that was killed, it stops nothing either.
+    left = FakeServer(["qwen2.5:7b"])
+    other = [cell("x", model=None), cell("y")]
+    run_grid.shutil.rmtree(grid.root)
+    assert grid(other, host=host(left)).run() == run_grid.DONE
+
+
+def test_one_slow_answer_ends_no_cell(grid):
+    """The driver looks tens of thousands of times in eleven days."""
+    server, laptop = FakeServer(), FakeMachine()
+    looks = iter(range(100))
+
+    def during():
+        server.deaf = run_grid.UNREAD - 1
+
+    processes = FakeProcesses(during=during)
+    harness = processes.harness
+
+    def started(*args):
+        process = harness(*args)
+        process.poll = lambda: None if next(looks) < 20 else 0
+        return process
+
+    processes.harness = started
+    made = grid([cell("a")], host=host(server, laptop), processes=processes)
+    assert made.run() == run_grid.DONE
+    # One that stays silent does end it.
+    server.deaf, looks = 0, iter(range(100))
+    processes.during = lambda: setattr(server, "deaf", 10 ** 6)
+    made = grid([cell("b")], host=host(server, laptop), processes=processes)
+    made.root = grid.root.with_name("other")
+    with pytest.raises((run_grid.Stop, TimeoutError)):
+        made.run()
+
+
+def test_a_server_that_changed_under_a_cell_ends_the_run(grid):
+    """Not only at the launch: the digests and the version are compared
+    from cell to cell."""
+    server = FakeServer()
+    made = grid([cell("a"), cell("b")], host=host(server))
+    real = made.processes.harness
+
+    def updated(*args):
+        server._version = "0.40.21"
+        return real(*args)
+
+    made.processes.harness = updated
+    with pytest.raises(run_grid.Stop, match="server changed"):
+        made.run()
+    assert len(made.processes.ran) == 1
+
+
+def test_a_sleep_anywhere_in_a_cell_sets_it_aside(grid):
+    """Between two trials too, which no trial's record shows."""
+    laptop = FakeMachine()
+    laptop.Watch = lambda: SimpleNamespace(
+        stop=lambda: {"slept_seconds": 100.0})
+    made = grid([cell("a")], host=host(machine=laptop))
+    assert made.run() == run_grid.STOPPED
+    assert "slept 100.0 s" in made.state(cell("a"))
+
+
+def test_nothing_is_touched_beside_a_kernel_that_runs(grid, monkeypatch):
+    server = FakeServer(["qwen2.5:7b"])
+    monkeypatch.setattr(run_grid, "_answers", lambda url: True)
+    with pytest.raises(run_grid.Stop, match="port 8000"):
+        grid([cell("a")], host=host(server)).run()
+    assert server.calls == [] and not run_grid.BACKUP.exists()
+
+
+def test_one_launch_holds_the_machine(grid):
+    held = run_grid.hold_lock()
+    with pytest.raises(run_grid.Stop, match="another launch"):
+        run_grid.hold_lock()
+    held.close()
+    run_grid.hold_lock().close()
+
+
+# -- a user given up ----------------------------------------------------------
+
+def test_a_user_is_given_up_only_after_failing_and_on_a_word(grid):
+    """The answers are greedy: the user would fail every time, and no
+    cell could be judged."""
+    plan = [cell("a")]
+    failed = FakeProcesses(
+        status=run_grid.HARNESS_FAILED_TRIAL,
+        harness_log="STOPPED AT A FAILED TRIAL: user 1 failed: boom")
+    assert grid(plan, processes=failed).run() == run_grid.STOPPED
+    for text in ("a:0", "a:x", "a"):
+        with pytest.raises(run_grid.Stop, match="accept-lost|no such"):
+            grid(plan, lost=[text]).run()
+    made = grid(plan, lost=["a:1"])
+    assert made.run() == run_grid.DONE
+    (args,) = made.processes.ran
+    assert args[args.index("--may-fail") + 1] == "1"
+    record = json.loads((made.folder(plan[0]) / "cell.json").read_text())
+    assert record["lost"] == [1]
+    assert grid(plan).run() == run_grid.DONE  # complete, and stays so
+
+
+def test_a_rerun_of_no_cell_is_refused(grid):
+    with pytest.raises(run_grid.Stop, match="no such cell"):
+        grid([cell("a")], rerun=["b"]).run()
 
 
 # -- money --------------------------------------------------------------------
@@ -369,6 +543,19 @@ def test_a_malformed_yes_is_refused(text):
     assert run_grid.approvals("v1:300, core:320.5") == {
         "v1": 300.0, "core": 320.5}
     assert run_grid.approvals("") == {}
+
+
+def test_a_cell_that_would_not_fit_does_not_start(grid):
+    """Cut at the ceiling it would be paid for and thrown away."""
+    plan = [cell("a", paid=True), cell("b", paid=True)]  # $0.20 each
+    made = grid(plan, approved={"v1": 0.3})
+    made.root.mkdir(parents=True)
+    made.ledger("v1").write_text('{"usd": 0.15}\n')
+    with pytest.raises(run_grid.Stop, match="higher ceiling") as stop:
+        made.run()
+    assert stop.value.status == run_grid.CEILING
+    assert made.processes.ran == []
+    assert grid(plan, approved={"v1": 0.6}).run() == run_grid.DONE
 
 
 def test_the_ceiling_ends_the_run_and_asks(grid):
@@ -438,12 +625,14 @@ def test_a_changed_config_is_refused_and_a_killed_drivers_put_back(grid):
 def test_a_batch_size_unlike_the_first_cells_stops_the_run(grid):
     made = grid([cell("a")])
     made.freeze()
-    made.check_batch({"qwen2.5:7b": {"batch": "1024"}})
-    made.check_batch({"qwen2.5:7b": {"batch": "1024"}})
+    first = {"batch": "1024", "context": "16384", "load_mode": None}
+    made.check_batch({"qwen2.5:7b": first})
+    # How the weights are read is Ollama's choice, and recorded.
+    made.check_batch({"qwen2.5:7b": {**first, "load_mode": "none"}})
     later = grid([cell("a")])
     later.freeze()
-    with pytest.raises(run_grid.Stop, match="free some memory"):
-        later.check_batch({"qwen2.5:7b": {"batch": "512"}})
+    with pytest.raises(run_grid.Stop, match="the first cell's with"):
+        later.check_batch({"qwen2.5:7b": {**first, "batch": "512"}})
 
 
 def test_a_launchs_prefix_is_used_once(grid):
@@ -502,6 +691,7 @@ def test_the_statement_comes_first_and_alone(tmp_path):
     (("--role", "dry_run", "--users", "2"), "network guard"),
     (("--role", "grid", "--users", "2"), "--users"),
     (("--role", "check"), "--only"),
+    (("--role", "grid"), "has one folder"),
 ])
 def test_a_role_without_what_it_needs_is_refused(tmp_path, args, why):
     done = launch(*args, "--prefix", "x", "--root", str(tmp_path / "r"))
@@ -528,7 +718,7 @@ def test_the_grid_needs_its_pre_registration(monkeypatch):
         returncode=1 if "rev-parse" in a else 0, stdout=""))
     with pytest.raises(run_grid.Stop, match="pre-registration"):
         run_grid.check_role(SimpleNamespace(role="grid", users=None,
-                                            only=None))
+                                            only=None, root=None))
 
 
 # -- stopping -----------------------------------------------------------------
@@ -547,15 +737,22 @@ def test_stopping_the_harness_stops_what_it_started(tmp_path):
     pid = int(child.read_text())
     processes.stop_all()
     assert process.returncode is not None and processes.running == []
+    def alive():
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
     for _ in range(100):
-        if not run_grid._group_alive(pid):
+        if not alive():
             break
         time.sleep(0.05)
-    assert not run_grid._group_alive(pid)
+    assert not alive()
 
 
 def test_an_earlier_launchs_processes_are_not_run_beside(grid):
-    other = subprocess.Popen(["sleep", "60"])
+    other = subprocess.Popen(["bash", "-c", "sleep 60; : run_evaluation"])
     try:
         grid.root.mkdir(parents=True)
         (grid.root / "running.json").write_text(json.dumps([other.pid]))
@@ -564,7 +761,29 @@ def test_an_earlier_launchs_processes_are_not_run_beside(grid):
     finally:
         other.send_signal(signal.SIGKILL)
         other.wait()
-    assert grid([cell("a")]).run() == run_grid.DONE
+    # After a restart the number is another program's.
+    program = subprocess.Popen(["sleep", "60"])
+    try:
+        (grid.root / "running.json").write_text(json.dumps([program.pid]))
+        assert grid([cell("a")]).run() == run_grid.DONE
+    finally:
+        program.kill()
+        program.wait()
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_nohup_keeps_a_run_through_a_hang_up(ignored):
+    """``nohup`` starts the driver with the hang-up ignored."""
+    code = ("import sys, os, signal; sys.path.insert(0, 'scripts'); "
+            "import run_grid; run_grid.handle_signals()\n"
+            "try:\n    os.kill(os.getpid(), signal.SIGHUP); print('on')\n"
+            "except KeyboardInterrupt: print('stopped')")
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+        text=True, preexec_fn=lambda: signal.signal(
+            signal.SIGHUP,
+            signal.SIG_IGN if ignored else signal.SIG_DFL))
+    assert done.stdout.strip() == ("on" if ignored else "stopped")
 
 
 def test_the_v1_driver_knows_the_150_user_schedule():

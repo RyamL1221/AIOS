@@ -5475,6 +5475,19 @@ cell.
   pilot's paired and adjusted spreads, the evened-out accuracy and the
   length cue come back as documented, and the anchors are the 165 answers
   of Subtask 17.
+- **What the review found** (rule 6; 9 errors, 9 imprecisions, all fixed
+  or stated): two would have stopped the grid on its first evening. The
+  driver took the last cell's own chat model for another client's
+  whenever the next cell used another assistant (8 times in the decided
+  order), and Ollama's batch size moves with the free memory, so the
+  second cell would have been refused. The dry run, on a stub, could show
+  neither. Also: refused Azure calls went unseen in the replicated and
+  native cells, whose agents extract in the harness's process; a dropped
+  connection would have bought the second judge's batch twice; a judge's
+  wrong snapshot was seen only after the whole pass; digests were
+  compared at the launch only; `nohup` did not protect the run; one slow
+  answer from the machine ended a paid cell; and pass/fail ablations got
+  a t test instead of the exact one.
 SUITES23A
 
 ## Notes for the paper

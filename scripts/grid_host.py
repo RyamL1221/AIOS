@@ -12,9 +12,10 @@ import importlib.util
 import json
 import re
 import shutil
+import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 CEREBRUM = ROOT.parent / "Cerebrum"
@@ -24,6 +25,10 @@ MANIFESTS = (Path.home() / ".ollama" / "models" / "manifests"
              / "registry.ollama.ai" / "library")
 MIN_FREE_GB = 20.0
 CHAT_CONTEXT = 16384  # llms.context_window
+# Ollama picks the batch from the memory free at the load: 512 or 1,024
+# for one model within minutes. Asked for at the load, it stays, and the
+# kernel's calls, which name none, do not reload the runner.
+CHAT_BATCH = 512
 
 _START = re.compile(r'msg="starting llama-server" cmd="(.*?)"\s*$')
 _REQUEST = re.compile(r'^\[GIN\] .*?\| (\d{3}) \|.*(GET|POST)\s+"([^"]+)"')
@@ -110,12 +115,23 @@ class Ollama:
         with urllib.request.urlopen(request, timeout=timeout) as reply:
             return json.loads(reply.read() or b"{}")
 
+    def _ask(self, route: str, times: int = 6, pause: float = 5.0) -> dict:
+        """``_call`` for a question worth repeating: a finished cell is
+        not lost to one slow answer."""
+        for turn in range(times):
+            try:
+                return self._call(route, timeout=10)
+            except (OSError, ValueError):
+                if turn == times - 1:
+                    raise
+                time.sleep(pause)
+
     def version(self) -> str:
-        return self._call("/api/version", timeout=10)["version"]
+        return self._ask("/api/version")["version"]
 
     def digests(self) -> Dict[str, str]:
         return {m["name"]: m["digest"] for m in
-                self._call("/api/tags", timeout=10)["models"]}
+                self._ask("/api/tags")["models"]}
 
     def loaded(self) -> List[str]:
         return sorted(m["name"] for m in
@@ -135,7 +151,8 @@ class Ollama:
         else:
             self._call("/api/generate", {
                 "model": name, "stream": False,
-                "options": {"num_ctx": CHAT_CONTEXT}})
+                "options": {"num_ctx": CHAT_CONTEXT,
+                            "num_batch": CHAT_BATCH}})
 
     def blobs(self) -> Dict[str, str]:
         """``{first 12 hex digits of the model's blob: its name}``."""
@@ -179,25 +196,43 @@ class Host:
     def free_gb(self) -> float:
         return self._disk(self.where).free / 1e9
 
-    def machine_problems(self) -> List[str]:
-        """Why no cell may run now, or go on: battery power, a closed
-        lid, a disk nearly full. What cannot be read is a problem too."""
-        found = []
+    def look(self, allowed: List[str]) -> Tuple[List[str], List[str]]:
+        """Why no cell may run now, or go on, as ``(known, unread)``:
+        battery power, a closed lid, a disk nearly full, a model loaded
+        that is not in ``allowed`` (another client's); and what could not
+        be read this time. One slow answer is no reason to end a cell:
+        the driver asks again."""
+        known, unread = [], []
         power, lid = self.machine.power_source(), self.machine.lid_closed()
-        if power != "ac":
-            found.append("on battery" if power == "battery"
-                         else "the power source cannot be read")
-        if lid is not False:
-            found.append("the lid is closed" if lid
-                         else "the lid cannot be read")
+        if power == "battery":
+            known.append("on battery")
+        elif power != "ac":
+            unread.append("the power source cannot be read")
+        if lid:
+            known.append("the lid is closed")
+        elif lid is None:
+            unread.append("the lid cannot be read")
         if self.free_gb() < MIN_FREE_GB:
-            found.append(f"{self.free_gb():.1f} GB free, under "
+            known.append(f"{self.free_gb():.1f} GB free, under "
                          f"{MIN_FREE_GB:.0f}")
-        return found
+        try:
+            other = [m for m in self.ollama.loaded() if m not in allowed]
+        except (OSError, ValueError, KeyError) as e:
+            unread.append(f"the model server does not answer ({e})")
+        else:
+            if other:
+                known.append("another client uses the model server: "
+                             f"{', '.join(other)} loaded")
+        return known, unread
 
-    def foreign_models(self, allowed: List[str]) -> List[str]:
-        """Loaded models the cell does not name: another client's."""
-        return [m for m in self.ollama.loaded() if m not in allowed]
+    def release(self) -> None:
+        """Unload every model: the next cell may name others. What is
+        left is unloaded by the next cell's ``prepare``."""
+        try:
+            for name in self.ollama.loaded():
+                self.ollama.unload(name)
+        except (OSError, ValueError, KeyError):
+            pass
 
     def server(self, models: List[str]) -> Dict[str, Any]:
         """The server's version and the models' digests."""
@@ -216,14 +251,21 @@ class Host:
         for name in sorted(models, key=lambda m: "embed" not in m):
             self.ollama.load(name)
         loads = self.ollama.since(mark)["loads"]
-        return {load["model"]: {k: load[k] for k in (
+        runners = {load["model"]: {k: load[k] for k in (
             "batch", "context", "load_mode")} for load in loads}
+        missing = [m for m in models if m not in runners]
+        if missing:
+            raise RuntimeError(f"the model server's log shows no start of "
+                               f"{', '.join(missing)}")
+        return runners
 
     def after(self, mark: int, models: List[str],
-              generations: Optional[int]) -> Dict[str, Any]:
+              generations: Optional[int],
+              runners: Dict[str, dict]) -> Dict[str, Any]:
         """What the server did during the cell, with ``problems``: a
-        model the cell does not name, a restart, an eviction, or more
-        chat requests than the kernel made (another client on the same
+        model the cell does not name, a restart, an eviction, a chat
+        model that came back with another batch, or other than the
+        kernel's number of chat requests (another client on the same
         model)."""
         seen = self.ollama.since(mark)
         found = []
@@ -233,6 +275,11 @@ class Host:
                        - set(models))
         if other:
             found.append(f"another client loaded {', '.join(other)}")
+        for load in seen["loads"]:
+            wanted = runners.get(load["model"], {}).get("batch")
+            if load["model"] in models and load["batch"] != wanted:
+                found.append(f"{load['model']} came back with batch "
+                             f"{load['batch']}, not {wanted}")
         if seen["evictions"]:
             found.append(f"{seen['evictions']} evictions")
         chats = sum(seen["requests"].get(route, 0) for route in (
@@ -247,14 +294,14 @@ class DryHost(Host):
     """CI's container: no battery, lid or Ollama log. The stub server's
     version and models are read; the rest is not checked, and says so."""
 
-    def machine_problems(self) -> List[str]:
-        return []
+    def look(self, allowed: List[str]) -> Tuple[List[str], List[str]]:
+        return [], []
 
-    def foreign_models(self, allowed: List[str]) -> List[str]:
-        return []
+    def release(self) -> None:
+        pass
 
     def prepare(self, models: List[str]) -> Dict[str, Any]:
         return {"not checked": "dry run"}
 
-    def after(self, mark, models, generations) -> Dict[str, Any]:
+    def after(self, mark, models, generations, runners) -> Dict[str, Any]:
         return {"not checked": "dry run", "problems": []}
