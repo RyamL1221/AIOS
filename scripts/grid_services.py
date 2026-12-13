@@ -127,6 +127,8 @@ def find_keys(folder: Path, values: List[str]) -> List[str]:
                         found.append(name)
                         break
                     tail = text[-longest:]
+        except FileNotFoundError:
+            continue
         except OSError:
             found.append(f"{name} (cannot be read)")
     return found
