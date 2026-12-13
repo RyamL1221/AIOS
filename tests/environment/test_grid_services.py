@@ -82,6 +82,29 @@ def test_a_proxy_is_not_asked_for_the_jobs_own_services(monkeypatch):
     assert env["http_proxy"] == "http://proxy:1"
 
 
+def test_a_proxy_is_not_asked_by_the_job_itself(tmp_path):
+    """The job looks at its own services too: with a proxy in the login
+    environment, no Ollama ever "started"."""
+    code = ("import http.server, sys, threading\n"
+            f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+            "import grid_services, {name}\n"
+            "s = http.server.ThreadingHTTPServer(('127.0.0.1', 0),"
+            " http.server.SimpleHTTPRequestHandler)\n"
+            "threading.Thread(target=s.serve_forever, daemon=True).start()\n"
+            "try: {name}.main(['--help'])\n"
+            "except SystemExit: pass\n"
+            "print(grid_services.answers("
+            "'http://127.0.0.1:%d/' % s.server_port))\n")
+    for name in ("grid_job", "run_grid_judge", "run_grid"):
+        done = subprocess.run(
+            [sys.executable, "-c", code.replace("{name}", name)],
+            capture_output=True, text=True, cwd=tmp_path,
+            env={**{k: v for k, v in os.environ.items()
+                    if k.lower() != "no_proxy"},
+                 "http_proxy": "http://127.0.0.1:9"})
+        assert done.stdout.splitlines()[-1] == "True", (name, done.stderr)
+
+
 def test_the_switch_that_keeps_a_env_file_unread(tmp_path):
     """It is python-dotenv's own: without it ``load_dotenv`` reads."""
     (tmp_path / ".env").write_text("PLANTED=yes\n")
@@ -106,6 +129,15 @@ def test_a_key_is_found_wherever_it_lies(tmp_path, monkeypatch):
     assert services.find_keys(tmp_path, [KEY]) == [
         "edge.log", "sub/store.db"]
     assert services.find_keys(tmp_path, []) == []
+    # One that cannot be read is named: it was not searched.
+    locked = tmp_path / "locked"
+    locked.write_text("?")
+    locked.chmod(0)
+    try:
+        assert "locked (cannot be read)" in services.find_keys(
+            tmp_path, [KEY])
+    finally:
+        locked.chmod(0o600)
 
 
 # -- processes ----------------------------------------------------------------

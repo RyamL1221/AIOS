@@ -69,7 +69,7 @@ import socket
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -79,7 +79,7 @@ from grid_job import (  # noqa: E402
     AIOS, CEREBRUM, CODE, DRIVER, DRY_EXTRACTOR, DRY_MODELS, cerebrum, git,
     same_code, say, write_at_once,
 )
-from grid_services import NEO4J_IMAGE, answers  # noqa: E402
+from grid_services import NEO4J_IMAGE, answers, direct  # noqa: E402
 
 JOB = AIOS / "scripts" / "grid_job.py"
 PYTHON = AIOS / ".venv" / "bin" / "python"
@@ -196,7 +196,10 @@ class Local:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             left = [p for p in _pids(folder) if _is_ours(p)]
             for pid in left:
-                os.killpg(pid, sig)
+                try:
+                    os.killpg(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass  # it ended meanwhile
             for _ in range(100):
                 if not any(map(_is_ours, left)):
                     break
@@ -254,7 +257,8 @@ class Slurm:
         """Without Slurm's own variables: they override the script's
         lines (its name, ``--export=NONE``, ``--no-requeue``)."""
         return {k: v for k, v in os.environ.items()
-                if not k.startswith(("SBATCH_", "SQUEUE_", "SLURM_"))}
+                if k == "SLURM_CONF" or not k.startswith(
+                    ("SBATCH_", "SQUEUE_", "SLURM_"))}
 
     def script(self, folder: Path, cell: dict) -> Path:
         """The job script: no key and no variable of this shell in it."""
@@ -549,8 +553,8 @@ class Grid:
 
     def settle(self, cell: dict) -> Optional[dict]:
         """Take in a job that has ended: a failed one is set aside, one
-        that refused or was interrupted leaves the cell as it was. The
-        verdict of a failed or refused one is returned."""
+        that refused or was interrupted leaves the cell as it was. What
+        came of a job that did not complete its cell is returned."""
         state, folder = self.state(cell), self.folder(cell)
         if state == "failed":
             verdict = json.loads((folder / "cell_failed.json").read_text())
@@ -565,12 +569,19 @@ class Grid:
             return {**verdict, "refused": True}
         if state == "interrupted":
             if never_started(folder):
+                job = json.loads((folder / "job.json").read_text())
                 shutil.rmtree(folder)
-            elif self.interruptions(cell):
+                self.note_rerun(cell["name"], job["run_id"].split("-")[0],
+                                False)
+                return None
+            if self.interruptions(cell):
                 self.set_aside(cell, ["interrupted twice"])
             else:
                 self.move_away(folder, cell["name"], ["interrupted"])
+                (self.root / "aside" / f"{cell['name']}.json").unlink(
+                    missing_ok=True)
                 say(f"{cell['name']} was interrupted: it runs again")
+            return {"why": ["interrupted"], "interrupted": True}
         elif state == "complete":
             (self.root / "aside" / f"{cell['name']}.json").unlink(
                 missing_ok=True)
@@ -665,15 +676,15 @@ class Grid:
                        "it first", REFUSED)
         running = [cell for folder, cell in folders.items()
                    if folder in alive]
+        for cell in self.plan:
+            if cell not in running:
+                self.judge_verdict(cell, self.settle(cell))
         answered = {name for name, prefixes in self.reruns().items()
                     if self.prefix in prefixes}
         for name in sorted(self.rerun & answered):
             say(f"--rerun {name} was answered under prefix {self.prefix}: "
                 "a new prefix runs it again")
         self.rerun -= answered
-        for cell in self.plan:
-            if cell not in running:
-                self.judge_verdict(cell, self.settle(cell))
         finished, passed_over, waiting = 0, [], False
         for cell in self.plan:
             if cell in running:
@@ -721,13 +732,13 @@ class Grid:
                 running.append(cell)
                 continue
             verdict = self.settle(cell)
+            if verdict and verdict.get("interrupted"):
+                raise Stop(f"{cell['name']} was interrupted: see its "
+                           "job.out under set_aside")
             self.judge_verdict(cell, verdict)
-            if self.state(cell) == "complete":
+            if verdict is None:
                 finished += 1
                 say(f"done {cell['name']}")
-            elif verdict is None:
-                raise Stop(f"{cell['name']} was interrupted: see its "
-                           "job.out")
         say(f"{finished} of {len(self.plan)} cells complete"
             + (f", {len(running)} queued or running" if running else ""))
         for line in passed_over:
@@ -737,18 +748,35 @@ class Grid:
         return UNFINISHED if running or waiting else STOPPED
 
     def in_a_row(self) -> int:
-        """The cells that failed since the last one that completed, in the
-        order their jobs ended, over every pass and launch."""
-        ended = [(json.loads(path.read_text())["ended_at"],
-                  path.name == "cell.json") for path in (
-            *self.root.glob("cells/*/cell.json"),
-            *self.root.glob("set_aside/*/cell_failed.json"))]
-        count = 0
-        for _, complete in sorted(ended, reverse=True):
-            if complete:
+        """The cells that failed or were cut short since the last one that
+        completed, in the order their jobs ended, over every pass and
+        launch."""
+        names = {c["name"] for c in self.plan}
+        ended = [(json.loads(path.read_text())["ended_at"], None)
+                 for path in self.root.glob("cells/*/cell.json")]
+        for folder in self.root.glob("set_aside/*"):
+            name, _, stamp = folder.name.rpartition("_")
+            if name not in names:
+                continue  # a probe's
+            for file, key in (("cell_failed.json", "ended_at"),
+                              ("interrupted.json", "at")):
+                if (folder / file).exists():
+                    ended.append((json.loads(
+                        (folder / file).read_text())[key], name))
+                    break
+            else:
+                # Lost with its node: known when it was moved away.
+                if "interrupted" in json.loads(
+                        (folder / "why.json").read_text())[0]:
+                    ended.append((datetime.strptime(
+                        stamp, "%Y%m%dT%H%M%S%f").astimezone(
+                        timezone.utc).isoformat(), name))
+        failed = set()
+        for _, name in sorted(ended, key=lambda e: e[0], reverse=True):
+            if name is None:
                 break
-            count += 1
-        return count
+            failed.add(name)
+        return len(failed)
 
     def judge_verdict(self, cell: dict, verdict: Optional[dict]) -> None:
         """Whether a job that did not complete its cell ends the run."""
@@ -765,8 +793,8 @@ class Grid:
             raise Stop(f"{cell['name']}: {why}")
         failed = self.in_a_row()
         if failed >= IN_A_ROW:
-            raise Stop(f"{failed} cells set aside in a row: look before "
-                       "going on")
+            raise Stop(f"{failed} cells failed or cut short in a row: look "
+                       "before going on")
 
 
 def never_started(folder: Path) -> bool:
@@ -880,6 +908,7 @@ def _interrupted(signum, frame):
 
 
 def main(argv=None) -> int:
+    os.environ.update(direct(os.environ))
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--role", required=True,
                         choices=("grid", "check", "dry_run"))

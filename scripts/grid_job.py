@@ -279,6 +279,9 @@ class Job:
             self.work = Path(tempfile.mkdtemp(prefix="grid_", dir=scratch))
         else:
             self.work.mkdir()
+        # A job killed without warning leaves them there.
+        write_at_once(self.folder / "work.json", {
+            "stores": str(self.work), "host": self.hardware.get("host")})
 
     def close_work(self) -> None:
         """Pack the stores into the folder; none is left elsewhere. Those
@@ -431,7 +434,10 @@ class Job:
             "at": now(), "run_id": self.job["run_id"], "trial_index": None,
             "usd": self.cell["rate_usd"], "priced": False,
             "note": "under way when the job was stopped"}))
-        path.write_text("\n".join(kept) + "\n")
+        # Never half of it: a full disk must not lose what was spent.
+        partial = self.folder / "spend.partial"
+        partial.write_text("\n".join(kept) + "\n")
+        partial.replace(path)
         self.in_flight = False
 
     def run(self) -> int:
@@ -505,8 +511,7 @@ class Job:
             "cap_usd": self.job.get("cap_usd"), "lost": self.job["lost"],
             "hardware": self.hardware, "started_at": now()}
         write_at_once(self.folder / "started.json", {
-            "pid": os.getpid(), "host": self.hardware.get("host"),
-            "stores": str(self.work), "at": record["started_at"]})
+            "pid": os.getpid(), "host": self.hardware.get("host"), "at": record["started_at"]})
         say(f"start {self.cell['name']} ({self.cell['users']} users)")
         try:
             why, stop, status = self.attempt(args, keys, host, record)
@@ -607,7 +612,8 @@ class Job:
                 self.services.ServiceError) as e:
             say(f"the probe failed: {e}")
             write_at_once(self.folder / "cell_failed.json",
-                          {**found, "why": [str(e)], "stop": True})
+                          {**found, "why": [str(e)], "stop": True,
+                           "ended_at": now()})
             return FAILED
         finally:
             self.processes.stop_all()
@@ -637,6 +643,7 @@ def _interrupted(signum, frame):
 
 
 def main(argv=None) -> int:
+    os.environ.update(grid_services.direct(os.environ))
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("folder", type=Path)
     args = parser.parse_args(argv)

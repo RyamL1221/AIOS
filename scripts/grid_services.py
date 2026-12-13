@@ -60,16 +60,21 @@ def answers(url: str) -> bool:
         return False
 
 
+def direct(env) -> Dict[str, str]:
+    """The variables that keep a proxy from being asked for this machine's
+    own services: the job's, its children's and the driver's calls."""
+    given = env.get("no_proxy") or env.get("NO_PROXY") or ""
+    hosts = [h for h in given.split(",")
+             if h and h not in ("127.0.0.1", "localhost")]
+    value = ",".join([*hosts, "127.0.0.1", "localhost"])
+    return {"no_proxy": value, "NO_PROXY": value}
+
+
 def clean_env(**extra: str) -> Dict[str, str]:
     """This process's environment without credentials, with ``extra``.
     No child reads a ``.env`` by itself: what it needs is given to it."""
     env = {k: v for k, v in os.environ.items() if not SECRET_NAME.search(k)}
-    # Its own services are on this machine: a proxy is not asked for them.
-    direct = ",".join(filter(None, (
-        env.get("no_proxy") or env.get("NO_PROXY"), "127.0.0.1",
-        "localhost")))
-    return {**env, "no_proxy": direct, "NO_PROXY": direct,
-            "PYTHON_DOTENV_DISABLED": "1",
+    return {**env, **direct(env), "PYTHON_DOTENV_DISABLED": "1",
             "PYTHONDONTWRITEBYTECODE": "1", **extra}
 
 
@@ -104,23 +109,26 @@ def secret_values(*sources: Dict[str, str]) -> List[str]:
 
 
 def find_keys(folder: Path, values: List[str]) -> List[str]:
-    """The files under ``folder`` that hold one of ``values``."""
+    """The files under ``folder`` that hold one of ``values``, and those
+    that could not be searched."""
+    if not values:
+        return []
     wanted = [v.encode() for v in values]
-    longest = max(map(len, wanted), default=0)
+    longest = max(map(len, wanted))
     found = []
     for path in sorted(p for p in Path(folder).rglob("*")
                        if p.is_file() and not p.is_symlink()):
-        tail = b""
-        with open(path, "rb") as handle:
-            while wanted:
-                block = handle.read(1 << 22)
-                if not block:
-                    break
-                text = tail + block
-                if any(v in text for v in wanted):
-                    found.append(str(path.relative_to(folder)))
-                    break
-                tail = text[-longest:]
+        tail, name = b"", str(path.relative_to(folder))
+        try:
+            with open(path, "rb") as handle:
+                while block := handle.read(1 << 22):
+                    text = tail + block
+                    if any(v in text for v in wanted):
+                        found.append(name)
+                        break
+                    tail = text[-longest:]
+        except OSError:
+            found.append(f"{name} (cannot be read)")
     return found
 
 

@@ -771,7 +771,7 @@ the nodes reach Azure and that Azure admits their address.
 - *The disk check sees the disk, not a quota*: a full home quota shows as
   a job that fails.
 - *A job killed without warning* (`SIGKILL`, a node that dies) leaves its
-  scratch directory on the node, named in `started.json`, and does not
+  scratch directory on the node, named in `work.json`, and does not
   book the user it was serving: up to $0.42.
 - *A stop does not recall jobs already submitted*: those queued still
   start, each under its own ceiling. `scancel` them.
@@ -859,7 +859,8 @@ refused. `sbatch` and `squeue` were stand-ins.
 **What stops what.**
 - *The cell is set aside, and the run goes on*: a failed trial, results
   that are not the cell's, a sleep, a memory request in a kernel with
-  memory off, a chat turn a v2 kernel stored. Two in a row stop the run.
+  memory off, a chat turn a v2 kernel stored. Two cells that failed or
+  were cut short with none completed between them stop the run.
 - *The run stops too*: a refused or dropped call to Azure, a model server
   that changed or stopped answering, another client on it, under 20 GB
   free, the key found in a file, a cell's ceiling; on the laptop battery
