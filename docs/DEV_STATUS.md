@@ -5461,12 +5461,19 @@ cell.
   decided order (48 v1, 63 of option (b)'s others, 59 more). Its
   statement reproduces $1,130 and 258.3 hours. `users_v2_schedule.json`
   is balanced in each block of 30; `--native-k` runs Amendment 7's cell.
-- **The driver** (AIOS `scripts/run_grid.py`, `grid_host.py`): one kernel
-  per cell; a cell is complete only with `cell.json`, written last;
-  nothing of known issue 66 is repeated; known issues 62 and 63 are
-  refusals and records. It holds no judge and spends only on a stage's
-  yes. The five older drivers are unchanged but for v1's, which learned
-  `DATASET=users_v1`.
+- **The driver** (AIOS `scripts/run_grid.py`) and **the job**
+  (`grid_job.py`, with `grid_services.py` and `grid_host.py`). The user
+  added on 2026-12-12 that the grid will probably run on the CS iLab
+  servers, so a cell is one self-contained job: it starts its own Ollama,
+  Neo4j and kernel on free ports, with its config, stores and logs in its
+  folder, checks itself and writes a verdict. The driver runs it as a
+  child process or submits it to Slurm. A cell is complete only with
+  `cell.json`, written last; nothing of known issue 66 is repeated; known
+  issues 62 and 63 are refusals and records. It holds no judge and spends
+  only on a stage's yes, with a ceiling per cell. `AIOS_KERNEL_CONFIG`
+  names the kernel's config file (new; absent, the checkout's). The five
+  older drivers are unchanged but for v1's, which learned
+  `DATASET=users_v1`. Nothing ran on iLab and nothing was submitted.
 - **The harness records more**: each trial's power source, lid and sleep;
   the models that answered the chats; a ledger of everything a cell
   spends (`--ledger-scope all`).
@@ -5494,7 +5501,11 @@ cell.
   refused as "served by no named model", and so was the rerun of a cell
   with a user given up; and a judge window with rows of another snapshot
   stayed open and went on spending. The driver can now be mended between
-  cells without orphaning those already paid for.
+  launches without orphaning the cells already paid for.
+- **What the third pass found**: a cell named the driver committed while
+  it ran as the one that ran it. Fixed, with one corner of a refused
+  rerun.
+JOBREVIEW
 - **A kernel bug the dry run found**: when the first batch of a kernel
   held two requests for an Ollama model its config does not list, the
   first registered the model and the second was refused ("Selected LLMs
