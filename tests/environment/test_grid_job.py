@@ -618,7 +618,11 @@ def test_a_cells_log_begins_where_the_loading_ended(tmp_path):
     assert before["prompts"] == 1
     mark = server.mark()
     assert mark == log.stat().st_size
-    assert server.since(mark)["prompts"] == 0
+    with open(log, "a") as handle:
+        handle.write('[GIN] 2026/12/12 - 21:00:00 | 200 | 1ms | 127.0.0.1 '
+                     '| GET      "/api/ps"\n')
+    later = server.since(mark)
+    assert later["prompts"] == 0 and later["requests"] == {"/api/ps": 1}
     log.write_text("")
     assert server.since(mark)["rotated"]
 
