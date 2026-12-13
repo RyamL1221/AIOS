@@ -64,3 +64,33 @@ def test_max_tokens_from_the_llms_entry_reaches_the_call():
                                       "backend": "azure"}])
     assert kwargs["max_tokens"] == 1000
     assert "max_tokens" not in syscall.decoding
+
+
+def test_a_first_batch_of_an_unlisted_model_is_served_whole():
+    """Two probes at once were the first requests of a model the config
+    does not list (Subtask 23a's dry run, a concurrent cell): the first
+    registered it, and the second was refused as unavailable."""
+    adapter = _adapter("gpt-4o", "azure/gpt-4o")
+    adapter.available_llm_names = ["gpt-4o"]
+
+    def register(name):
+        adapter.available_llm_names.append(name)
+        return True
+
+    syscalls = [_Syscall(query=LLMQuery(
+        messages=[{"role": "user", "content": "hi"}],
+        llms=[{"name": "qwen2.5:7b", "backend": "ollama"}]))
+        for _ in range(3)]
+    for syscall in syscalls:
+        for name in ("set_status", "set_response", "set_end_time"):
+            setattr(syscall, name, MagicMock())
+        syscall.event = MagicMock()
+    adapter.router = SimpleNamespace(
+        get_model_idxs=lambda lists, queries: [0] * len(lists))
+    served = []
+    with patch.object(adapter, "_dynamic_register_ollama_model", register), \
+            patch.object(adapter, "_process_batch_for_model",
+                         lambda idx, tasks: served.extend(tasks) or []):
+        adapter.execute_llm_syscalls(syscalls)
+    assert served == syscalls
+    assert not any(sc.set_response.called for sc in syscalls)
