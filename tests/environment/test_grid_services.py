@@ -72,6 +72,16 @@ def test_no_child_inherits_a_credential(monkeypatch):
     assert env["PYTHON_DOTENV_DISABLED"] == "1"
 
 
+def test_a_proxy_is_not_asked_for_the_jobs_own_services(monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://proxy:1")
+    monkeypatch.setenv("no_proxy", "example.edu")
+    env = services.clean_env()
+    for name in ("no_proxy", "NO_PROXY"):
+        assert env[name].split(",")[-2:] == ["127.0.0.1", "localhost"]
+    assert "example.edu" in env["no_proxy"]
+    assert env["http_proxy"] == "http://proxy:1"
+
+
 def test_the_switch_that_keeps_a_env_file_unread(tmp_path):
     """It is python-dotenv's own: without it ``load_dotenv`` reads."""
     (tmp_path / ".env").write_text("PLANTED=yes\n")
@@ -160,7 +170,7 @@ http.server.HTTPServer((host, int(port)), H).serve_forever()
 """
 
 
-def test_two_jobs_have_a_model_server_each(tmp_path):
+def test_two_jobs_have_a_model_server_each(tmp_path, monkeypatch):
     """Without root: a file, a port, a home and a log of the job's own;
     the models are shared, and never pruned."""
     binary, models = tmp_path / "bin" / "ollama", tmp_path / "models"
@@ -168,6 +178,8 @@ def test_two_jobs_have_a_model_server_each(tmp_path):
     binary.write_text(SERVER)
     binary.chmod(0o755)
     processes = services.Processes()
+    # A setting of the shell that launched it, unlike the probe's.
+    monkeypatch.setenv("OLLAMA_KV_CACHE_TYPE", "q4_0")
     try:
         with pytest.raises(services.ServiceError, match="no Ollama models"):
             services.start_ollama(processes, tmp_path, tmp_path,
@@ -187,6 +199,7 @@ def test_two_jobs_have_a_model_server_each(tmp_path):
             assert seen["args"] == ["serve"]
             assert seen["env"]["OLLAMA_MODELS"] == str(models)
             assert seen["env"]["OLLAMA_NOPRUNE"] == "1"
+            assert "OLLAMA_KV_CACHE_TYPE" not in seen["env"]
             assert (folder / "ollama.log").exists()
         assert urls[0] != urls[1] and all(map(services.answers, urls))
     finally:
@@ -263,3 +276,39 @@ def test_the_machine_is_recorded(monkeypatch):
     assert found["gpus"][0]["driver_version"] == "570.1"
     # No GPU at all is a kind too: not a GPU's.
     assert services.hardware(lambda *command: "")["kind"]["gpu"] is None
+
+
+# -- the judge window's kernel ------------------------------------------------
+
+@pytest.mark.parametrize("leaks", [False, True])
+def test_the_judges_kernel_log_is_private_and_searched(
+        tmp_path, monkeypatch, key_file, leaks):
+    import run_grid_judge
+
+    seen = []
+
+    def judge(command, **options):
+        seen.append(command)
+        return subprocess.CompletedProcess(
+            command, run_grid_judge.run_grid.NOT_APPROVED
+            if len(seen) == 1 else 0)
+
+    def start_kernel(processes, folder, work, config, env):
+        (folder / "kernel.log").write_text(
+            env["AZURE_API_KEY"] if leaks else "fine")
+        return "http://127.0.0.1:1"
+
+    monkeypatch.setattr(run_grid_judge.subprocess, "run", judge)
+    monkeypatch.setattr(services, "start_kernel", start_kernel)
+    monkeypatch.setattr(services, "kernel_config", lambda *a: None)
+    old = os.umask(0o022)
+    try:
+        status = run_grid_judge.main([
+            "--root", str(tmp_path / "grid"), "--window", "w1", "--approve",
+            "gpt-5.4:1", "--env-file", str(key_file)])
+    finally:
+        os.umask(old)
+    folder = tmp_path / "grid" / "judge_kernel" / "w1"
+    assert folder.stat().st_mode & 0o077 == 0
+    assert (folder / "kernel.log").stat().st_mode & 0o077 == 0
+    assert (status == 0) is not leaks and len(seen) == 2

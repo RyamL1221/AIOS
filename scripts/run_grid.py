@@ -191,6 +191,16 @@ class Local:
         write_at_once(folder / "submitted.json", {"pid": self.process.pid})
         self.process.wait()
         self.process = None
+        # A job that was killed outright stopped nothing, and what it
+        # started has sessions of its own: a harness would go on spending.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            left = [p for p in _pids(folder) if _is_ours(p)]
+            for pid in left:
+                os.killpg(pid, sig)
+            for _ in range(100):
+                if not any(map(_is_ours, left)):
+                    break
+                time.sleep(0.1)
 
     def running(self, folders: List[Path]) -> Set[Path]:
         """Those of ``folders`` whose job, or something it started, still
@@ -239,6 +249,13 @@ class Slurm:
         self.parallel = self.options["max_jobs"]
         self.paid_parallel = self.options["max_paid_jobs"]
 
+    @staticmethod
+    def environment() -> Dict[str, str]:
+        """Without Slurm's own variables: they override the script's
+        lines (its name, ``--export=NONE``, ``--no-requeue``)."""
+        return {k: v for k, v in os.environ.items()
+                if not k.startswith(("SBATCH_", "SQUEUE_", "SLURM_"))}
+
     def script(self, folder: Path, cell: dict) -> Path:
         """The job script: no key and no variable of this shell in it."""
         o = self.options
@@ -252,7 +269,8 @@ class Slurm:
                        REFUSED)
         minutes = math.ceil(hours * 60)
         lines = [f"--job-name=grid-{cell['name']}",
-                 f"--output={folder}/job.out", "--export=NONE",
+                 f"--output={folder}/job.out", "--open-mode=append",
+                 "--export=NONE",
                  "--no-requeue", "--nodes=1", "--ntasks=1",
                  f"--gres={o['gres']}",
                  f"--time={minutes // 60}:{minutes % 60:02d}:00",
@@ -279,7 +297,8 @@ class Slurm:
             say(f"not submitted: sbatch {path}")
             return
         done = subprocess.run(["sbatch", "--parsable", str(path)],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True,
+                              env=self.environment())
         if done.returncode:
             raise Stop(f"sbatch: {done.stderr.strip()[-500:]}")
         job = done.stdout.strip().split(";")[0]
@@ -295,7 +314,7 @@ class Slurm:
             return set()
         done = subprocess.run(
             ["squeue", "--noheader", "--me", "--format=%j"],
-            capture_output=True, text=True)
+            capture_output=True, text=True, env=self.environment())
         if done.returncode:
             raise Stop(f"squeue: {done.stderr.strip()[-500:]}")
         queued = done.stdout.split()
@@ -314,7 +333,8 @@ class Grid:
                  approved: Dict[str, float], site: dict, launcher,
                  users: Optional[int] = None,
                  rerun: Optional[List[str]] = None, free_only: bool = False,
-                 lost: Optional[List[str]] = None):
+                 lost: Optional[List[str]] = None,
+                 driver: Optional[Dict[str, str]] = None):
         self.root, self.role, self.prefix = Path(root), role, prefix
         self.plan, self.approved, self.site = plan, approved, site
         self.launcher = launcher
@@ -327,7 +347,7 @@ class Grid:
         self.models = sorted({c["harness"][c["harness"].index(
             "--assistant-model") + 1] for c in plan})
         # The code this launch began with, whatever is committed later.
-        self.driver = self.commits(DRIVER)
+        self.driver = driver or self.commits(DRIVER)
         self.frozen: Dict[str, Any] = {}
 
     @staticmethod
@@ -382,7 +402,13 @@ class Grid:
         if not record.exists():
             if folder.exists():
                 self.ended_badly(folder)
-                self.move_away(folder, "probe", ["no verdict"])
+                if never_started(folder):
+                    shutil.rmtree(folder)
+                else:
+                    self.move_away(folder, "probe", ["no verdict"])
+                    raise Stop("the probe left no verdict (a time limit, a "
+                               "lost node, an error): see its job.out "
+                               "under set_aside, then launch again")
             graph = graph or any(c["backend"] == "graphiti"
                                  for c in self.plan)
             cell = {"name": "probe", "paid": False, "users": 1,
@@ -426,6 +452,9 @@ class Grid:
         known = json.loads(path.read_text()) if path.exists() else {}
         for text in self.new_lost:
             name, _, user = text.rpartition(":")
+            if user.isdigit() and int(user) in known.get(name, []):
+                self.rerun.add(name)
+                continue
             note = self.root / "aside" / f"{name}.json"
             why = json.loads(note.read_text())["why"] if note.exists() \
                 else []
@@ -433,10 +462,30 @@ class Grid:
                     f"user {user} failed" in w for w in why):
                 raise Stop(f"--accept-lost {text}: no record that this "
                            "user's trial failed in this cell", REFUSED)
+            if (self.root / "cells" / name).exists():
+                raise Stop(f"--accept-lost {text}: the cell's job runs or "
+                           "has ended since: launch without this first",
+                           REFUSED)
             known[name] = sorted({*known.get(name, []), int(user)})
             self.rerun.add(name)
         if self.new_lost:
             write_at_once(path, known)
+
+    # -- a word is given once -----------------------------------------------
+
+    def reruns(self) -> Dict[str, List[str]]:
+        """``{cell: the prefixes whose --rerun was answered}``: the same
+        command given again to take in what ended pays for no cell
+        twice."""
+        path = self.root / "reruns.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def note_rerun(self, name: str, prefix: str, done: bool) -> None:
+        known = self.reruns()
+        prefixes = {*known.get(name, [])}
+        (prefixes.add if done else prefixes.discard)(prefix)
+        write_at_once(self.root / "reruns.json",
+                      {**known, name: sorted(prefixes)})
 
     # -- a cell's state -----------------------------------------------------
 
@@ -509,12 +558,13 @@ class Grid:
             return verdict
         if state == "refused":
             verdict = json.loads((folder / "refused.json").read_text())
+            job = json.loads((folder / "job.json").read_text())
             self.move_away(folder, cell["name"], verdict["why"])
+            self.note_rerun(cell["name"], job["run_id"].split("-")[0],
+                            False)
             return {**verdict, "refused": True}
         if state == "interrupted":
-            if not any((folder / name).exists() for name in (
-                    "submitted.json", "job.out", "started.json")):
-                # Written with --no-submit and never submitted.
+            if never_started(folder):
                 shutil.rmtree(folder)
             elif self.interruptions(cell):
                 self.set_aside(cell, ["interrupted twice"])
@@ -528,17 +578,25 @@ class Grid:
 
     # -- money --------------------------------------------------------------
 
+    @staticmethod
+    def ledger(folder: Path) -> float:
+        """What a job's ledger holds. A line cut short is a user of
+        unknown spend: booked at the cell's expected rate."""
+        path, total = folder / "spend.jsonl", 0.0
+        for line in path.read_text().splitlines() if path.exists() else ():
+            try:
+                total += json.loads(line)["usd"]
+            except ValueError:
+                total += json.loads((folder / "job.json").read_text())[
+                    "cell"]["rate_usd"]
+        return total
+
     def spent(self, stage: str) -> float:
         """What the stage's cells spent, those set aside included."""
-        names = {c["name"] for c in self.plan if c["stage"] == stage}
-        total = 0.0
-        for path in (*self.root.glob("cells/*/spend.jsonl"),
-                     *self.root.glob("set_aside/*/spend.jsonl")):
-            for line in path.read_text().splitlines():
-                row = json.loads(line)
-                if row["run_id"].rsplit("--", 1)[-1] in names:
-                    total += row["usd"]
-        return total
+        return sum(self.ledger(path.parent) for path in (
+            *self.root.glob("cells/*/job.json"),
+            *self.root.glob("set_aside/*/job.json"))
+            if json.loads(path.read_text())["cell"].get("stage") == stage)
 
     def cap(self, cell: dict, running: List[dict]) -> Optional[float]:
         """The cell's own ceiling under its stage's, less what the stage
@@ -551,11 +609,8 @@ class Grid:
             if other["paid"] and other["stage"] == cell["stage"]:
                 folder = self.folder(other)
                 job = json.loads((folder / "job.json").read_text())
-                ledger = folder / "spend.jsonl"
-                gone = sum(json.loads(line)["usd"] for line in (
-                    ledger.read_text().splitlines()
-                    if ledger.exists() else ()))
-                held += max(0.0, (job["cap_usd"] or 0.0) - gone)
+                held += max(0.0, (job["cap_usd"] or 0.0)
+                            - self.ledger(folder))
         left = ceiling - self.spent(cell["stage"]) - held
         cost = cell["rate_usd"] * cell["users"]
         if cost > left:
@@ -610,13 +665,15 @@ class Grid:
                        "it first", REFUSED)
         running = [cell for folder, cell in folders.items()
                    if folder in alive]
-        in_a_row = 0
+        answered = {name for name, prefixes in self.reruns().items()
+                    if self.prefix in prefixes}
+        for name in sorted(self.rerun & answered):
+            say(f"--rerun {name} was answered under prefix {self.prefix}: "
+                "a new prefix runs it again")
+        self.rerun -= answered
         for cell in self.plan:
             if cell not in running:
-                in_a_row = self.judge_verdict(cell, self.settle(cell),
-                                              in_a_row)
-                if self.state(cell) == "complete":
-                    in_a_row = 0
+                self.judge_verdict(cell, self.settle(cell))
         finished, passed_over, waiting = 0, [], False
         for cell in self.plan:
             if cell in running:
@@ -656,19 +713,19 @@ class Grid:
             if self.folder(cell).exists():
                 # Remembered: its job can still refuse to start.
                 self.set_aside(cell, [state])
-            self.rerun.discard(cell["name"])
+            if cell["name"] in self.rerun:
+                self.note_rerun(cell["name"], self.prefix, True)
+                self.rerun.discard(cell["name"])
             self.launch(self.folder(cell), cell, cap=cap)
             if self.launcher.name != "local":
                 running.append(cell)
                 continue
-            before = in_a_row
-            in_a_row = self.judge_verdict(cell, self.settle(cell), in_a_row)
-            state = self.state(cell)
-            if state == "complete":
+            verdict = self.settle(cell)
+            self.judge_verdict(cell, verdict)
+            if self.state(cell) == "complete":
                 finished += 1
-                in_a_row = 0
                 say(f"done {cell['name']}")
-            elif in_a_row == before:
+            elif verdict is None:
                 raise Stop(f"{cell['name']} was interrupted: see its "
                            "job.out")
         say(f"{finished} of {len(self.plan)} cells complete"
@@ -679,12 +736,24 @@ class Grid:
             return DONE
         return UNFINISHED if running or waiting else STOPPED
 
-    def judge_verdict(self, cell: dict, verdict: Optional[dict],
-                      in_a_row: int) -> int:
-        """Whether a job that did not complete its cell ends the run;
-        else the number of cells set aside in a row."""
+    def in_a_row(self) -> int:
+        """The cells that failed since the last one that completed, in the
+        order their jobs ended, over every pass and launch."""
+        ended = [(json.loads(path.read_text())["ended_at"],
+                  path.name == "cell.json") for path in (
+            *self.root.glob("cells/*/cell.json"),
+            *self.root.glob("set_aside/*/cell_failed.json"))]
+        count = 0
+        for _, complete in sorted(ended, reverse=True):
+            if complete:
+                break
+            count += 1
+        return count
+
+    def judge_verdict(self, cell: dict, verdict: Optional[dict]) -> None:
+        """Whether a job that did not complete its cell ends the run."""
         if verdict is None:
-            return in_a_row
+            return
         why = "; ".join(verdict["why"])
         if verdict.get("refused"):
             raise Stop(f"{cell['name']} did not start: {why}", REFUSED)
@@ -694,10 +763,16 @@ class Grid:
                        "stage's: ask", CEILING)
         if verdict.get("stop"):
             raise Stop(f"{cell['name']}: {why}")
-        if in_a_row + 1 == IN_A_ROW:
-            raise Stop(f"{IN_A_ROW} cells set aside in a row: look before "
+        failed = self.in_a_row()
+        if failed >= IN_A_ROW:
+            raise Stop(f"{failed} cells set aside in a row: look before "
                        "going on")
-        return in_a_row + 1
+
+
+def never_started(folder: Path) -> bool:
+    """A job written with ``--no-submit`` and never submitted."""
+    return not any((folder / name).exists() for name in (
+        "submitted.json", "job.out", "claimed"))
 
 
 def load_plan(users: Optional[int] = None) -> List[dict]:
@@ -879,10 +954,13 @@ def main(argv=None) -> int:
         approved = approvals(os.environ.get("GRID_SPEND_APPROVED", ""))
         lock = hold(root)
         handle_signals()
+        # The code this process runs, over all its passes.
+        driver = Grid.commits(DRIVER)
         while True:
             grid = Grid(root, args.role, args.prefix, plan, approved, site,
                         launcher, users=args.users, rerun=args.rerun,
-                        free_only=args.free_only, lost=args.accept_lost)
+                        free_only=args.free_only, lost=args.accept_lost,
+                        driver=driver)
             if args.probe:
                 say(json.dumps(grid.probe(graph=True), indent=1))
                 return DONE
@@ -895,8 +973,6 @@ def main(argv=None) -> int:
                 status = UNFINISHED
             if status != UNFINISHED or not args.follow or args.no_submit:
                 return status
-            # What is still to be run again; the lost are written down.
-            args.rerun, args.accept_lost = sorted(grid.rerun), None
             time.sleep(FOLLOW_SECONDS)
     except Stop as e:
         say(f"STOP: {e}")

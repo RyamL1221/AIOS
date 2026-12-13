@@ -64,7 +64,12 @@ def clean_env(**extra: str) -> Dict[str, str]:
     """This process's environment without credentials, with ``extra``.
     No child reads a ``.env`` by itself: what it needs is given to it."""
     env = {k: v for k, v in os.environ.items() if not SECRET_NAME.search(k)}
-    return {**env, "PYTHON_DOTENV_DISABLED": "1",
+    # Its own services are on this machine: a proxy is not asked for them.
+    direct = ",".join(filter(None, (
+        env.get("no_proxy") or env.get("NO_PROXY"), "127.0.0.1",
+        "localhost")))
+    return {**env, "no_proxy": direct, "NO_PROXY": direct,
+            "PYTHON_DOTENV_DISABLED": "1",
             "PYTHONDONTWRITEBYTECODE": "1", **extra}
 
 
@@ -198,11 +203,14 @@ def start_ollama(processes: Processes, folder: Path, work: Path,
     home = work / "ollama_home"
     home.mkdir(parents=True, exist_ok=True)
     url = f"http://127.0.0.1:{free_port()}"
+    # None of the launching shell's own settings: the probe's had none.
+    env = {k: v for k, v in clean_env().items()
+           if not k.startswith("OLLAMA_")}
     process = processes.start(
-        [where, "serve"], home, folder / "ollama.log", clean_env(
-            HOME=str(home), OLLAMA_HOST=url[len("http://"):],
-            OLLAMA_MODELS=str(models), OLLAMA_NOPRUNE="1",
-            OLLAMA_NUM_PARALLEL="1", OLLAMA_KEEP_ALIVE="24h"))
+        [where, "serve"], home, folder / "ollama.log", {
+            **env, "HOME": str(home), "OLLAMA_HOST": url[len("http://"):],
+            "OLLAMA_MODELS": str(models), "OLLAMA_NOPRUNE": "1",
+            "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_KEEP_ALIVE": "24h"})
     wait_for(lambda: answers(url + "/api/version"), process, "Ollama",
              folder / "ollama.log", 120)
     return url

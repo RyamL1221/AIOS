@@ -40,8 +40,12 @@ def cell(name, stage="v1", paid=False):
             "sha256": f"sha-{name}"}
 
 
+CLOCK = iter(range(10 ** 6))
+
+
 def finish(folder, end="complete", spend=None, **verdict):
     """What a job leaves in its folder."""
+    at = f"2026-12-13T{next(CLOCK):08d}"
     job = json.loads((folder / "job.json").read_text())
     if job["role"] == "probe":
         (folder / "probe.json").write_text(json.dumps(PROBE))
@@ -58,12 +62,12 @@ def finish(folder, end="complete", spend=None, **verdict):
             "role": job["role"], "name": one["name"],
             "sha256": one["sha256"], "users": one["users"],
             "commits": job["commits"], "driver": job["driver"],
-            "lost": job["lost"], "results": run_grid.sha256(results)}))
+            "lost": job["lost"], "ended_at": at, "results": run_grid.sha256(results)}))
     elif end == "refused":
         (folder / "refused.json").write_text(json.dumps(verdict))
     elif end == "failed":
         (folder / "cell_failed.json").write_text(json.dumps(
-            {"stop": False, "ceiling": False, **verdict}))
+            {"stop": False, "ceiling": False, "ended_at": at, **verdict}))
 
 
 class FakeLocal:
@@ -179,10 +183,14 @@ def test_two_cells_set_aside_in_a_row_stop_the_run(grid):
     with pytest.raises(run_grid.Stop, match="in a row"):
         made.run()
     assert made.launcher.ran == ["a", "b"]
-    apart = grid([cell("a"), cell("b"), cell("c")], rerun=["a", "b"],
-                 ends={"a": bad})
+    # Launched again, one more failure stops it; a finished cell ends the
+    # count.
+    with pytest.raises(run_grid.Stop, match="3 cells .* in a row"):
+        grid([cell("a"), cell("b"), cell("c")], ends={"c": bad}).run()
+    apart = grid([cell("a"), cell("b"), cell("c")], ends={"c": bad},
+                 rerun=["a", "c"])
     assert apart.run() == run_grid.STOPPED
-    assert apart.launcher.ran == ["a", "b", "c"]
+    assert apart.launcher.ran == ["a", "c"]
 
 
 def test_what_would_spoil_the_next_cell_stops_the_run(grid):
@@ -281,10 +289,58 @@ def test_no_cell_starts_once_the_driver_changed(grid, monkeypatch):
     assert grid([cell("a"), cell("b")]).run() == run_grid.DONE
 
 
+def test_a_launch_names_one_driver_over_all_its_passes(monkeypatch,
+                                                       tmp_path):
+    """``--follow`` read the commit again at every pass, and named one it
+    does not run."""
+    made, commits = [], iter(["c0", "c1", "c2"])
+
+    class FakeGrid:
+        def __init__(self, *args, driver, **options):
+            made.append(driver)
+            self.rerun = set()
+
+        def run(self):
+            return (run_grid.UNFINISHED if len(made) < 3
+                    else run_grid.DONE)
+
+    FakeGrid.commits = staticmethod(lambda where: next(commits))
+    monkeypatch.setattr(run_grid, "Grid", FakeGrid)
+    for name in ("check_role", "preflight", "handle_signals"):
+        monkeypatch.setattr(run_grid, name, lambda *a: None)
+    monkeypatch.setattr(run_grid, "FOLLOW_SECONDS", 0)
+    assert run_grid.main([
+        "--role", "check", "--only", "v2_qwen_inhouse_kernel_h2",
+        "--prefix", "p", "--root", str(tmp_path), "--where", "slurm",
+        "--follow", "--site",
+        str(ROOT / "scripts/grid_site.example.json")]) == run_grid.DONE
+    assert made == ["c0"] * 3
+
+
 def test_an_earlier_launchs_job_is_not_run_beside(grid):
     grid([cell("a")]).run()
     with pytest.raises(run_grid.Stop, match="earlier launch"):
         grid([cell("a")], FakeLocal(alive=["a"])).run()
+
+
+def test_a_job_killed_outright_leaves_nothing_running(tmp_path,
+                                                      monkeypatch):
+    """Its harness has a session of its own, and would go on spending
+    beside the cell's next run."""
+    monkeypatch.setattr(run_grid, "JOB", tmp_path / "job.py")
+    (tmp_path / "job.py").write_text(
+        "import json, os, signal, subprocess, sys\n"
+        "p = subprocess.Popen(['bash', '-c', 'sleep 60; : run_evaluation'],"
+        " start_new_session=True)\n"
+        "open(sys.argv[1] + '/pids.json', 'w').write(json.dumps([p.pid]))\n"
+        "os.kill(os.getpid(), signal.SIGKILL)\n")
+    folder = tmp_path / "f"
+    folder.mkdir()
+    local = run_grid.Local()
+    local.start(folder, cell("a"))
+    (pid,) = json.loads((folder / "pids.json").read_text())
+    assert not run_grid._is_ours(pid)
+    assert local.running([folder]) == set()
 
 
 def test_what_still_runs_is_told_by_its_command(tmp_path):
@@ -397,6 +453,17 @@ def test_a_cell_that_would_not_fit_does_not_start(grid):
     assert again.launcher.ran == []
     more = grid(plan, approved={"v1": 0.5, "core": 1.0}, rerun=["a"])
     assert more.run() == run_grid.DONE
+
+
+def test_a_ledger_line_cut_short_is_booked(grid):
+    """A job killed while it wrote: the driver read every line, and no
+    launch got past this one."""
+    plan = [cell("a", paid=True), cell("b", paid=True)]
+    made = grid(plan, approved={"v1": 9.0})
+    made.run()
+    (made.folder(plan[0]) / "spend.jsonl").write_text(
+        '{"run_id": "p-1--a", "usd": 0.05}\n{"run_')
+    assert made.spent("v1") == pytest.approx(0.15)
 
 
 def test_the_ceiling_ends_the_run_and_asks(grid):
@@ -599,6 +666,90 @@ def test_a_job_lost_by_its_node_runs_again_once(grid, slurm):
     assert "interrupted twice" in last.state(plan[0])
 
 
+def test_failures_in_a_row_are_counted_over_the_passes(grid, slurm):
+    """One job ends between two passes: a fault every cell meets was paid
+    for cell after cell."""
+    plan = [cell(n) for n in "abcde"]
+    probed(grid, slurm, plan)
+    submit(grid, plan, SITE).run()
+    slurm.end(grid.root, "a", end="failed", why=["x"])
+    assert submit(grid, plan, SITE).run() == run_grid.UNFINISHED
+    slurm.end(grid.root, "b", end="failed", why=["x"])
+    with pytest.raises(run_grid.Stop, match="in a row"):
+        submit(grid, plan, SITE).run()
+    assert slurm.queue.read_text().split() == ["grid-c"]
+    # Looked at, and launched again: one more failure stops it again, a
+    # finished cell ends the count.
+    submit(grid, plan, SITE).run()
+    assert slurm.queue.read_text().split() == ["grid-c", "grid-d"]
+    slurm.end(grid.root, "c")
+    submit(grid, plan, SITE).run()
+    slurm.end(grid.root, "d", end="failed", why=["x"])
+    assert submit(grid, plan, SITE).run() == run_grid.UNFINISHED
+
+
+def test_a_probe_lost_by_its_node_is_not_repeated_by_itself(grid, slurm):
+    plan = [cell("a")]
+    with pytest.raises(run_grid.Stop):
+        submit(grid, plan, SITE).run()
+    slurm.queue.write_text("")
+    with pytest.raises(run_grid.Stop, match="no verdict") as stop:
+        submit(grid, plan, SITE).run()
+    assert stop.value.status == run_grid.STOPPED
+    assert slurm.queue.read_text() == ""
+
+
+def test_one_word_reruns_a_cell_once(grid, slurm):
+    """The same command is given again to take in what ended: it must not
+    pay for the cell each time."""
+    plan = [cell("a"), cell("b")]
+    probed(grid, slurm, plan)
+    submit(grid, plan, SITE).run()
+    slurm.end(grid.root, "b")
+    slurm.end(grid.root, "a", end="failed", why=["x"])
+    for _ in range(2):
+        submit(grid, plan, SITE, prefix="r1", rerun=["a"]).run()
+        assert slurm.queue.read_text().split() == ["grid-a"]
+    slurm.end(grid.root, "a", end="failed", why=["x"])
+    with pytest.raises(run_grid.Stop, match="in a row"):
+        submit(grid, plan, SITE, prefix="r1", rerun=["a"]).run()
+    submit(grid, plan, SITE, prefix="r1", rerun=["a"]).run()
+    assert slurm.queue.read_text() == ""
+    submit(grid, plan, SITE, prefix="r2", rerun=["a"]).run()
+    assert slurm.queue.read_text().split() == ["grid-a"]
+
+
+def test_a_user_is_not_given_up_under_a_running_job(grid, slurm):
+    """The finished cell would be another's: its users differ."""
+    plan = [cell("a")]
+    probed(grid, slurm, plan)
+    submit(grid, plan, SITE).run()
+    slurm.end(grid.root, "a", end="failed", why=FAILED_TRIAL)
+    submit(grid, plan, SITE).run()
+    submit(grid, plan, SITE, rerun=["a"]).run()
+    with pytest.raises(run_grid.Stop, match="runs or has ended"):
+        submit(grid, plan, SITE, lost=["a:1"]).run()
+    slurm.end(grid.root, "a", end="failed", why=FAILED_TRIAL)
+    with pytest.raises(run_grid.Stop, match="in a row"):
+        submit(grid, plan, SITE).run()
+    for _ in range(2):  # said twice, it is said once
+        assert submit(grid, plan, SITE, prefix="l1", lost=["a:1"]).run() \
+            == run_grid.UNFINISHED
+
+
+def test_slurm_takes_no_option_from_this_shell(grid, slurm, monkeypatch,
+                                               tmp_path):
+    """``SBATCH_*`` variables override the script's own lines."""
+    for name in ("SBATCH_EXPORT", "SBATCH_REQUEUE", "SBATCH_JOB_NAME",
+                 "SQUEUE_FORMAT", "SLURM_JOB_ID"):
+        monkeypatch.setenv(name, "x")
+    with pytest.raises(run_grid.Stop):
+        submit(grid, [cell("a")], SITE).run()
+    seen = (tmp_path / "env").read_text()
+    assert "SBATCH_" not in seen and "SQUEUE_" not in seen \
+        and "SLURM_" not in seen
+
+
 def test_a_queue_that_does_not_answer_says_nothing_of_a_job(grid, slurm):
     plan = [cell("a")]
     probed(grid, slurm, plan)
@@ -648,6 +799,7 @@ def test_the_job_script(grid, slurm, monkeypatch):
     assert "--export=NONE" in options and "--no-requeue" in options
     assert "--time=10:30:00" in options and "--mem=32G" in options
     assert "--signal=B:TERM@180" in options
+    assert "--open-mode=append" in options
     assert "--gres=gpu:a4000:1" in options
     assert "--constraint=a4000" in options and "--partition=main" in options
     assert f"--output={folder}/job.out" in options
