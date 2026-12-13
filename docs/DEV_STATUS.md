@@ -5488,6 +5488,12 @@ cell.
   compared at the launch only; `nohup` did not protect the run; one slow
   answer from the machine ended a paid cell; and pass/fail ablations got
   a t test instead of the exact one.
+- **A kernel bug the dry run found**: when the first batch of a kernel
+  held two requests for an Ollama model its config does not list, the
+  first registered the model and the second was refused ("Selected LLMs
+  are not all available"). Fixed in `LLMAdapter.execute_llm_syscalls`.
+  The laptop's config lists every model the grid names, so no recorded
+  run met it.
 SUITES23A
 
 ## Notes for the paper

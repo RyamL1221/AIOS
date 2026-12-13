@@ -488,27 +488,26 @@ class LLMAdapter:
         for i, selected_llm_list_availability in enumerate(selected_llm_lists_availability):
             if not selected_llm_list_availability:
                 # Attempt dynamic registration for unavailable Ollama models
-                has_ollama_unavailable = False
                 for llm in selected_llm_lists[i]:
                     if (llm["name"] not in self.available_llm_names
                             and llm.get("backend") == "ollama"):
-                        has_ollama_unavailable = True
                         self._dynamic_register_ollama_model(
                             llm["name"]
                         )
 
-                if has_ollama_unavailable:
-                    # Re-check availability after registration attempts
-                    recheck = check_availability_for_selected_llm_lists(
-                        self.available_llm_names,
-                        [selected_llm_lists[i]],
+                # Re-check availability: after this syscall's attempts, or
+                # an earlier one's of the same batch (its model was not
+                # listed when the batch was checked, and is now).
+                recheck = check_availability_for_selected_llm_lists(
+                    self.available_llm_names,
+                    [selected_llm_lists[i]],
+                )
+                if recheck[0]:
+                    executable_llm_syscalls.append(llm_syscalls[i])
+                    available_selected_llm_lists.append(
+                        selected_llm_lists[i]
                     )
-                    if recheck[0]:
-                        executable_llm_syscalls.append(llm_syscalls[i])
-                        available_selected_llm_lists.append(
-                            selected_llm_lists[i]
-                        )
-                        continue
+                    continue
 
                 # Reject: no Ollama models to try, or re-check failed
                 logger.error(f"Selected LLMs are not available for syscall at index {i}")
