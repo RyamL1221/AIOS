@@ -129,6 +129,16 @@ def test_a_key_is_found_wherever_it_lies(tmp_path, monkeypatch):
     assert services.find_keys(tmp_path, [KEY]) == [
         "edge.log", "sub/store.db"]
     assert services.find_keys(tmp_path, []) == []
+    # One that is gone by then holds nothing.
+    real = Path.rglob
+    monkeypatch.setattr(Path, "rglob", lambda self, p: [
+        *real(self, p), tmp_path / "gone"])
+    monkeypatch.setattr(Path, "is_file", lambda self: True
+                        if self.name == "gone" else self.exists()
+                        and not self.is_dir())
+    assert services.find_keys(tmp_path, [KEY]) == [
+        "edge.log", "sub/store.db"]
+    monkeypatch.undo()
     # One that cannot be read is named: it was not searched.
     locked = tmp_path / "locked"
     locked.write_text("?")

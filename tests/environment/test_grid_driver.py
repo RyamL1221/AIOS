@@ -750,6 +750,29 @@ def test_a_word_is_not_used_up_by_a_job_that_never_ran(grid, slurm):
         == run_grid.STOPPED
 
 
+def test_a_folder_left_half_made_blocks_nothing(grid, slurm, monkeypatch):
+    """A full disk, or a driver killed between two of its steps."""
+    plan = [cell("a"), cell("b"), cell("c")]
+    probed(grid, slurm, plan)
+    (grid.root / "cells/a").mkdir(parents=True)  # no job.json yet
+    submit(grid, plan, SITE).run()
+    assert slurm.queue.read_text().split() == ["grid-a", "grid-b"]
+    # Moved away, and not yet said why: why.json goes in before the move.
+    slurm.end(grid.root, "a", end="lost")
+    real = run_grid.shutil.move
+    monkeypatch.setattr(run_grid.shutil, "move", lambda a, b: (
+        real(a, b), (_ for _ in ()).throw(OSError(28, "full"))))
+    with pytest.raises(OSError):
+        submit(grid, plan, SITE).run()
+    monkeypatch.undo()
+    (moved,) = (grid.root / "set_aside").glob("a_*")
+    assert json.loads((moved / "why.json").read_text()) == ["interrupted"]
+    (moved / "why.json").unlink()  # one moved by hand
+    monkeypatch.setattr(run_grid, "same_code", lambda *a, **k: [])
+    made = submit(grid, plan, SITE)
+    assert made.in_a_row() == 1 and made.interruptions(plan[0]) == 1
+
+
 def test_a_probe_lost_by_its_node_is_not_repeated_by_itself(grid, slurm):
     plan = [cell("a")]
     with pytest.raises(run_grid.Stop):

@@ -535,8 +535,8 @@ class Grid:
         to = self.root / "set_aside" / (
             f"{name}_{datetime.now():%Y%m%dT%H%M%S%f}")
         to.parent.mkdir(parents=True, exist_ok=True)
+        write_at_once(folder / "why.json", why)
         shutil.move(str(folder), str(to))
-        (to / "why.json").write_text(json.dumps(why, indent=1) + "\n")
 
     def set_aside(self, cell: dict, why: List[str]) -> None:
         """Out of the way, and not to be run again by itself."""
@@ -547,9 +547,9 @@ class Grid:
         say(f"SET ASIDE {cell['name']}: {'; '.join(why)}")
 
     def interruptions(self, cell: dict) -> int:
-        return sum(json.loads(path.read_text()) == ["interrupted"]
-                   for path in self.root.glob(
-                       f"set_aside/{cell['name']}_2???????T*/why.json"))
+        return sum(reasons(folder) == ["interrupted"]
+                   for folder in self.root.glob(
+                       f"set_aside/{cell['name']}_2???????T*"))
 
     def settle(self, cell: dict) -> Optional[dict]:
         """Take in a job that has ended: a failed one is set aside, one
@@ -569,10 +569,12 @@ class Grid:
             return {**verdict, "refused": True}
         if state == "interrupted":
             if never_started(folder):
-                job = json.loads((folder / "job.json").read_text())
+                job = folder / "job.json"
+                prefix = (json.loads(job.read_text())["run_id"].split(
+                    "-")[0] if job.exists() else None)
                 shutil.rmtree(folder)
-                self.note_rerun(cell["name"], job["run_id"].split("-")[0],
-                                False)
+                if prefix:
+                    self.note_rerun(cell["name"], prefix, False)
                 return None
             if self.interruptions(cell):
                 self.set_aside(cell, ["interrupted twice"])
@@ -766,8 +768,7 @@ class Grid:
                     break
             else:
                 # Lost with its node: known when it was moved away.
-                if "interrupted" in json.loads(
-                        (folder / "why.json").read_text())[0]:
+                if "interrupted" in reasons(folder)[0]:
                     ended.append((datetime.strptime(
                         stamp, "%Y%m%dT%H%M%S%f").astimezone(
                         timezone.utc).isoformat(), name))
@@ -795,6 +796,13 @@ class Grid:
         if failed >= IN_A_ROW:
             raise Stop(f"{failed} cells failed or cut short in a row: look "
                        "before going on")
+
+
+def reasons(folder: Path) -> List[str]:
+    """Why a folder was set aside; one that does not say was cut short."""
+    path = folder / "why.json"
+    return json.loads(path.read_text()) if path.exists() else [
+        "interrupted"]
 
 
 def never_started(folder: Path) -> bool:

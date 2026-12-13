@@ -511,7 +511,8 @@ class Job:
             "cap_usd": self.job.get("cap_usd"), "lost": self.job["lost"],
             "hardware": self.hardware, "started_at": now()}
         write_at_once(self.folder / "started.json", {
-            "pid": os.getpid(), "host": self.hardware.get("host"), "at": record["started_at"]})
+            "pid": os.getpid(), "host": self.hardware.get("host"),
+            "at": record["started_at"]})
         say(f"start {self.cell['name']} ({self.cell['users']} users)")
         try:
             why, stop, status = self.attempt(args, keys, host, record)
