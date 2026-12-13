@@ -9,16 +9,21 @@
 # Every assistant is a stub (GPT-4o's and Llama's names too) and so is the
 # extractor, so it shows the plumbing, not any model: that each cell runs
 # under its own settings, that its results are taken for that cell and no
-# other, and that a second launch runs nothing. The machine and the model
-# server's log are not checked here (a container has neither): the local
-# check cell does that. ONLY="name ..." runs some cells.
+# other, and that a second launch runs nothing. Then one cell of each
+# locus and backend again as Slurm jobs, four at once, through stand-ins
+# for sbatch and squeue (tests/ci/slurm): that jobs side by side share
+# nothing, and that each gives what it gave alone. The machine and the
+# model server's log are not checked here (a container has neither), and
+# every job uses the one stub server and the one Neo4j: the local check
+# cell starts its own. ONLY="name ..." runs some cells, SLURM_ONLY others
+# through the stand-ins.
 # Output in $CI_OUT (default ci-out/grid_dry_run).
 set -euo pipefail
 AIOS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CEREBRUM="$(dirname "$AIOS")/Cerebrum"
 if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${CI_LOCAL:-}" != 1 ]; then
     echo "grid_dry_run: runs only in scripts/ci/local.sh's container (it" \
-         "rewrites aios/config/config.yaml)" >&2
+         "starts a stub model server on Ollama's port)" >&2
     exit 1
 fi
 OUT="${CI_OUT:-$AIOS/ci-out/grid_dry_run}"
@@ -37,7 +42,6 @@ export NEO4J_URI=bolt://localhost:7687 NEO4J_USER=neo4j \
     NEO4J_PASSWORD="${NEO4J_PASSWORD:-ci-neo4j-password}"
 
 cd "$AIOS"
-"$AIOS/.venv/bin/python" scripts/ci/ci_config.py
 "$AIOS/.venv/bin/python" -m tests.ci.stub_server --port 11434 \
     --log "$OUT/stub.jsonl" --model stub-gpt-4o --model llama3.1:8b \
     --model stub-extractor > "$OUT/stub.out" 2>&1 &
@@ -61,6 +65,55 @@ for launch in dry1 dry2; do
     echo "=== $launch: exit $got"
     [ "$got" -eq 0 ] || status=1
 done
+
+echo "=== Slurm's stand-in, four jobs at once"
+export PATH="$AIOS/tests/ci/slurm:$PATH" FAKE_SLURM="$OUT/queue"
+cat > "$OUT/site.json" <<SITE
+{"ollama": {}, "neo4j": {}, "env_file": "/nowhere", "scratch": "/tmp/grid",
+ "slurm": {"gres": "gpu:1", "max_hours": 12, "max_jobs": 4,
+           "max_paid_jobs": 4}}
+SITE
+only=()
+for name in ${SLURM_ONLY-v1_qwen_mem0_kernel_h1 v1_qwen_graphiti_native_h2 \
+        v2_qwen_inhouse_kernel_h2 v2_qwen_inhouse_replicated_h2 \
+        v2_qwen_inhouse_native_h2 v2_qwen_mem0_replicated_h0 \
+        v2_qwen_graphiti_kernel_h2 v2_qwen_amem_kernel_h0}; do
+    only+=(--only "$name")
+done
+got=0
+if [ "${#only[@]}" -gt 0 ]; then
+    got=8
+    while [ "$got" -eq 8 ]; do
+        got=0
+        "$AIOS/.venv/bin/python" scripts/run_grid.py --role dry_run \
+            --prefix sl --users 2 --root "$OUT/grid_slurm" --where slurm \
+            --site "$OUT/site.json" "${only[@]}" > "$OUT/pass.txt" || got=$?
+        grep -E '^[0-9-]+ [0-9:]+ ' "$OUT/pass.txt" \
+            | grep -v "queued or running" || true
+        sleep 3
+    done
+    echo "=== Slurm's stand-in: exit $got"
+    [ "$got" -eq 0 ] || status=1
+    "$AIOS/.venv/bin/python" - "$OUT" <<'SAME' || status=1
+import json, re, sys
+from pathlib import Path
+out, bad = Path(sys.argv[1]), 0
+for path in sorted(out.glob("grid_slurm/cells/*/results_*.json")):
+    alone = out / "grid" / "cells" / path.parent.name / path.name
+    if not alone.exists():
+        continue
+    # The stub repeats a block's lines, the time of writing in them.
+    a, b = ([re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "WHEN", json.dumps([
+                t["trial_index"], t.get("assistant_response"),
+                [p.get("observed") for p in t.get("probe_results") or ()]]))
+             for t in json.loads(p.read_text())["conditions"][0]["trials"]]
+            for p in (path, alone))
+    bad += a != b
+    print(f"{path.parent.name}: " + ("as alone" if a == b else "DIFFERS"))
+sys.exit(bool(bad))
+SAME
+    [ -z "$(ls -A /tmp/grid)" ] || { echo "scratch is not empty"; status=1; }
+fi
 if [ -s "$OUT/guard.jsonl" ]; then
     echo "=== requests would have left the machine:"
     cut -c1-300 "$OUT/guard.jsonl"

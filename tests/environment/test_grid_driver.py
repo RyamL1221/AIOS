@@ -136,6 +136,13 @@ def test_a_job_holds_everything_it_needs(grid):
         and job["run_id"].endswith("--a")
     assert job["models"] == ["m:ollama"] and job["local_models"] == ["m"]
     assert job["cap_usd"] is None and job["where"] == "local"
+    assert job["dry"] is False
+
+
+def test_a_dry_runs_probe_is_a_dry_one(grid):
+    grid([cell("a")], role="dry_run", users=2).run()
+    job = json.loads((grid.root / "probe/job.json").read_text())
+    assert job["role"] == "probe" and job["dry"] is True
 
 
 def test_a_failed_cell_is_set_aside_and_waits_for_a_word(grid):
@@ -537,6 +544,24 @@ def probed(grid, slurm, plan, site=SITE, **options):
     with pytest.raises(run_grid.Stop):
         submit(grid, plan, site, **options).run()
     slurm.end(grid.root, "probe")
+
+
+def test_a_probe_that_failed_is_reported_and_not_repeated(grid, slurm):
+    """Found by the dry run: each pass took the failed one away and
+    submitted another, without end."""
+    plan = [cell("a")]
+    with pytest.raises(run_grid.Stop):
+        submit(grid, plan, SITE).run()
+    slurm.queue.write_text("")
+    (grid.root / "probe/refused.json").write_text('{"why": ["no GPU"]}')
+    with pytest.raises(run_grid.Stop, match="the probe: no GPU") as stop:
+        submit(grid, plan, SITE).run()
+    assert stop.value.status == run_grid.REFUSED
+    assert slurm.queue.read_text() == ""
+    with pytest.raises(run_grid.Stop) as stop:  # the next launch tries
+        submit(grid, plan, SITE).run()
+    assert stop.value.status == run_grid.UNFINISHED
+    assert slurm.queue.read_text().split() == ["grid-probe"]
 
 
 def test_a_verdict_counts_once_the_job_has_left_the_queue(grid, slurm):

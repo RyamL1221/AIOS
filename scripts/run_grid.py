@@ -380,12 +380,8 @@ class Grid:
                        "it has ended", UNFINISHED)
         if not record.exists():
             if folder.exists():
-                why = next((json.loads((folder / name).read_text())["why"]
-                            for name in ("refused.json", "cell_failed.json")
-                            if (folder / name).exists()), None)
-                self.move_away(folder, "probe", why or ["no verdict"])
-                if why:
-                    say(f"the last probe: {'; '.join(why)}")
+                self.ended_badly(folder)
+                self.move_away(folder, "probe", ["no verdict"])
             graph = any(c["backend"] == "graphiti" for c in self.plan)
             cell = {"name": "probe", "paid": False, "users": 1,
                     "seconds": 600.0, "local_models": self.local_models,
@@ -394,16 +390,22 @@ class Grid:
             self.launch(folder, cell, role="probe", expected={},
                         commits=self.commits(CODE))
         if not record.exists():
-            for name in ("refused.json", "cell_failed.json"):
-                if (folder / name).exists():
-                    raise Stop("the probe: " + "; ".join(json.loads(
-                        (folder / name).read_text())["why"]), REFUSED)
+            self.ended_badly(folder)
             if self.launcher.name == "local":
                 raise Stop(f"the probe ended without a verdict: see "
                            f"{folder}/job.out")
             raise Stop("the probe comes first: launch again when it has "
                        "ended", UNFINISHED)
         return json.loads(record.read_text())
+
+    def ended_badly(self, folder: Path) -> None:
+        """A probe's verdict other than its record: said once, and moved
+        away, so that the next launch tries again."""
+        for name in ("refused.json", "cell_failed.json"):
+            if (folder / name).exists():
+                why = json.loads((folder / name).read_text())["why"]
+                self.move_away(folder, "probe", why)
+                raise Stop(f"the probe: {'; '.join(why)}", REFUSED)
 
     # -- users a cell may lack ----------------------------------------------
 
@@ -573,7 +575,8 @@ class Grid:
         folder.mkdir(parents=True, mode=0o700)
         stamp = f"{datetime.now():%Y%m%d%H%M%S%f}"
         write_at_once(folder / "job.json", {
-            "role": role or self.role, "where": self.launcher.name,
+            "role": role or self.role, "dry": self.role == "dry_run",
+            "where": self.launcher.name,
             "cell": cell, "run_id": f"{self.prefix}-{stamp}--{cell['name']}",
             "commits": commits or self.frozen["commits"],
             "driver": self.driver, "site": self.site, "cap_usd": cap,

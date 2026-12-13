@@ -198,7 +198,7 @@ class Job:
         self.cell: dict = self.job["cell"]
         self.role, self.site = self.job["role"], self.job["site"]
         self.local = self.job["where"] == "local"
-        self.dry = self.role == "dry_run"
+        self.dry = self.job["dry"]
         self.services = services
         self.processes = services.Processes(self.folder / "pids.json")
         self._host = host

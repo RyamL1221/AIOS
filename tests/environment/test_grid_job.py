@@ -347,7 +347,7 @@ def job(tmp_path, monkeypatch):
         folder = tmp_path / f"job{next(numbers)}"
         folder.mkdir()
         (folder / "job.json").write_text(json.dumps({
-            "role": "grid", "where": "local" if local else "slurm",
+            "role": "grid", "dry": False, "where": "local" if local else "slurm",
             "cell": one or cell(), "run_id": "p-1--a",
             "commits": {"harness": "c", "kernel": "c"},
             "driver": {"harness": "d", "kernel": "d"},
