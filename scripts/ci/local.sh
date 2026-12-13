@@ -46,7 +46,7 @@ docker build -q -t "$IMAGE" "$AIOS/scripts/ci" >/dev/null
 docker run --rm ${network[@]+"${network[@]}"} \
     -v "$NEURIPS:/src:ro" -v "$VOLUME:/work" \
     -v "$AIOS/ci-out:/work/AIOS/ci-out" \
-    -e NEO4J_PASSWORD="$NEO4J_PASSWORD" -e CI_LOCAL=1 \
+    -e NEO4J_PASSWORD="$NEO4J_PASSWORD" -e CI_LOCAL=1 -e ONLY="${ONLY:-}" \
     "$IMAGE" bash -c '
         set -e
         git config --global --add safe.directory "*"
