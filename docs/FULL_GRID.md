@@ -749,7 +749,9 @@ a stage with a ceiling, `GRID_SPEND_APPROVED=v1:300`. The very first
 stage, v1, has 33 paid cells of 48. A relaunch with a new `--prefix`
 goes on where the last one stopped. The folder is bound to the code, the
 config and the model server of its first cell. The driver itself may be
-mended meanwhile, and each cell records the commit that ran it.
+mended between two launches: each cell records the driver's commit at its
+launch, and a launch starts no further cell once the driver's files
+change.
 
 | Stage | Cells | Paid | Run cost | Hours |
 |---|---:|---:|---:|---:|

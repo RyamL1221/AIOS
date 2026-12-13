@@ -83,9 +83,10 @@ CODE = {
         "requirements-lock.txt",
         ":(exclude)aios/config/config.yaml.example"]),
 }
-# The driver itself may be mended while the grid runs: what a cell is run
+# The driver itself may be mended between two launches: what a cell is run
 # with is in its plan, which the folder is bound to. Each cell records
-# the commit of the driver that ran it.
+# the commit of the driver its launch began with, and no cell starts once
+# these files differ from it.
 DRIVER = {
     "harness": (CEREBRUM, ["benchmarks/shared_memory/grid.py"]),
     "kernel": (AIOS, ["scripts/run_grid.py", "scripts/grid_host.py"]),
@@ -162,10 +163,10 @@ def put_back(wanted: str) -> bool:
     return False
 
 
-def same_code(commits: Dict[str, str]) -> List[str]:
-    """The repositories whose working tree's code differs from
-    ``commits``."""
-    return [name for name, (repo, paths) in CODE.items()
+def same_code(commits: Dict[str, str], where=None) -> List[str]:
+    """The repositories whose working tree's code (``CODE``, or the files
+    ``where`` names) differs from ``commits``."""
+    return [name for name, (repo, paths) in (where or CODE).items()
             if git(repo, "diff", "--quiet", commits[name], "--",
                    *paths).returncode != 0]
 
@@ -342,6 +343,10 @@ class Grid:
         # is not another client's.
         self.own = sorted({m for c in plan for m in c["local_models"]})
         self.frozen: Dict[str, Any] = {}
+        # The code this process has loaded, whatever is committed later.
+        self.driver = {
+            name: git(repo, "rev-parse", "HEAD").stdout.strip()
+            for name, (repo, _) in DRIVER.items()}
         self.recover()
         self.saved = CONFIG.read_bytes() if CONFIG.exists() else b""
 
@@ -402,6 +407,9 @@ class Grid:
             raise Stop("the code the cells run on changed since the first "
                        f"cell ({', '.join(changed)}): its cells and new "
                        "ones are not comparable", REFUSED)
+        if same_code(self.driver, DRIVER):
+            raise Stop("the driver changed since this launch began: launch "
+                       "again with a new --prefix", REFUSED)
 
     def check_batch(self, runners: Dict[str, Any]) -> None:
         """The runner's batch size and context are the first cell's. (Its
@@ -649,8 +657,7 @@ class Grid:
             "role": self.role, "name": cell["name"],
             "sha256": cell["sha256"], "users": cell["users"],
             "commits": self.frozen["commits"],
-            "driver": {name: git(repo, "rev-parse", "HEAD").stdout.strip()
-                       for name, (repo, _) in DRIVER.items()},
+            "driver": self.driver,
             "run_id": run_id,
             "started_at": started,
             "ended_at": datetime.now(timezone.utc).isoformat(),
@@ -742,7 +749,10 @@ class Grid:
                         f"GRID_SPEND_APPROVED={cell['stage']}:<dollars>",
                         NOT_APPROVED)
             if self.folder(cell).exists():
-                self.set_aside(cell, [state], remember=False)
+                # Remembered unless it may run again by itself: ``ready``
+                # can still refuse it.
+                self.set_aside(cell, [state],
+                               remember=state != "interrupted")
             if self.run_cell(cell):
                 finished += 1
                 in_a_row = 0

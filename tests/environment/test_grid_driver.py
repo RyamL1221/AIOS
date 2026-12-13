@@ -240,7 +240,9 @@ def grid(tmp_path, monkeypatch):
     monkeypatch.setattr(run_grid, "LOCK", tmp_path / "state" / "lock")
     monkeypatch.setattr(run_grid, "_answers", lambda url: False)
     monkeypatch.setattr(run_grid, "WATCH_SECONDS", 0.0)
-    monkeypatch.setattr(run_grid, "same_code", lambda commits: [])
+    real = run_grid.same_code
+    monkeypatch.setattr(run_grid, "same_code", lambda commits, where=None:
+                        real(commits, where) if where else [])
     monkeypatch.setattr(run_grid, "git", lambda repo, *a: SimpleNamespace(
         returncode=0, stdout="c0\n"))
     monkeypatch.setattr(run_grid.Grid, "set_mode",
@@ -506,6 +508,49 @@ def test_a_refused_rerun_leaves_the_cell_set_aside(grid):
     assert grid(plan, rerun=["a"]).run() == run_grid.DONE
 
 
+def test_a_refused_rerun_of_an_edited_cell_leaves_it_set_aside(grid):
+    """The same for a finished cell whose results were changed: it was
+    moved away, and was then simply absent."""
+    plan = [cell("a")]
+    made = grid(plan)
+    made.run()
+    made.results(plan[0]).write_text('{"edited": 1}')
+    flat = host(machine=FakeMachine(power="battery"))
+    with pytest.raises(run_grid.Stop, match="on battery"):
+        grid(plan, rerun=["a"], host=flat).run()
+    again = grid(plan)
+    assert again.run() == run_grid.STOPPED and again.processes.ran == []
+    assert "not those that were checked" in again.state(plan[0])
+
+
+def test_a_cell_records_the_driver_that_ran_it(grid, monkeypatch):
+    """A fix committed during a cell is not the code this launch runs:
+    the cell names the commit of the launch, and no other starts."""
+    head = {"now": "c0", "changed": 0}
+    monkeypatch.setattr(run_grid, "git", lambda repo, *a: SimpleNamespace(
+        returncode=head["changed"] if a[0] == "diff" else 0,
+        stdout=head["now"] + "\n"))
+    processes = FakeProcesses()
+    real = processes.harness
+
+    def harness(*args):
+        head.update(now="c1", changed=1)
+        return real(*args)
+
+    processes.harness = harness
+    made = grid([cell("a"), cell("b")], processes=processes)
+    with pytest.raises(run_grid.Stop, match="driver changed.*launch again"):
+        made.run()
+    assert len(processes.ran) == 1 and made.state(cell("a")) == "complete"
+    record = json.loads((made.folder(cell("a")) / "cell.json").read_text())
+    assert record["driver"] == {"harness": "c0", "kernel": "c0"}
+    head["changed"] = 0
+    after = grid([cell("a"), cell("b")])
+    assert after.run() == run_grid.DONE
+    record = json.loads((after.folder(cell("b")) / "cell.json").read_text())
+    assert record["driver"] == {"harness": "c1", "kernel": "c1"}
+
+
 def test_a_sleep_anywhere_in_a_cell_sets_it_aside(grid):
     """Between two trials too, which no trial's record shows."""
     laptop = FakeMachine()
@@ -689,7 +734,8 @@ def test_a_launchs_prefix_is_used_once(grid):
 
 def test_changed_code_is_refused(grid, monkeypatch):
     grid([cell("a")]).run()
-    monkeypatch.setattr(run_grid, "same_code", lambda commits: ["kernel"])
+    monkeypatch.setattr(run_grid, "same_code", lambda commits, where=None: [
+        "kernel"])
     with pytest.raises(run_grid.Stop, match="code the cells run on"):
         grid([cell("a")]).run()
 
