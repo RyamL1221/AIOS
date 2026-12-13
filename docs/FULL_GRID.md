@@ -731,6 +731,47 @@ states it as proposed for Subtask 23: in a model's `no_memory` cell, the
 share of picks that are the shortest statement, beside its letters.
 Built so, as a reading that decides nothing.
 
+### On iLab (addition of 2026-12-12)
+
+The grid will probably run on the Rutgers CS iLab servers (Slurm, Nvidia
+A4000s, Singularity rather than Docker), not only on this laptop. So a
+cell becomes **one self-contained job**: one program,
+`scripts/grid_job.py FOLDER`, started with everything it needs in
+`FOLDER/job.json`, that writes nowhere else and ends by writing its own
+verdict there. `run_grid.py` only decides what runs next; it starts the
+job as a child process (`--where local`) or submits the same command to
+Slurm (`--where slurm`). Nothing was run on iLab and nothing submitted:
+its limits are the user's to check, and the first job is the user's.
+
+What a cell touched outside its folder until now, or needs on iLab, in
+the order it is built:
+
+| # | What must change | How | Proved by |
+|---|---|---|---|
+| 14 | **The kernel's config**: each cell edited the checkout's `config.yaml`, which two cells at once would fight over | one file per cell in its folder, made from the committed `config.yaml.example` (no key in it) and named to the kernel by `AIOS_CONFIG` | the kernel loads the file named; the checkout's file is the same before and after; two jobs at once, each with its own settings |
+| 15 | **Port 8000** is one per machine, and a node can hold several jobs | a free port per job, on 127.0.0.1, given to the harness by `CEREBRUM_KERNEL_URL` | two jobs at once |
+| 16 | **Ollama without root**: one server per machine, its log in the home directory, shared with whoever uses it | a server per job on a free port, from an unpacked release (`bin/ollama`, no install), its log and HOME in the job's folder; the models are read from one shared directory, never pruned | a private server on this laptop; the log lines of the Linux build parse |
+| 17 | **Neo4j under Singularity**: one Docker container served every cell | a database per job, on a free port with a password drawn for the job: `singularity exec` of the same image on iLab, `docker run` here; its data in the job's folder | the Singularity command runs the image as a plain user and answers a query, in a Linux container here |
+| 18 | **The stores**: the kernel's Chroma, Mem0 and SQLite files lay in the AIOS checkout, the tombstones in the home directory | the kernel runs in the job's folder, so every relative path is there; the tombstones, Mem0's directory and the temporary files are set to it. SQLite is not safe on a network drive, so a site can name a disk of the node itself: the stores live there and come back packed as `stores.tar.gz` | nothing new in the home directory or the checkouts after a cell |
+| 19 | **The results**: `Cerebrum/results/grid`, which may exceed a home quota | a symbolic link to a larger disk; a job needs only its own folder | no record of a cell holds a path that must still exist |
+| 20 | **The key** | never in an argument, a job script, Slurm's copy of the environment (`--export=NONE`) or the job's config. A paid cell reads one file itself, refused unless it is the user's own and closed to everyone else (`chmod 600`). A free cell reads none. Every file the job writes is the user's alone, and after the cell each is searched for the key's value | a readable key file is refused; the key is in no argument, script or file; a key planted in a log fails the cell |
+| 21 | **What each job ran on**: host, GPU (name, id, driver, memory), Slurm's job id, Ollama's version and digests, batch and context | read by the job and written with its verdict. The grid's first act is a **probe** job that reads the same; every cell must match it, or refuses | a job on another GPU, version or digest refuses; a model not wholly on the GPU refuses |
+| 22 | **The battery and the lid** are the laptop's | looked at in local mode only; a Slurm job checks the disk and its own model server | a Slurm job without either |
+| 23 | **The ledger**: one file per stage, which parallel jobs would race for | one per cell, in its folder, with a ceiling of its own; the driver adds them up and reserves what running cells may spend | the sum of a stage's running and finished cells never passes the user's yes |
+| 24 | **Time limits, preemption, a lost node** | the script asks for twice the expected time and never requeues itself; a job ended early leaves no verdict, so it runs again, and after a second time is set aside | a job killed halfway, twice |
+
+**What only the first job on iLab can show**, and what the user checks:
+the partition, the longest allowed job (the longest cell is expected to
+take 4.6 hours here, so it asks for 9.7), how many jobs may run at once,
+the disk quotas; that Ollama's CUDA build writes the log lines read here;
+how fast an A4000 is (every hour in this document is the laptop's); that
+the nodes reach Azure and that Azure admits their address.
+
+**What is not closed.** On a shared node another user can reach a port on
+127.0.0.1, so in principle the job's kernel, which holds the key in its
+memory. The ports are random and the jobs short; only a node to oneself
+(`--exclusive`) closes it.
+
 ### Built (Subtask 23a)
 
 **How the grid runs.** From the AIOS checkout, on power, the lid open,
