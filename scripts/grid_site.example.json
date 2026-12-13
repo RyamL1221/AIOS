@@ -1,0 +1,22 @@
+{
+  "_": "A site for run_grid.py --where slurm (docs/FULL_GRID.md, 'On iLab'). Copy it out of the checkout and fill it in; the values here are guesses, not iLab's. No key belongs here: env_file is the path of a file with AZURE_API_KEY, AZURE_API_BASE and AZURE_API_VERSION that only you can read (chmod 600).",
+  "ollama": {
+    "binary": "~/ollama-0.40.16/bin/ollama",
+    "models": "~/ollama-models"
+  },
+  "neo4j": {
+    "singularity": "~/neo4j-5.26.33-community.sif"
+  },
+  "env_file": "~/grid.env",
+  "scratch": "/tmp",
+  "slurm": {
+    "partition": "FILL-IN",
+    "gres": "gpu:1",
+    "cpus": 4,
+    "mem_gb": 32,
+    "max_hours": 12,
+    "max_jobs": 2,
+    "max_paid_jobs": 1,
+    "extra": []
+  }
+}

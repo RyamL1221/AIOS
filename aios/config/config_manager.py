@@ -40,8 +40,11 @@ class ConfigManager:
         Loads configuration from the default config.yaml file.
         """
         if not hasattr(self, 'config'):
-            # Configuration file should be at aios/config/config.yaml
-            self.config_path = os.path.join(
+            # AIOS_KERNEL_CONFIG names another file (a grid job's own:
+            # docs/FULL_GRID.md, "On iLab").
+            self.config_path = os.environ.get(
+                'AIOS_KERNEL_CONFIG'
+            ) or os.path.join(
                 os.path.dirname(__file__),  # aios/config directory
                 'config.yaml'
             )

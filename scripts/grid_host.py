@@ -3,26 +3,28 @@
 and 63). Standard library only.
 
 ``Host`` answers whether a cell may start and whether it may go on; what
-it finds is recorded with the cell. ``parse_log`` reads the part of
-Ollama's own log a cell wrote: which models were loaded and with what
-batch, the requests served, and how many prompts were restored whole from
-the prompt cache.
+it finds is recorded with the cell. The battery, the lid and the app's
+own model server are the laptop's, looked at in local mode only.
+``parse_log`` reads the part of Ollama's own log a cell wrote: which
+models were loaded and with what batch, the requests served, and how many
+prompts were restored whole from the prompt cache.
 """
 import importlib.util
 import json
 import re
 import shutil
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 CEREBRUM = ROOT.parent / "Cerebrum"
-OLLAMA = "http://localhost:11434"
-LOG = Path.home() / ".ollama" / "logs" / "server.log"
-MANIFESTS = (Path.home() / ".ollama" / "models" / "manifests"
-             / "registry.ollama.ai" / "library")
+# The laptop's shared server. A cell has one of its own; this one is only
+# looked at: a model loaded there is another program's on the same GPU.
+SHARED = "http://localhost:11434"
+LIBRARY = Path("manifests") / "registry.ollama.ai" / "library"
 MIN_FREE_GB = 20.0
 CHAT_CONTEXT = 16384  # llms.context_window
 # Ollama picks the batch from the memory free at the load: 512 or 1,024
@@ -100,11 +102,13 @@ def parse_log(text: str, models: Dict[str, str]) -> Dict[str, Any]:
 
 
 class Ollama:
-    """The local model server."""
+    """A model server: its address, the file it logs to, and the
+    directory of its models."""
 
-    def __init__(self, url: str = OLLAMA, log: Path = LOG,
-                 manifests: Path = MANIFESTS):
-        self.url, self.log, self.manifests = url, Path(log), manifests
+    def __init__(self, url: str, log: Optional[Path] = None,
+                 models: Path = Path("~/.ollama/models")):
+        self.url, self.log = url, Path(log) if log else None
+        self.manifests = Path(models).expanduser() / LIBRARY
 
     def _call(self, route: str, body: Optional[dict] = None,
               timeout: float = 300.0) -> dict:
@@ -136,6 +140,13 @@ class Ollama:
     def loaded(self) -> List[str]:
         return sorted(m["name"] for m in
                       self._call("/api/ps", timeout=10)["models"])
+
+    def partly(self) -> List[str]:
+        """The loaded models that are not wholly on the GPU."""
+        return sorted(
+            f"{m['name']} ({m.get('size_vram', 0)} of {m['size']} bytes)"
+            for m in self._call("/api/ps", timeout=10)["models"]
+            if m.get("size_vram", 0) < m["size"])
 
     def unload(self, name: str) -> None:
         """Stop the model's runner: its prompt cache goes with it."""
@@ -170,7 +181,8 @@ class Ollama:
 
     def mark(self) -> int:
         """Where the log ends now."""
-        return self.log.stat().st_size if self.log.exists() else 0
+        return (self.log.stat().st_size if self.log and self.log.exists()
+                else 0)
 
     def since(self, mark: int) -> Dict[str, Any]:
         """``parse_log`` of what was written after ``mark``. A log that
@@ -185,33 +197,51 @@ class Ollama:
 
 
 class Host:
-    """The laptop a grid cell runs on."""
+    """The machine a grid cell runs on. ``local`` is this laptop: its
+    battery, its lid, and the app's model server beside the cell's own.
+    ``where``: the directories that must not fill up."""
 
-    def __init__(self, ollama: Optional[Ollama] = None, machine=None,
-                 disk=shutil.disk_usage, where: Path = ROOT):
-        self.ollama = ollama or Ollama()
+    def __init__(self, ollama: Ollama, local: bool, where: List[Path],
+                 machine=None, shared: Optional[Ollama] = None,
+                 disk=shutil.disk_usage):
+        self.ollama, self.local, self.where = ollama, local, where
         self.machine = machine or load_machine()
-        self._disk, self.where = disk, where
+        self.shared = shared or Ollama(SHARED)
+        self._disk = disk
 
     def free_gb(self) -> float:
-        return self._disk(self.where).free / 1e9
+        return min(self._disk(path).free for path in self.where) / 1e9
 
     def look(self, allowed: List[str]) -> Tuple[List[str], List[str]]:
-        """Why no cell may run now, or go on, as ``(known, unread)``:
-        battery power, a closed lid, a disk nearly full, a model loaded
-        that is not in ``allowed`` (another client's); and what could not
-        be read this time. One slow answer is no reason to end a cell:
-        the driver asks again."""
+        """Why no cell may run now, or go on, as ``(known, unread)``: a
+        disk nearly full, a model loaded that is not in ``allowed``
+        (another client's), and on the laptop battery power, a closed lid
+        or a model loaded in the shared server; and what could not be
+        read this time. One slow answer is no reason to end a cell: the
+        job asks again."""
         known, unread = [], []
-        power, lid = self.machine.power_source(), self.machine.lid_closed()
-        if power == "battery":
-            known.append("on battery")
-        elif power != "ac":
-            unread.append("the power source cannot be read")
-        if lid:
-            known.append("the lid is closed")
-        elif lid is None:
-            unread.append("the lid cannot be read")
+        if self.local:
+            power = self.machine.power_source()
+            lid = self.machine.lid_closed()
+            if power == "battery":
+                known.append("on battery")
+            elif power != "ac":
+                unread.append("the power source cannot be read")
+            if lid:
+                known.append("the lid is closed")
+            elif lid is None:
+                unread.append("the lid cannot be read")
+            try:
+                theirs = self.shared.loaded()
+            except (OSError, ValueError, KeyError) as e:
+                theirs = []
+                if not isinstance(getattr(e, "reason", e),
+                                  ConnectionRefusedError):
+                    unread.append("this machine's model server does not "
+                                  f"answer ({e})")
+            if theirs:
+                known.append("another client uses this machine's model "
+                             f"server: {', '.join(theirs)} loaded")
         if self.free_gb() < MIN_FREE_GB:
             known.append(f"{self.free_gb():.1f} GB free, under "
                          f"{MIN_FREE_GB:.0f}")
@@ -221,18 +251,9 @@ class Host:
             unread.append(f"the model server does not answer ({e})")
         else:
             if other:
-                known.append("another client uses the model server: "
+                known.append("another client uses the cell's model server: "
                              f"{', '.join(other)} loaded")
         return known, unread
-
-    def release(self) -> None:
-        """Unload every model: the next cell may name others. What is
-        left is unloaded by the next cell's ``prepare``."""
-        try:
-            for name in self.ollama.loaded():
-                self.ollama.unload(name)
-        except (OSError, ValueError, KeyError):
-            pass
 
     def server(self, models: List[str]) -> Dict[str, Any]:
         """The server's version and the models' digests."""
@@ -257,6 +278,9 @@ class Host:
         if missing:
             raise RuntimeError(f"the model server's log shows no start of "
                                f"{', '.join(missing)}")
+        partly = self.ollama.partly()
+        if partly:
+            raise RuntimeError("not wholly on the GPU: " + ", ".join(partly))
         return runners
 
     def after(self, mark: int, models: List[str],
@@ -291,14 +315,12 @@ class Host:
 
 
 class DryHost(Host):
-    """CI's container: no battery, lid or Ollama log. The stub server's
-    version and models are read; the rest is not checked, and says so."""
+    """CI's container: no battery, lid, GPU or Ollama log. The stub
+    server's version and models are read; the rest is not checked, and
+    says so."""
 
     def look(self, allowed: List[str]) -> Tuple[List[str], List[str]]:
         return [], []
-
-    def release(self) -> None:
-        pass
 
     def prepare(self, models: List[str]) -> Dict[str, Any]:
         return {"not checked": "dry run"}

@@ -1,13 +1,23 @@
 """The full grid's driver (NeurIPS Subtask 23a; docs/FULL_GRID.md, "Build
-order"): option (c)'s cells in the decided order, one at a time.
+order" and "On iLab"): option (c)'s cells in the decided order.
 
     .venv/bin/python scripts/run_grid.py --role grid --prefix g1
     .venv/bin/python scripts/run_grid.py --role grid --statement
 
 The cells, their commands, what they are expected to cost and what counts
-as finished are Cerebrum's ``benchmarks/shared_memory/grid.py``; the
-machine and the model server are ``grid_host.py``. This file decides what
-runs next and when to stop.
+as finished are Cerebrum's ``benchmarks/shared_memory/grid.py``. A cell
+is one job, ``grid_job.py``, with a folder of its own: it starts what it
+needs, checks itself and writes its verdict. This file writes the jobs,
+decides which runs next and when to stop.
+
+**Where.** ``--where local`` (the laptop) runs the jobs one at a time as
+child processes. ``--where slurm --site FILE`` submits the same jobs with
+``sbatch``, as many at once as the site file allows, and returns: run it
+again to take in what has finished and submit the next (``--follow`` does
+so every minute). ``--no-submit`` writes the job scripts and prints the
+commands instead. The site file (``scripts/grid_site.example.json``)
+names the partition, the GPU, the paths and the key file's path, never a
+key.
 
 **It never judges.** Every cell runs ``--no-judge``; the judge window is
 ``grid_judge.py``, after the last cell, with an approval of its own.
@@ -15,31 +25,32 @@ runs next and when to stop.
 **It never spends without a yes.** It prints the cost and time statement,
 then stops (exit 3) at the first cell that calls Azure unless
 ``GRID_SPEND_APPROVED`` names its stage and a ceiling in dollars, as in
-``core:320`` (several: ``v1:300,core:320``). What each trial spent is
-written to the stage's ledger; a cell stops before a user that could take
-it past the ceiling. ``--free-only`` runs the free cells and passes over
-the paid.
+``core:320`` (several: ``v1:300,core:320``). A paid cell gets a ceiling of
+its own, twice what it is expected to cost, and starts only when what its
+stage has spent, what its running cells may still spend and what this one
+is expected to cost fit under the user's. ``--free-only`` passes over the
+paid.
 
 **Roles.** ``grid`` needs the pre-registration: both repositories' code
-at the tag ``TAG``. ``check`` runs one named free cell on any commit, in
-a folder of its own. ``dry_run`` runs on CI's stub server only, with the
+at the tag ``TAG``. ``check`` runs named free cells on any commit, in a
+folder of its own. ``dry_run`` runs on CI's stub server only, with the
 network guard loaded and a stub in place of every paid model. A folder
-belongs to the role, the code, the config and the model server it was
-started with; anything else is refused.
+belongs to the role, the code, the plan and the machine it was started
+with: its first act is a probe job, which reads the GPU, the model
+server's version, the digests and the load settings every cell must then
+meet. ``--probe`` runs that job alone.
 
 **A finished cell is not run again**, and only a finished cell is
-skipped: one with ``cell.json``, written after its results, its kernel
-log, the machine and the model server all passed, whose results are the
-bytes that passed. A cell that fails any check is moved to ``set_aside``
-with its reasons and runs again only on ``--rerun NAME``. One that was
-interrupted runs again by itself. Two set aside in a row stop the run,
-and so does anything that would spoil the next cell too: battery power, a
-closed lid, a full disk, another client on the model server, refused
-calls, changed code. A user who failed, and would again, can be given up
-for a cell on the user's word (``--accept-lost CELL:USER``): the analysis
-then leaves that user out of every comparison with that cell, and says so.
+skipped: one with ``cell.json``, whose results are the bytes that passed.
+A cell that fails any check is moved to ``set_aside`` with its reasons
+and runs again only on ``--rerun NAME``. One that was interrupted runs
+again by itself, once. Two set aside in a row stop the run, and so does
+anything that would spoil the next cell too. A user who failed, and would
+again, can be given up for a cell on the user's word (``--accept-lost
+CELL:USER``): the analysis then leaves that user out of every comparison
+with that cell, and says so.
 
-Run it detached, on power, the lid open:
+On the laptop run it detached, on power, the lid open:
 
     nohup caffeinate -dims .venv/bin/python scripts/run_grid.py \\
         --role grid --prefix g1 >> ../Cerebrum/results/grid/driver.log 2>&1 &
@@ -48,86 +59,53 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
+import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
-import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import grid_host  # noqa: E402
+import grid_job  # noqa: E402
+from grid_job import (  # noqa: E402
+    AIOS, CEREBRUM, CODE, DRIVER, DRY_EXTRACTOR, DRY_MODELS, cerebrum, git,
+    same_code, say, write_at_once,
+)
+from grid_services import NEO4J_IMAGE, answers  # noqa: E402
 
-AIOS = Path(__file__).resolve().parents[1]
-CEREBRUM = AIOS.parent / "Cerebrum"
-CONFIG = AIOS / "aios" / "config" / "config.yaml"
-KERNEL_URL = "http://localhost:8000"
+JOB = AIOS / "scripts" / "grid_job.py"
+PYTHON = AIOS / ".venv" / "bin" / "python"
 TAG = "neurips-grid-prereg"
-# What the cells run on; documents, tests and the analysis may change.
-CODE = {
-    "harness": (CEREBRUM, [
-        "cerebrum", "benchmarks/shared_memory", "requirements-lock.txt",
-        ":(exclude)benchmarks/shared_memory/grid.py",
-        ":(exclude)benchmarks/shared_memory/grid_analysis.py",
-        ":(exclude)benchmarks/shared_memory/grid_judge.py",
-        ":(exclude)benchmarks/shared_memory/extractor_test.py",
-        ":(exclude)benchmarks/shared_memory/lme_*",
-        ":(exclude)benchmarks/shared_memory/*.md"]),
-    "kernel": (AIOS, [
-        "aios", "runtime", "scripts/set_memory_mode.py",
-        "requirements-lock.txt",
-        ":(exclude)aios/config/config.yaml.example"]),
-}
-# The driver itself may be mended between two launches: what a cell is run
-# with is in its plan, which the folder is bound to. Each cell records
-# the commit of the driver its launch began with, and no cell starts once
-# these files differ from it.
-DRIVER = {
-    "harness": (CEREBRUM, ["benchmarks/shared_memory/grid.py"]),
-    "kernel": (AIOS, ["scripts/run_grid.py", "scripts/grid_host.py"]),
-}
-# Exit statuses.
-DONE, REFUSED, NOT_APPROVED, STOPPED, CEILING = 0, 1, 3, 7, 4
-# The harness's own.
-HARNESS_CEILING, HARNESS_FAILED_TRIAL = 4, 5
-WATCH_SECONDS = 5.0
-# Looks in a row that could not read the machine before a cell ends.
-UNREAD = 5
+# Exit statuses. UNFINISHED: jobs are queued or running.
+DONE, REFUSED, NOT_APPROVED, CEILING, STOPPED, UNFINISHED = 0, 1, 3, 4, 7, 8
 IN_A_ROW = 2
-# The config the cells' kernels are made from, kept where a driver that
-# was killed, or a power cut, cannot lose it: never in the results.
-BACKUP = Path.home() / ".aios_state" / "grid_config_backup.yaml"
-# One launch at a time on this machine, whatever its folder: they share
-# port 8000, config.yaml and the model server.
-LOCK = Path.home() / ".aios_state" / "grid.lock"
-DRY_MODELS = {"qwen": "qwen2.5:7b:ollama", "gpt4o": "stub-gpt-4o:ollama",
-              "llama": "llama3.1:8b:ollama"}
-DRY_EXTRACTOR = "ollama/stub-extractor"
+# A paid cell may spend this many times what it is expected to: the rate
+# of a cell never measured is an estimate.
+CELL_CEILING = 2.0
+# The same for a Slurm job's time, with half an hour for its start.
+CELL_HOURS, START_HOURS = 2.0, 0.5
+FOLLOW_SECONDS = 60.0
 
-# Lines of a kernel log. A memory request in a cell whose agents keep
-# their own memory, and a chat turn stored by a v2 kernel, spoil the cell;
-# a refused or dropped model call does too, and stops the run.
-MEMORY_OPS = re.compile(
-    r"add_memory: agent=|retrieve_memory result|Injection pipeline|"
-    r"Stored conversation memory|Injected [0-9]+ memories|"
-    r"MEMORY QUERY RECEIVED|forget_memory: agent=|list_memory: agent=")
-STORED_TURN = re.compile(r"Stored conversation memory")
-PROVIDER_ERRORS = re.compile(
-    r"litellm\.([A-Za-z]+Error|Timeout)|AzureException|"
-    r"Error code: [45][0-9][0-9]|RateLimitError|BadGatewayError|"
-    r"APIConnectionError|APITimeoutError")
-# The local server's errors are LiteLLM's too. A writer asks again after
-# one; a trial it fails is a failed trial. They are counted, no more.
-LOCAL_ERRORS = re.compile(r"Ollama|ollama|localhost:11434")
-# A traceback's source line names an error, not whose it was.
-SOURCE_LINE = re.compile(r"^\s*(raise|except|return)\b")
-LOCAL_CALLS = re.compile(
-    r"Starting processing for (\d+) tasks on model '([^']+)'")
+LOCAL_SITE = {
+    "ollama": {"binary": "ollama", "models": "~/.ollama/models"},
+    "neo4j": {"docker": NEO4J_IMAGE},
+    "env_file": str(AIOS / ".env"), "scratch": None}
+# A dry run's model server is the stub, its database the container's.
+DRY_SITE = {**LOCAL_SITE, "ollama": {"url": "http://localhost:11434"},
+            "neo4j": {"given": True}}
+SLURM_KEYS = {"partition": str, "account": str, "gres": str, "cpus": int,
+              "mem_gb": int, "max_hours": (int, float), "max_jobs": int,
+              "max_paid_jobs": int, "extra": list}
+SITE_KEYS = {"ollama": dict, "neo4j": dict, "env_file": str,
+             "scratch": (str, type(None)), "slurm": dict}
 
 
 class Stop(Exception):
@@ -138,265 +116,247 @@ class Stop(Exception):
         self.status = status
 
 
-def say(text: str) -> None:
-    print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}", flush=True)
-
-
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args],
-                          capture_output=True, text=True)
-
-
-def put_back(wanted: str) -> bool:
-    """Put the kept config back when config.yaml is not the one
-    ``wanted`` (a sha256) and the kept one is: a launch that was killed
-    left a cell's, or the judge window's."""
-    if BACKUP.exists() and CONFIG.exists() and sha256(CONFIG) != wanted \
-            and sha256(BACKUP) == wanted:
-        CONFIG.write_bytes(BACKUP.read_bytes())
-        say("config.yaml restored: an earlier launch did not end")
-        return True
-    return False
-
-
-def same_code(commits: Dict[str, str], where=None) -> List[str]:
-    """The repositories whose working tree's code (``CODE``, or the files
-    ``where`` names) differs from ``commits``."""
-    return [name for name, (repo, paths) in (where or CODE).items()
-            if git(repo, "diff", "--quiet", commits[name], "--",
-                   *paths).returncode != 0]
-
-
 def approvals(text: str) -> Dict[str, float]:
-    """``GRID_SPEND_APPROVED`` as ``{stage: dollars}``; anything else in
-    it is refused, not read around."""
-    out = {}
+    """``GRID_SPEND_APPROVED``: ``stage:dollars``, comma-separated."""
+    found = {}
     for part in filter(None, (p.strip() for p in text.split(","))):
-        match = re.fullmatch(r"(v1|core|rest):(\d+(?:\.\d+)?)", part)
-        if not match or float(match.group(2)) <= 0:
-            raise Stop(f"GRID_SPEND_APPROVED: {part!r} is not STAGE:DOLLARS",
-                       REFUSED)
-        out[match.group(1)] = float(match.group(2))
-    return out
-
-
-def log_problems(text: str, cell: dict, harness: str = ""
-                 ) -> Dict[str, Any]:
-    """What a cell's kernel log says against it: ``cell`` problems spoil
-    the cell, ``run`` problems the next one too. Model calls are looked
-    for in the harness's log as well: agents that keep their own memory
-    extract there."""
-    found: Dict[str, Any] = {"cell": [], "run": []}
-    if cell["locus"] != "kernel":
-        ops = len(MEMORY_OPS.findall(text))
-        if ops:
-            found["cell"].append(f"{ops} memory operations in a kernel with "
-                                 "memory off")
-    elif cell["block"] != "v1":
-        turns = len(STORED_TURN.findall(text))
-        if turns:
-            found["cell"].append(f"{turns} chat turns stored by the kernel")
-    errors = [line for line in (*text.splitlines(), *harness.splitlines())
-              if PROVIDER_ERRORS.search(line)
-              and not SOURCE_LINE.match(line)]
-    refused = [line for line in errors if not LOCAL_ERRORS.search(line)]
-    found["local_errors"] = len(errors) - len(refused)
-    if refused:
-        found["run"].append(f"{len(refused)} lines of refused or dropped "
-                            f"model calls: {refused[0][:200]}")
+        stage, _, usd = part.partition(":")
+        if stage not in ("v1", "core", "rest") or not re.fullmatch(
+                r"[0-9]+(\.[0-9]+)?", usd) or float(usd) <= 0:
+            raise Stop(f"GRID_SPEND_APPROVED: {part!r} is not STAGE:DOLLARS "
+                       "with a stage of v1, core or rest", REFUSED)
+        found[stage] = float(usd)
     return found
 
 
-def local_generations(text: str, local_models: List[str]) -> int:
-    """The chat calls the kernel sent to the local server."""
-    return sum(int(n) for n, name in LOCAL_CALLS.findall(text)
-               if name in local_models)
+def load_site(path: Path) -> dict:
+    """A site file, with no key this driver does not know: a misspelled
+    one would be a limit not applied."""
+    site = json.loads(Path(path).read_text())
+    site.pop("_", None)  # the example's remark
+    for found, known, where in ((site, SITE_KEYS, ""),
+                                (site.get("slurm") or {}, SLURM_KEYS,
+                                 "slurm.")):
+        for key, value in found.items():
+            if key not in known:
+                raise Stop(f"{path}: unknown key {where}{key}", REFUSED)
+            if not isinstance(value, known[key]) or isinstance(value, bool):
+                raise Stop(f"{path}: {where}{key} is {value!r}", REFUSED)
+    missing = [k for k in ("ollama", "neo4j", "env_file", "slurm")
+               if k not in site]
+    missing += [f"slurm.{k}" for k in ("gres", "max_hours", "max_jobs",
+                                       "max_paid_jobs")
+                if k not in site.get("slurm", {})]
+    if missing:
+        raise Stop(f"{path}: missing {', '.join(missing)}", REFUSED)
+    if not all(re.fullmatch(r"[\x21-\x7e]+", str(x))
+               for x in site["slurm"].get("extra", ())):
+        raise Stop(f"{path}: slurm.extra holds one option each", REFUSED)
+    return site
 
 
-class Processes:
-    """The kernel and the harness of one cell, each in a process group of
-    its own, so that stopping one stops what it started."""
+# -- where a job runs ---------------------------------------------------------
 
-    def __init__(self, dry: bool):
-        self.dry = dry
-        self.running: List[subprocess.Popen] = []
+class Local:
+    """The jobs as child processes, one at a time."""
 
-    def _start(self, command, cwd, log: Path, env) -> subprocess.Popen:
-        with open(log, "w") as handle:
-            process = subprocess.Popen(
-                command, cwd=cwd, stdout=handle, stderr=subprocess.STDOUT,
-                env=env, start_new_session=True)
-        self.running.append(process)
-        return process
+    name, parallel, paid_parallel = "local", 1, 1
+    # Held, not listened on: one launch at a time on this machine,
+    # whatever its folder, with no file left behind.
+    CLAIM = 47655
 
-    def stop(self, process: subprocess.Popen) -> None:
-        for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
-            try:
-                os.killpg(process.pid, sig)
-            except ProcessLookupError:
-                break
-            try:
-                process.wait(wait)
-            except subprocess.TimeoutExpired:
-                continue
-            # The group can outlive its leader.
-            time.sleep(0.2)
-        process.wait()
-        if process in self.running:
-            self.running.remove(process)
+    def __init__(self):
+        self.process: Optional[subprocess.Popen] = None
+        self.claimed = socket.socket()
 
-    def stop_all(self) -> None:
-        for process in list(reversed(self.running)):
-            self.stop(process)
+    def claim(self) -> None:
+        if answers("http://localhost:8000/status"):
+            raise Stop("a kernel answers on port 8000: another run uses "
+                       "this machine", REFUSED)
+        try:
+            self.claimed.bind(("127.0.0.1", self.CLAIM))
+        except OSError:
+            raise Stop("another launch holds this machine", REFUSED)
 
-    def kernel(self, log: Path) -> subprocess.Popen:
-        if _answers(KERNEL_URL + "/status"):
-            raise Stop("port 8000 is in use: stop that process first",
-                       REFUSED)
-        loop = ["--loop", "asyncio"] if self.dry else []
-        process = self._start(
-            [str(AIOS / ".venv/bin/python"), "-m", "uvicorn",
-             "runtime.launch:app", "--host", "127.0.0.1", "--port", "8000",
-             *loop], AIOS, log, dict(os.environ))
-        deadline = time.monotonic() + 600
-        while not _answers(KERNEL_URL + "/status"):
-            if process.poll() is not None:
-                raise Stop(f"the kernel died: see {log}")
-            if time.monotonic() > deadline:
-                raise Stop(f"the kernel did not start: see {log}")
-            time.sleep(1)
-        return process
+    def start(self, folder: Path, cell: dict) -> None:
+        with open(folder / "job.out", "w") as handle:
+            self.process = subprocess.Popen(
+                [str(PYTHON), str(JOB), str(folder)], cwd=AIOS,
+                stdout=handle, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, start_new_session=True)
+        write_at_once(folder / "submitted.json", {"pid": self.process.pid})
+        self.process.wait()
+        self.process = None
 
-    def harness(self, args: List[str], log: Path, stores: Path
-                ) -> subprocess.Popen:
-        env = dict(os.environ, AIOS_ROOT=str(AIOS),
-                   CEREBRUM_NATIVE_MEMORY_DIR=str(stores / "native"),
-                   CEREBRUM_REPLICATED_MEMORY_DIR=str(stores
-                                                      / "replicated"))
-        if not self.dry:
-            env.update(_dotenv(AIOS / ".env"))
-        return self._start(
-            [str(CEREBRUM / ".venv/bin/python"), "-m",
-             "benchmarks.shared_memory.run_evaluation", *args],
-            CEREBRUM, log, env)
+    def running(self, folders: List[Path]) -> Set[Path]:
+        """Those of ``folders`` whose job, or something it started, still
+        runs: an earlier launch was killed."""
+        return {f for f in folders if any(map(_is_ours, _pids(f)))}
+
+    def stop(self) -> None:
+        """End the job in order: it stops what it started and packs up."""
+        if self.process is None:
+            return
+        self.process.send_signal(signal.SIGTERM)
+        try:
+            self.process.wait(180)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+
+def _pids(folder: Path) -> List[int]:
+    found = []
+    for name in ("submitted.json", "pids.json"):
+        path = folder / name
+        if path.exists():
+            value = json.loads(path.read_text())
+            found += value if isinstance(value, list) else [
+                value[k] for k in ("pid",) if k in value]
+    return found
 
 
 def _is_ours(pid: int) -> bool:
-    """Whether ``pid`` is a driver, kernel or harness still running. A
+    """Whether ``pid`` is a job or a process of one, still running. A
     number is reused after a restart, so the command is read too."""
-    if pid == os.getpid():
-        return False
     command = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
                              capture_output=True, text=True).stdout
     return any(name in command for name in (
-        "run_grid", "runtime.launch", "run_evaluation"))
+        "grid_job", "runtime.launch", "run_evaluation", "ollama serve",
+        "grid-neo4j"))
 
 
-def _last(log: Path, start: str) -> Optional[str]:
-    """The last line of ``log`` that begins with ``start``."""
-    if not log.exists():
-        return None
-    lines = [line for line in log.read_text(errors="replace").splitlines()
-             if line.startswith(start)]
-    return lines[-1][:400] if lines else None
+class Slurm:
+    """The jobs through ``sbatch``."""
+
+    name = "slurm"
+
+    def __init__(self, site: dict, submit: bool = True):
+        self.options, self.submit = site["slurm"], submit
+        self.parallel = self.options["max_jobs"]
+        self.paid_parallel = self.options["max_paid_jobs"]
+
+    def script(self, folder: Path, cell: dict) -> Path:
+        """The job script: no key and no variable of this shell in it."""
+        o = self.options
+        hours = (cell["users"] * cell["seconds"] / 3600 * CELL_HOURS
+                 + START_HOURS)
+        if hours > o["max_hours"]:
+            raise Stop(f"{cell['name']} asks for {hours:.1f} h, the site "
+                       f"allows {o['max_hours']}", REFUSED)
+        if re.search(r"[\s%\\]", str(folder)):
+            raise Stop(f"{folder}: sbatch cannot name this output path",
+                       REFUSED)
+        minutes = math.ceil(hours * 60)
+        lines = [f"--job-name=grid-{cell['name']}",
+                 f"--output={folder}/job.out", "--export=NONE",
+                 "--no-requeue", "--nodes=1", "--ntasks=1",
+                 f"--gres={o['gres']}",
+                 f"--time={minutes // 60}:{minutes % 60:02d}:00",
+                 # Three minutes to stop and pack up before the limit.
+                 "--signal=B:TERM@180",
+                 *(f"--{flag}={o[key]}" for key, flag in (
+                     ("partition", "partition"), ("account", "account"),
+                     ("cpus", "cpus-per-task")) if key in o),
+                 *([f"--mem={o['mem_gb']}G"] if "mem_gb" in o else []),
+                 *o.get("extra", ())]
+        path = folder / "job.sh"
+        path.write_text(
+            "#!/bin/bash\n" + "".join(f"#SBATCH {x}\n" for x in lines)
+            + "umask 077\nexport HOME=\"${HOME:-$(getent passwd \"$(id -u)\""
+            " | cut -d: -f6)}\"\n"
+            f"cd {shlex.quote(str(AIOS))} || exit 1\n"
+            f"exec {shlex.quote(str(PYTHON))} {shlex.quote(str(JOB))} "
+            f"{shlex.quote(str(folder))}\n")
+        return path
+
+    def start(self, folder: Path, cell: dict) -> None:
+        path = self.script(folder, cell)
+        if not self.submit:
+            say(f"not submitted: sbatch {path}")
+            return
+        done = subprocess.run(["sbatch", "--parsable", str(path)],
+                              capture_output=True, text=True)
+        if done.returncode:
+            raise Stop(f"sbatch: {done.stderr.strip()[-500:]}")
+        job = done.stdout.strip().split(";")[0]
+        write_at_once(folder / "submitted.json", {"slurm": job})
+        say(f"submitted {cell['name']} as job {job}")
+
+    def running(self, folders: List[Path]) -> Set[Path]:
+        """Those still queued or running, by the job's name: one written
+        with ``--no-submit`` is submitted by hand. Only a queue that
+        answered says that a job has left it."""
+        here = [f for f in folders if (f / "job.sh").exists()]
+        if not here:
+            return set()
+        done = subprocess.run(
+            ["squeue", "--noheader", "--me", "--format=%j"],
+            capture_output=True, text=True)
+        if done.returncode:
+            raise Stop(f"squeue: {done.stderr.strip()[-500:]}")
+        queued = done.stdout.split()
+        return {f for f in here if f"grid-{f.name}" in queued}
+
+    def stop(self) -> None:
+        """Submitted jobs go on without the driver."""
 
 
-def _answers(url: str) -> bool:
-    try:
-        urllib.request.urlopen(url, timeout=2).read()
-        return True
-    except OSError:
-        return False
-
-
-def _dotenv(path: Path) -> Dict[str, str]:
-    """The kernel's credentials for the agents that call Azure
-    themselves, read as ``set -a; . .env`` reads them."""
-    text = subprocess.run(
-        ["bash", "-c", 'set -a; . "$0"; env -0', str(path)],
-        capture_output=True, env={"PATH": os.environ["PATH"]}).stdout
-    pairs = (item.split("=", 1) for item in text.decode().split("\0")
-             if "=" in item)
-    return {k: v for k, v in pairs if k not in ("PATH", "PWD", "SHLVL",
-                                                "_")}
-
+# -- one launch ---------------------------------------------------------------
 
 class Grid:
     """One launch of the driver over one folder."""
 
     def __init__(self, root: Path, role: str, prefix: str, plan: List[dict],
-                 host: grid_host.Host, approved: Dict[str, float],
-                 processes=None, users: Optional[int] = None,
+                 approved: Dict[str, float], site: dict, launcher,
+                 users: Optional[int] = None,
                  rerun: Optional[List[str]] = None, free_only: bool = False,
                  lost: Optional[List[str]] = None):
         self.root, self.role, self.prefix = Path(root), role, prefix
-        self.plan, self.host, self.approved = plan, host, approved
-        self.processes = processes or Processes(role == "dry_run")
+        self.plan, self.approved, self.site = plan, approved, site
+        self.launcher = launcher
         self.users, self.rerun = users, set(rerun or ())
         self.free_only = free_only
         self.new_lost = list(lost or ())
-        # Every model the grid itself loads: one left by an earlier cell
-        # is not another client's.
-        self.own = sorted({m for c in plan for m in c["local_models"]})
+        # Every model the grid's cells load, and every one they chat with.
+        self.local_models = sorted({m for c in plan
+                                    for m in c["local_models"]})
+        self.models = sorted({c["harness"][c["harness"].index(
+            "--assistant-model") + 1] for c in plan})
+        # The code this launch began with, whatever is committed later.
+        self.driver = self.commits(DRIVER)
         self.frozen: Dict[str, Any] = {}
-        # The code this process has loaded, whatever is committed later.
-        self.driver = {
-            name: git(repo, "rev-parse", "HEAD").stdout.strip()
-            for name, (repo, _) in DRIVER.items()}
-        self.recover()
-        self.saved = CONFIG.read_bytes() if CONFIG.exists() else b""
 
-    # -- after a launch that did not end ------------------------------------
-
-    def recover(self) -> None:
-        """Refuse to start beside an earlier launch's processes, and put
-        the config back that a killed launch left changed."""
-        running = self.root / "running.json"
-        if running.exists():
-            alive = [pid for pid in json.loads(running.read_text())
-                     if _is_ours(pid)]
-            if alive:
-                raise Stop(f"an earlier launch still runs (process groups "
-                           f"{alive}): stop it first", REFUSED)
-        path = self.root / "grid.json"
-        if path.exists():
-            put_back(json.loads(path.read_text())["config_sha256"])
-
-    def note_running(self) -> None:
-        (self.root / "running.json").write_text(json.dumps(
-            [os.getpid(), *(p.pid for p in self.processes.running)]) + "\n")
+    @staticmethod
+    def commits(where) -> Dict[str, str]:
+        return {name: git(repo, "rev-parse", "HEAD").stdout.strip()
+                for name, (repo, _) in where.items()}
 
     # -- what a folder is bound to ------------------------------------------
 
     def freeze(self) -> None:
-        """Bind the folder to its role, code, config, model server and
-        plan at its first launch, and refuse a later one that differs."""
+        """Bind the folder to its role, code, plan and machine at its
+        first launch, and refuse a later one that differs."""
         path = self.root / "grid.json"
-        now = {
-            "role": self.role, "users": self.users,
-            "config_sha256": hashlib.sha256(self.saved).hexdigest(),
-            "server": self.host.server(self.own),
-            "plan": {c["name"]: c["sha256"] for c in self.plan}}
+        now = {"role": self.role, "users": self.users,
+               "where": self.launcher.name,
+               "plan": {c["name"]: c["sha256"] for c in self.plan}}
         if not path.exists():
-            commits = {}
-            for name, (repo, _) in CODE.items():
-                commits[name] = git(repo, "rev-parse", "HEAD").stdout.strip()
-            self.root.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(
-                {**now, "commits": commits, "batch": {}}, indent=1) + "\n")
+            probe = self.probe()
+            write_at_once(path, {
+                **now, "commits": self.commits(CODE), "expected": {
+                    "kind": probe["hardware"]["kind"],
+                    "server": probe["server"],
+                    "runners": probe["runners"]}})
         self.frozen = json.loads(path.read_text())
         for key, value in now.items():
             if self.frozen[key] != value:
                 raise Stop(f"{path}: this folder was started with another "
                            f"{key}: its cells and new ones are not one grid",
                            REFUSED)
-        missing = [m for m, d in now["server"]["digests"].items() if not d]
-        if missing and self.role != "dry_run":
-            raise Stop(f"the model server lacks {missing}", REFUSED)
         self.check_code()
 
     def check_code(self) -> None:
@@ -409,33 +369,41 @@ class Grid:
                        "ones are not comparable", REFUSED)
         if same_code(self.driver, DRIVER):
             raise Stop("the driver changed since this launch began: launch "
-                       "again with a new --prefix", REFUSED)
+                       "again", REFUSED)
 
-    def check_batch(self, runners: Dict[str, Any]) -> None:
-        """The runner's batch size and context are the first cell's. (Its
-        load mode, which Ollama picks from the free memory, is recorded:
-        it changes how the weights are read, not the arithmetic.)"""
-        if "not checked" in runners:
-            return
-        known = self.frozen["batch"]
-        for model, settings in runners.items():
-            settings = {k: settings[k] for k in ("batch", "context")}
-            if known.setdefault(model, settings) != settings:
-                raise Stop(
-                    f"{model} loaded with {settings}, the first cell's with "
-                    f"{known[model]}, though the driver asks for it")
-        (self.root / "grid.json").write_text(
-            json.dumps(self.frozen, indent=1) + "\n")
-
-    def check_server(self) -> List[str]:
-        """The model server's version and digests are the first cell's."""
-        try:
-            now = self.host.server(self.own)
-        except (OSError, ValueError, KeyError) as e:
-            return [f"the model server does not answer ({e})"]
-        return [] if now == self.frozen["server"] else [
-            f"the model server changed: {now}, the first cell's "
-            f"{self.frozen['server']}"]
+    def probe(self) -> dict:
+        """What the folder's machine is, from a job of its own."""
+        folder = self.root / "probe"
+        record = folder / "probe.json"
+        if folder in self.launcher.running([folder]):
+            raise Stop("the probe is queued or running: launch again when "
+                       "it has ended", UNFINISHED)
+        if not record.exists():
+            if folder.exists():
+                why = next((json.loads((folder / name).read_text())["why"]
+                            for name in ("refused.json", "cell_failed.json")
+                            if (folder / name).exists()), None)
+                self.move_away(folder, "probe", why or ["no verdict"])
+                if why:
+                    say(f"the last probe: {'; '.join(why)}")
+            graph = any(c["backend"] == "graphiti" for c in self.plan)
+            cell = {"name": "probe", "paid": False, "users": 1,
+                    "seconds": 600.0, "local_models": self.local_models,
+                    "backend": "graphiti" if graph else "inhouse",
+                    "mode": self.plan[0]["mode"]}
+            self.launch(folder, cell, role="probe", expected={},
+                        commits=self.commits(CODE))
+        if not record.exists():
+            for name in ("refused.json", "cell_failed.json"):
+                if (folder / name).exists():
+                    raise Stop("the probe: " + "; ".join(json.loads(
+                        (folder / name).read_text())["why"]), REFUSED)
+            if self.launcher.name == "local":
+                raise Stop(f"the probe ended without a verdict: see "
+                           f"{folder}/job.out")
+            raise Stop("the probe comes first: launch again when it has "
+                       "ended", UNFINISHED)
+        return json.loads(record.read_text())
 
     # -- users a cell may lack ----------------------------------------------
 
@@ -464,7 +432,7 @@ class Grid:
             known[name] = sorted({*known.get(name, []), int(user)})
             self.rerun.add(name)
         if self.new_lost:
-            path.write_text(json.dumps(known, indent=1) + "\n")
+            write_at_once(path, known)
 
     # -- a cell's state -----------------------------------------------------
 
@@ -475,17 +443,22 @@ class Grid:
         return self.folder(cell) / f"results_{cell['method']}.json"
 
     def state(self, cell: dict) -> str:
-        """``absent``, ``complete``, ``interrupted``, or why the cell was
-        set aside."""
+        """``absent``, ``complete``, ``refused``, ``failed``,
+        ``interrupted``, or why the cell is set aside. A cell whose job
+        still runs is not asked."""
         folder = self.folder(cell)
-        aside = self.root / "aside" / f"{cell['name']}.json"
+        note = self.root / "aside" / f"{cell['name']}.json"
         if not folder.exists():
-            if aside.exists():
+            if note.exists():
                 return "set aside: " + "; ".join(
-                    json.loads(aside.read_text())["why"])
+                    json.loads(note.read_text())["why"])
             return "absent"
         mark = folder / "cell.json"
         if not mark.exists():
+            for name, state in (("cell_failed.json", "failed"),
+                                ("refused.json", "refused")):
+                if (folder / name).exists():
+                    return state
             return "interrupted"
         record = json.loads(mark.read_text())
         expected = {"role": self.role, "name": cell["name"],
@@ -500,216 +473,122 @@ class Grid:
             return "its results are not those that were checked"
         return "complete"
 
-    def set_aside(self, cell: dict, why: List[str],
-                  remember: bool = True) -> None:
-        """Move a cell out of the way, never over another; with
-        ``remember`` it does not run again by itself."""
-        stamp = f"{datetime.now():%Y%m%dT%H%M%S%f}"
-        to = self.root / "set_aside" / f"{cell['name']}_{stamp}"
+    def move_away(self, folder: Path, name: str, why: List[str]) -> None:
+        """Never over another."""
+        to = self.root / "set_aside" / (
+            f"{name}_{datetime.now():%Y%m%dT%H%M%S%f}")
         to.parent.mkdir(parents=True, exist_ok=True)
-        if self.folder(cell).exists():
-            shutil.move(str(self.folder(cell)), str(to))
-            (to / "why.json").write_text(json.dumps(why, indent=1) + "\n")
-        if remember:
-            note = self.root / "aside" / f"{cell['name']}.json"
-            note.parent.mkdir(parents=True, exist_ok=True)
-            note.write_text(json.dumps({"why": why, "at": stamp}) + "\n")
+        shutil.move(str(folder), str(to))
+        (to / "why.json").write_text(json.dumps(why, indent=1) + "\n")
+
+    def set_aside(self, cell: dict, why: List[str]) -> None:
+        """Out of the way, and not to be run again by itself."""
+        self.move_away(self.folder(cell), cell["name"], why)
+        note = self.root / "aside" / f"{cell['name']}.json"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        write_at_once(note, {"why": why})
         say(f"SET ASIDE {cell['name']}: {'; '.join(why)}")
 
-    # -- running one --------------------------------------------------------
+    def interruptions(self, cell: dict) -> int:
+        return sum(json.loads(path.read_text()) == ["interrupted"]
+                   for path in self.root.glob(
+                       f"set_aside/{cell['name']}_2???????T*/why.json"))
 
-    def ledger(self, stage: str) -> Path:
-        return self.root / f"spend_{stage}.jsonl"
+    def settle(self, cell: dict) -> Optional[dict]:
+        """Take in a job that has ended: a failed one is set aside, one
+        that refused or was interrupted leaves the cell as it was. The
+        verdict of a failed or refused one is returned."""
+        state, folder = self.state(cell), self.folder(cell)
+        if state == "failed":
+            verdict = json.loads((folder / "cell_failed.json").read_text())
+            self.set_aside(cell, verdict["why"])
+            return verdict
+        if state == "refused":
+            verdict = json.loads((folder / "refused.json").read_text())
+            self.move_away(folder, cell["name"], verdict["why"])
+            return {**verdict, "refused": True}
+        if state == "interrupted":
+            if not any((folder / name).exists() for name in (
+                    "submitted.json", "job.out", "started.json")):
+                # Written with --no-submit and never submitted.
+                shutil.rmtree(folder)
+            elif self.interruptions(cell):
+                self.set_aside(cell, ["interrupted twice"])
+            else:
+                self.move_away(folder, cell["name"], ["interrupted"])
+                say(f"{cell['name']} was interrupted: it runs again")
+        elif state == "complete":
+            (self.root / "aside" / f"{cell['name']}.json").unlink(
+                missing_ok=True)
+        return None
 
-    def harness_args(self, cell: dict, run_id: str) -> List[str]:
-        args = list(cell["harness"])
+    # -- money --------------------------------------------------------------
+
+    def spent(self, stage: str) -> float:
+        """What the stage's cells spent, those set aside included."""
+        names = {c["name"] for c in self.plan if c["stage"] == stage}
+        total = 0.0
+        for path in (*self.root.glob("cells/*/spend.jsonl"),
+                     *self.root.glob("set_aside/*/spend.jsonl")):
+            for line in path.read_text().splitlines():
+                row = json.loads(line)
+                if row["run_id"].rsplit("--", 1)[-1] in names:
+                    total += row["usd"]
+        return total
+
+    def cap(self, cell: dict, running: List[dict]) -> Optional[float]:
+        """The cell's own ceiling under its stage's, less what the stage
+        spent and what its running cells may still spend."""
         ceiling = self.approved.get(cell["stage"])
-        args += ["--run-id", run_id, "--output", str(self.folder(cell)),
-                 "--backend-ledger", str(self.ledger(cell["stage"])),
-                 "--ledger-scope", "all",
-                 "--ledger-estimate", str(cell["rate_usd"])]
-        if cell["paid"] and ceiling is not None:
-            args += ["--backend-ceiling", str(ceiling)]
-        for user in self.lost(cell):
-            args += ["--may-fail", str(user)]
-        if any(a.startswith("--judge") for a in args) \
-                or "--no-judge" not in args:
-            raise Stop("a grid cell never judges", REFUSED)
-        return args
-
-    def set_mode(self, cell: dict) -> None:
-        BACKUP.parent.mkdir(parents=True, exist_ok=True)
-        BACKUP.touch(mode=0o600)
-        BACKUP.write_bytes(self.saved)
-        CONFIG.write_bytes(self.saved)
-        done = subprocess.run(
-            [str(AIOS / ".venv/bin/python"),
-             str(AIOS / "scripts/set_memory_mode.py"), str(CONFIG),
-             *cell["mode"]], cwd=AIOS, capture_output=True, text=True)
-        if done.returncode:
-            raise Stop(f"set_memory_mode: {done.stderr[-500:]}", REFUSED)
-
-    def ready(self, cell: dict) -> None:
-        """Everything that must hold before a cell starts, looked at
-        before anything is changed."""
-        if _answers(KERNEL_URL + "/status"):
-            raise Stop("port 8000 is in use: stop that process first",
-                       REFUSED)
-        for turn in range(UNREAD):
-            known, unread = self.host.look(self.own)
-            if known or not unread:
-                break
-            time.sleep(WATCH_SECONDS)
-        found = known + unread
-        if not found:
-            found = self.check_server()
-        if found:
-            raise Stop("no cell starts: " + "; ".join(found), REFUSED)
-        self.check_code()
-        ceiling = self.approved.get(cell["stage"])
-        if cell["paid"] and ceiling is not None:
-            spent = sum(json.loads(line)["usd"] for line in (
-                self.ledger(cell["stage"]).read_text().splitlines()
-                if self.ledger(cell["stage"]).exists() else ()))
-            cost = cell["rate_usd"] * cell["users"]
-            if spent + cost > ceiling:
-                raise Stop(
-                    f"{cell['name']} is expected to cost ${cost:.2f} and "
-                    f"${spent:.2f} of the {cell['stage']} stage's "
-                    f"${ceiling:.2f} are spent: it would be cut short. Ask "
-                    "for a higher ceiling", CEILING)
-
-    def watch(self, process, cell: dict) -> List[str]:
-        """Wait for the harness; what went wrong under it ends it: at
-        once when it is known, after ``UNREAD`` looks in a row when the
-        machine does not answer."""
-        in_a_row = 0
-        while process.poll() is None:
-            known, unread = self.host.look(cell["local_models"])
-            in_a_row = in_a_row + 1 if unread else 0
-            if known or in_a_row >= UNREAD:
-                self.processes.stop(process)
-                return known or unread
-            time.sleep(WATCH_SECONDS)
-        return []
-
-    def run_cell(self, cell: dict) -> bool:
-        """Run one cell and check it. True when it is complete; a problem
-        the next cell would meet too raises ``Stop`` after the cell is
-        set aside."""
-        self.ready(cell)
-        # Only now is its earlier setting aside answered: a launch that
-        # did not get this far leaves it as it was.
-        (self.root / "aside" / f"{cell['name']}.json").unlink(
-            missing_ok=True)
-        folder = self.folder(cell)
-        folder.mkdir(parents=True)
-        stamp = f"{datetime.now():%Y%m%d%H%M%S}"
-        run_id = f"{self.prefix}-{stamp}--{cell['name']}"
-        started = datetime.now(timezone.utc).isoformat()
-        watch = self.host.machine.Watch()
-        try:
-            runners = self.host.prepare(cell["local_models"])
-        except (OSError, ValueError, KeyError, RuntimeError) as e:
-            raise Stop(f"{cell['name']}: the model server did not load the "
-                       f"cell's models: {e}")
-        self.check_batch(runners)
-        self.set_mode(cell)
-        kernel_log, harness_log = folder / "kernel.log", folder / "cell.log"
-        stores = self.root / "stores" / run_id
-        mark = self.host.ollama.mark()
-        say(f"start {cell['name']} ({cell['users']} users, about "
-            f"{cell['users'] * cell['seconds'] / 3600:.1f} h)")
-        spoiled: List[str] = []
-        try:
-            self.processes.kernel(kernel_log)
-            self.note_running()
-            harness = self.processes.harness(
-                self.harness_args(cell, run_id), harness_log, stores)
-            self.note_running()
-            spoiled = self.watch(harness, cell)
-            status = harness.returncode
-        finally:
-            self.processes.stop_all()
-            CONFIG.write_bytes(self.saved)
-        over = watch.stop()
-        text = kernel_log.read_text(errors="replace")
-        logged = log_problems(text, cell, harness_log.read_text(
-            errors="replace") if harness_log.exists() else "")
-        server = self.host.after(
-            mark, cell["local_models"],
-            local_generations(text, cell["local_models"]), runners)
-        server["problems"] += self.check_server()
-        server["is"] = self.frozen["server"]
-        self.host.release()
-        why = spoiled + logged["run"] + logged["cell"] + server["problems"]
-        if over.get("slept_seconds"):
-            why.append(f"the machine slept {over['slept_seconds']} s")
-        if status == HARNESS_CEILING:
-            why.append("stopped at the ceiling")
-        elif status == HARNESS_FAILED_TRIAL:
-            why.append(_last(harness_log, "STOPPED AT A FAILED TRIAL")
-                       or "stopped at a failed trial")
-        elif status and not spoiled:
-            why.append(f"the harness ended with status {status}")
-        why += self.check_results(cell)
-        record = {
-            "role": self.role, "name": cell["name"],
-            "sha256": cell["sha256"], "users": cell["users"],
-            "commits": self.frozen["commits"],
-            "driver": self.driver,
-            "run_id": run_id,
-            "started_at": started,
-            "ended_at": datetime.now(timezone.utc).isoformat(),
-            "machine": over, "free_gb": round(self.host.free_gb(), 1),
-            "runners": runners, "server": server,
-            "local_errors": logged["local_errors"],
-            "lost": self.lost(cell), "why": why}
-        self.check_code_after(cell, why)
-        if why:
-            (folder / "cell_failed.json").write_text(
-                json.dumps(record, indent=1) + "\n")
-            self.set_aside(cell, why)
-            if status == HARNESS_CEILING:
-                raise Stop(f"{cell['name']}: the {cell['stage']} ceiling: "
-                           "ask", CEILING)
-            if spoiled or logged["run"] or server["problems"]:
-                raise Stop(f"{cell['name']}: " + "; ".join(
-                    spoiled + logged["run"] + server["problems"]))
-            return False
-        record["results"] = sha256(self.results(cell))
-        # Last, and at once: a cell is complete when this file is there.
-        partial = folder / "cell.json.partial"
-        partial.write_text(json.dumps(record, indent=1) + "\n")
-        partial.rename(folder / "cell.json")
-        say(f"done {cell['name']}")
-        return True
-
-    def check_code_after(self, cell: dict, why: List[str]) -> None:
-        if self.role != "dry_run" and same_code(self.frozen["commits"]):
-            why.append("the code changed while it ran")
-
-    def check_results(self, cell: dict) -> List[str]:
-        """``grid.problems`` of the cell's results file."""
-        path = self.results(cell)
-        if not path.exists():
-            return ["no results file"]
-        command = ["check", "--cell", cell["name"], "--results", str(path),
-                   "--users", str(cell["users"])]
-        for user in self.lost(cell):
-            command += ["--lost", str(user)]
-        if self.role == "dry_run":
-            command += ["--model", DRY_MODELS[cell["model"]],
-                        "--extractor", DRY_EXTRACTOR]
-        done = cerebrum(*command)
-        if done.returncode == 0:
-            return []
-        return (done.stdout.strip() or done.stderr.strip()[-500:]
-                or "its check failed").splitlines()
+        if not cell["paid"] or ceiling is None:
+            return None
+        held = 0.0
+        for other in running:
+            if other["paid"] and other["stage"] == cell["stage"]:
+                folder = self.folder(other)
+                job = json.loads((folder / "job.json").read_text())
+                ledger = folder / "spend.jsonl"
+                gone = sum(json.loads(line)["usd"] for line in (
+                    ledger.read_text().splitlines()
+                    if ledger.exists() else ()))
+                held += max(0.0, (job["cap_usd"] or 0.0) - gone)
+        left = ceiling - self.spent(cell["stage"]) - held
+        cost = cell["rate_usd"] * cell["users"]
+        if cost > left:
+            if held:
+                return 0.0  # wait for a running cell to settle
+            raise Stop(
+                f"{cell['name']} is expected to cost ${cost:.2f} and "
+                f"${left:.2f} are left of the {cell['stage']} stage's "
+                f"${ceiling:.2f}: it would be cut short. Ask for a higher "
+                "ceiling", CEILING)
+        return round(min(left, CELL_CEILING * cost), 4)
 
     # -- the run ------------------------------------------------------------
 
+    def launch(self, folder: Path, cell: dict, role: Optional[str] = None,
+               expected: Optional[dict] = None, cap: Optional[float] = None,
+               commits: Optional[dict] = None) -> None:
+        """Write the job and start it."""
+        folder.mkdir(parents=True, mode=0o700)
+        stamp = f"{datetime.now():%Y%m%d%H%M%S%f}"
+        write_at_once(folder / "job.json", {
+            "role": role or self.role, "where": self.launcher.name,
+            "cell": cell, "run_id": f"{self.prefix}-{stamp}--{cell['name']}",
+            "commits": commits or self.frozen["commits"],
+            "driver": self.driver, "site": self.site, "cap_usd": cap,
+            "expected": (self.frozen["expected"] if expected is None
+                         else expected),
+            "local_models": self.local_models, "models": self.models,
+            "lost": self.lost(cell)})
+        say(f"start {cell['name']} ({cell['users']} users, about "
+            f"{cell['users'] * cell['seconds'] / 3600:.1f} h)")
+        self.launcher.start(folder, cell)
+
     def run(self) -> int:
+        """One pass: take in what has ended, then start what may start.
+        Locally each start waits for its end."""
+        self.root.mkdir(parents=True, exist_ok=True)
         self.freeze()
         unknown = {*self.rerun, *(t.rpartition(":")[0] for t in
                                   self.new_lost)} - {
@@ -717,63 +596,103 @@ class Grid:
         if unknown:
             raise Stop(f"no such cell: {sorted(unknown)}", REFUSED)
         self.accept_lost()
-        self.note_running()
-        launches = self.root / "launches"
-        used = launches.read_text().split() if launches.exists() else []
-        if self.prefix in used:
-            raise Stop(f"--prefix {self.prefix} was used by an earlier "
-                       "launch (known issue 36)", REFUSED)
-        with open(launches, "a") as handle:
-            handle.write(self.prefix + "\n")
-        in_a_row = finished = 0
-        passed_over = []
+        folders = {self.folder(c): c for c in self.plan
+                   if self.folder(c).exists()}
+        alive = self.launcher.running(list(folders))
+        if alive and self.launcher.name == "local":
+            raise Stop("an earlier launch's job still runs (process groups "
+                       f"{sorted(p for f in alive for p in _pids(f))}): stop "
+                       "it first", REFUSED)
+        running = [cell for folder, cell in folders.items()
+                   if folder in alive]
+        in_a_row = 0
         for cell in self.plan:
+            if cell not in running:
+                in_a_row = self.judge_verdict(cell, self.settle(cell),
+                                              in_a_row)
+                if self.state(cell) == "complete":
+                    in_a_row = 0
+        finished, passed_over, waiting = 0, [], False
+        for cell in self.plan:
+            if cell in running:
+                continue
             state = self.state(cell)
             if state == "complete":
                 finished += 1
                 continue
-            if state not in ("absent", "interrupted"):
+            if state != "absent":
                 if cell["name"] not in self.rerun:
                     passed_over.append(f"{cell['name']}: {state}")
                     continue
-                self.rerun.discard(cell["name"])
             if cell["paid"] and self.role != "dry_run":
                 if self.free_only:
                     passed_over.append(f"{cell['name']}: paid")
                     continue
                 if cell["stage"] not in self.approved:
+                    if running:
+                        waiting = True
+                        break
                     raise Stop(
                         f"{cell['name']} calls Azure and stage "
                         f"{cell['stage']} is not approved: no call was made "
                         "for it. After the user's yes, relaunch with "
                         f"GRID_SPEND_APPROVED={cell['stage']}:<dollars>",
                         NOT_APPROVED)
+            if len(running) >= self.launcher.parallel or (
+                    cell["paid"] and sum(c["paid"] for c in running)
+                    >= self.launcher.paid_parallel):
+                waiting = True
+                break
+            self.check_code()
+            cap = self.cap(cell, running)
+            if cap == 0.0:
+                waiting = True
+                break
             if self.folder(cell).exists():
-                # Remembered unless it may run again by itself: ``ready``
-                # can still refuse it.
-                self.set_aside(cell, [state],
-                               remember=state != "interrupted")
-            if self.run_cell(cell):
+                # Remembered: its job can still refuse to start.
+                self.set_aside(cell, [state])
+            self.rerun.discard(cell["name"])
+            self.launch(self.folder(cell), cell, cap=cap)
+            if self.launcher.name != "local":
+                running.append(cell)
+                continue
+            before = in_a_row
+            in_a_row = self.judge_verdict(cell, self.settle(cell), in_a_row)
+            state = self.state(cell)
+            if state == "complete":
                 finished += 1
                 in_a_row = 0
-            else:
-                in_a_row += 1
-                if in_a_row == IN_A_ROW:
-                    raise Stop(f"{IN_A_ROW} cells set aside in a row: look "
-                               "before going on")
-        say(f"{finished} of {len(self.plan)} cells complete")
+                say(f"done {cell['name']}")
+            elif in_a_row == before:
+                raise Stop(f"{cell['name']} was interrupted: see its "
+                           "job.out")
+        say(f"{finished} of {len(self.plan)} cells complete"
+            + (f", {len(running)} queued or running" if running else ""))
         for line in passed_over:
             say(f"not run: {line}")
-        return DONE if finished == len(self.plan) else STOPPED
+        if finished == len(self.plan):
+            return DONE
+        return UNFINISHED if running or waiting else STOPPED
 
-
-def cerebrum(*args: str) -> subprocess.CompletedProcess:
-    """Cerebrum's ``grid.py``, in its own venv."""
-    return subprocess.run(
-        [str(CEREBRUM / ".venv/bin/python"), "-m",
-         "benchmarks.shared_memory.grid", *args], cwd=CEREBRUM,
-        capture_output=True, text=True,
-        env=dict(os.environ, AIOS_ROOT=str(AIOS)))
+    def judge_verdict(self, cell: dict, verdict: Optional[dict],
+                      in_a_row: int) -> int:
+        """Whether a job that did not complete its cell ends the run;
+        else the number of cells set aside in a row."""
+        if verdict is None:
+            return in_a_row
+        why = "; ".join(verdict["why"])
+        if verdict.get("refused"):
+            raise Stop(f"{cell['name']} did not start: {why}", REFUSED)
+        if verdict.get("ceiling"):
+            raise Stop(f"{cell['name']}: its ceiling, twice the expected "
+                       f"cost or what was left of the {cell['stage']} "
+                       "stage's: ask", CEILING)
+        if verdict.get("stop"):
+            raise Stop(f"{cell['name']}: {why}")
+        if in_a_row + 1 == IN_A_ROW:
+            raise Stop(f"{IN_A_ROW} cells set aside in a row: look before "
+                       "going on")
+        return in_a_row + 1
 
 
 def load_plan(users: Optional[int] = None) -> List[dict]:
@@ -814,8 +733,8 @@ PREFLIGHT = (
 
 def preflight() -> None:
     for why, command in PREFLIGHT:
-        done = subprocess.run([str(AIOS / ".venv/bin/python"), *command],
-                              cwd=AIOS, capture_output=True, text=True)
+        done = subprocess.run([str(PYTHON), *command], cwd=AIOS,
+                              capture_output=True, text=True)
         if done.returncode:
             raise Stop(f"{why}: {done.stdout.strip()[-300:]}", REFUSED)
 
@@ -835,7 +754,7 @@ def check_role(args) -> None:
     if args.role == "grid" and args.root:
         raise Stop("the grid has one folder, results/grid: its ledgers are "
                    "there", REFUSED)
-    if args.role == "check" and not args.only:
+    if args.role == "check" and not args.only and not args.probe:
         raise Stop("a check needs --only CELL", REFUSED)
     for repo, _ in CODE.values():
         if git(repo, "diff", "--quiet", "HEAD").returncode:
@@ -857,89 +776,14 @@ def check_role(args) -> None:
                 raise Stop(f"{repo}: its code is not {TAG}'s", REFUSED)
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--role", required=True,
-                        choices=("grid", "check", "dry_run"))
-    parser.add_argument("--root", type=Path)
-    parser.add_argument("--prefix")
-    parser.add_argument("--only", action="append",
-                        help="run these cells only (a check, a dry run)")
-    parser.add_argument("--users", type=int)
-    parser.add_argument("--rerun", action="append", metavar="CELL")
-    parser.add_argument("--accept-lost", action="append",
-                        metavar="CELL:USER",
-                        help="run the cell again and let this user, whose "
-                             "trial failed in it, be lost")
-    parser.add_argument("--free-only", action="store_true")
-    parser.add_argument("--statement", action="store_true",
-                        help="print the cost and time statement and stop")
-    args = parser.parse_args(argv)
-    root = args.root or CEREBRUM / "results" / {
-        "grid": "grid", "check": "grid_check", "dry_run": "grid_dry_run",
-    }[args.role]
-    grid = None
-    lock = None
-    try:
-        ledgers = sorted(root.glob("spend_*.jsonl"))
-        done = cerebrum("statement", *(
-            word for path in ledgers for word in ("--ledger", str(path))))
-        if done.returncode:
-            raise Stop(f"grid statement: {done.stderr[-500:]}", REFUSED)
-        print(done.stdout, flush=True)
-        if args.statement:
-            return DONE
-        check_role(args)
-        if not re.fullmatch(r"[a-z0-9]{1,12}", args.prefix or ""):
-            raise Stop("--prefix: 1 to 12 of a-z and 0-9, new for every "
-                       "launch", REFUSED)
-        if args.role == "grid" and args.only:
-            raise Stop("--only is a check's or a dry run's: the grid runs "
-                       "in its decided order", REFUSED)
-        preflight()
-        plan = load_plan(args.users)
-        if args.only:
-            names = {c["name"] for c in plan}
-            unknown = set(args.only) - names
-            if unknown:
-                raise Stop(f"no such cell: {sorted(unknown)}", REFUSED)
-            plan = [c for c in plan if c["name"] in args.only]
-        if args.role == "check" and any(c["paid"] for c in plan):
-            raise Stop("a check runs free cells only", REFUSED)
-        if args.role == "dry_run":
-            plan = dry(plan)
-        host = (grid_host.DryHost if args.role == "dry_run"
-                else grid_host.Host)()
-        lock = hold_lock()
-        grid = Grid(root, args.role, args.prefix, plan, host,
-                    approvals(os.environ.get("GRID_SPEND_APPROVED", "")),
-                    users=args.users, rerun=args.rerun,
-                    free_only=args.free_only, lost=args.accept_lost)
-        handle_signals()
-        return grid.run()
-    except Stop as e:
-        say(f"STOP: {e}")
-        return e.status
-    except KeyboardInterrupt:
-        say("STOP: interrupted")
-        return STOPPED
-    finally:
-        if grid is not None:
-            grid.processes.stop_all()
-            if grid.saved:
-                CONFIG.write_bytes(grid.saved)
-        if lock is not None:
-            lock.close()
-
-
-def hold_lock():
-    """The machine's one launch; held while the handle is open."""
-    LOCK.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(LOCK, "w")
+def hold(root: Path):
+    """The folder's one launch, held while the handle is open."""
+    root.mkdir(parents=True, exist_ok=True)
+    handle = open(root / "lock", "w")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        raise Stop("another launch holds this machine", REFUSED)
+        raise Stop("another launch holds this folder", REFUSED)
     return handle
 
 
@@ -953,6 +797,113 @@ def handle_signals() -> None:
 
 def _interrupted(signum, frame):
     raise KeyboardInterrupt
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--role", required=True,
+                        choices=("grid", "check", "dry_run"))
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--prefix")
+    parser.add_argument("--where", choices=("local", "slurm"),
+                        default="local")
+    parser.add_argument("--site", type=Path)
+    parser.add_argument("--no-submit", action="store_true",
+                        help="write the Slurm job scripts, submit none")
+    parser.add_argument("--follow", action="store_true",
+                        help="Slurm: go on until every cell has ended")
+    parser.add_argument("--probe", action="store_true",
+                        help="run the probe job alone")
+    parser.add_argument("--only", action="append",
+                        help="run these cells only (a check, a dry run)")
+    parser.add_argument("--users", type=int)
+    parser.add_argument("--rerun", action="append", metavar="CELL")
+    parser.add_argument("--accept-lost", action="append",
+                        metavar="CELL:USER",
+                        help="run the cell again and let this user, whose "
+                             "trial failed in it, be lost")
+    parser.add_argument("--free-only", action="store_true")
+    parser.add_argument("--statement", action="store_true",
+                        help="print the cost and time statement and stop")
+    args = parser.parse_args(argv)
+    root = (args.root or CEREBRUM / "results" / {
+        "grid": "grid", "check": "grid_check", "dry_run": "grid_dry_run",
+    }[args.role]).absolute()
+    launcher = lock = None
+    try:
+        ledgers = sorted((*root.glob("cells/*/spend.jsonl"),
+                          *root.glob("set_aside/*/spend.jsonl")))
+        done = cerebrum("statement", *(
+            word for path in ledgers for word in ("--ledger", str(path))))
+        if done.returncode:
+            raise Stop(f"grid statement: {done.stderr[-500:]}", REFUSED)
+        print(done.stdout, flush=True)
+        if args.statement:
+            return DONE
+        check_role(args)
+        if not re.fullmatch(r"[a-z0-9]{1,12}", args.prefix or ""):
+            raise Stop("--prefix: 1 to 12 of a-z and 0-9", REFUSED)
+        if args.role == "grid" and args.only:
+            raise Stop("--only is a check's or a dry run's: the grid runs "
+                       "in its decided order", REFUSED)
+        if (args.where == "slurm") != bool(args.site):
+            raise Stop("--where slurm and --site FILE go together", REFUSED)
+        if args.where == "slurm":
+            site = load_site(args.site)
+            launcher = Slurm(site, not args.no_submit)
+            if args.role == "dry_run":
+                site = {**DRY_SITE, "scratch": site.get("scratch")}
+        else:
+            site = DRY_SITE if args.role == "dry_run" else LOCAL_SITE
+            launcher = Local()
+            launcher.claim()
+        preflight()
+        plan = load_plan(args.users)
+        if args.only:
+            names = {c["name"] for c in plan}
+            unknown = set(args.only) - names
+            if unknown:
+                raise Stop(f"no such cell: {sorted(unknown)}", REFUSED)
+            plan = [c for c in plan if c["name"] in args.only]
+        elif args.role == "check":
+            plan = [c for c in plan if not c["paid"]]
+        if args.role == "check" and any(c["paid"] for c in plan):
+            raise Stop("a check runs free cells only", REFUSED)
+        if args.role == "dry_run":
+            plan = dry(plan)
+        approved = approvals(os.environ.get("GRID_SPEND_APPROVED", ""))
+        lock = hold(root)
+        handle_signals()
+        while True:
+            grid = Grid(root, args.role, args.prefix, plan, approved, site,
+                        launcher, users=args.users, rerun=args.rerun,
+                        free_only=args.free_only, lost=args.accept_lost)
+            if args.probe:
+                say(json.dumps(grid.probe(), indent=1))
+                return DONE
+            try:
+                status = grid.run()
+            except Stop as e:
+                if e.status != UNFINISHED:
+                    raise
+                say(str(e))
+                status = UNFINISHED
+            if status != UNFINISHED or not args.follow or args.no_submit:
+                return status
+            # What is still to be run again; the lost are written down.
+            args.rerun, args.accept_lost = sorted(grid.rerun), None
+            time.sleep(FOLLOW_SECONDS)
+    except Stop as e:
+        say(f"STOP: {e}")
+        return e.status
+    except KeyboardInterrupt:
+        say("STOP: interrupted")
+        return STOPPED
+    finally:
+        if launcher is not None:
+            launcher.stop()
+        if lock is not None:
+            lock.close()
 
 
 if __name__ == "__main__":
