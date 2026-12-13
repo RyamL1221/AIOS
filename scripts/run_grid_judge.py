@@ -56,8 +56,10 @@ def main(argv=None) -> int:
     try:
         lock = run_grid.hold(args.root)
         keys = services.read_keys(args.env_file)
+        os.umask(0o077)
         logs = args.root.resolve() / "judge_kernel" / args.window
         logs.mkdir(parents=True, exist_ok=True)
+        logs.chmod(0o700)
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             try:
@@ -69,11 +71,18 @@ def main(argv=None) -> int:
                     command += ["--approve", yes]
                 if args.batch_id:
                     command += ["--batch-id", args.batch_id]
-                return subprocess.run(
+                status = subprocess.run(
                     command, cwd=CEREBRUM,
                     env={**env, "CEREBRUM_KERNEL_URL": url}).returncode
             finally:
                 processes.stop_all()
+                leaked = services.find_keys(logs,
+                                            services.secret_values(keys))
+                if leaked:
+                    run_grid.say(f"STOP: the key is in {logs}: "
+                                 f"{', '.join(leaked)}. Redact it before "
+                                 "anything is copied")
+            return run_grid.STOPPED if leaked else status
     except (run_grid.Stop, services.ServiceError) as e:
         run_grid.say(f"STOP: {e}")
         return getattr(e, "status", run_grid.REFUSED)

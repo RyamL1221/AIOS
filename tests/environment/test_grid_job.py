@@ -4,6 +4,8 @@ order" and "On iLab"; known issues 62, 63 and 66). The services, the
 harness and the machine are fakes; what starts them for real is
 test_grid_services.py."""
 import json
+import os
+import signal
 import stat
 import subprocess
 import sys
@@ -330,6 +332,22 @@ class FakeServices:
         self.stopped += 1
 
 
+REAL_JOB = grid_job.Job
+
+
+@pytest.fixture(autouse=True)
+def own_process():
+    """A job closes its files to others, and at its end ignores signals,
+    for its whole process: here that is pytest's."""
+    old = os.umask(0o022)
+    kept = {s: signal.getsignal(s) for s in (signal.SIGTERM,
+                                             signal.SIGINT)}
+    yield
+    os.umask(old)
+    for number, handler in kept.items():
+        signal.signal(number, handler)
+
+
 @pytest.fixture
 def job(tmp_path, monkeypatch):
     """``make(cell, **options)``: a Job over a new folder; the checks of a
@@ -358,9 +376,8 @@ def job(tmp_path, monkeypatch):
             "models": ["qwen2.5:7b:ollama"], "lost": [],
             "expected": {"kind": KIND, "server": SERVER,
                          "runners": RUNNERS}, **options}))
-        made = grid_job.Job(folder, services or FakeServices(),
-                            given_host or host(server, machine,
-                                               local=local))
+        made = REAL_JOB(folder, services or FakeServices(),
+                        given_host or host(server, machine, local=local))
         made.check_results = lambda: list(why)
         return made
 
@@ -603,6 +620,19 @@ def test_another_gpu_version_or_digest_refuses(job):
     assert "lacks ['qwen2.5:7b']" in refused(job(server=server))
 
 
+def test_the_probe_may_have_read_more_models_than_the_cell_uses(job):
+    """The documented first steps on iLab: a probe of every free cell's
+    models, then one Qwen cell."""
+    wide = {"version": "0.40.16",
+            "digests": {**SERVER["digests"], "llama3.1:8b": "c"}}
+    made = job(expected={"kind": KIND, "server": wide, "runners": {
+        **RUNNERS, "llama3.1:8b": RUNNERS[CHAT]}})
+    assert made.run() == grid_job.DONE
+    narrow = {"version": "0.40.16", "digests": {EMBED: "b"}}
+    assert "the grid's" in refused(job(expected={
+        "kind": KIND, "server": narrow, "runners": RUNNERS}))
+
+
 def test_changed_code_refuses(job):
     job.code["cells"].append("kernel")
     assert "code the cells run on" in refused(job())
@@ -657,6 +687,65 @@ def test_a_key_in_what_the_job_wrote_fails_the_cell(job, where):
     assert "the key is in" in found and stop and KEY not in found
 
 
+def end(made, monkeypatch):
+    """The program around a job, as its folder sees it."""
+    monkeypatch.setattr(grid_job, "Job", lambda folder: made)
+    return grid_job.main([str(made.folder)])
+
+
+def test_an_interrupted_cell_is_searched_for_the_key_too(job, monkeypatch):
+    """A time limit is when a traceback with the key is likely."""
+    def cut():
+        (made.work / "x.db").write_text(KEY)
+        raise grid_job.Interrupted("SIGTERM")
+
+    services = FakeServices(harness_log=f"oops {KEY}", during=cut)
+    made = job(cell(paid=True), cap_usd=0.4, services=services)
+    end(made, monkeypatch)
+    name, record = verdict(made)
+    assert name == "cell_failed.json" and record["stop"]
+    why = "; ".join(record["why"])
+    assert "cell.log" in why and "x.db" in why and KEY not in why
+    # What is packed is copied: stores with the key are not.
+    assert not (made.folder / "stores.tar.gz").exists()
+    assert not made.work.exists()
+
+
+def test_a_kernel_that_died_is_searched_for_the_key_too(job, monkeypatch):
+    services = FakeServices()
+
+    def start_kernel(processes, folder, work, config, env):
+        (folder / "kernel.log").write_text(f"Traceback {KEY}")
+        raise services.ServiceError("the kernel died")
+
+    services.start_kernel = start_kernel
+    made = job(cell(paid=True), cap_usd=0.4, services=services)
+    assert end(made, monkeypatch) == grid_job.FAILED
+    why = "; ".join(verdict(made)[1]["why"])
+    assert "the kernel died" in why and "the key is in" in why
+
+
+def test_the_user_in_flight_is_booked(job, monkeypatch):
+    """Their calls were made, and the harness writes a user's line when
+    the user is done. A line cut short is booked as well."""
+    def cut():
+        (made.folder / "spend.jsonl").write_text(
+            '{"run_id": "p-1--a", "usd": 0.05, "priced": true}\n{"run_')
+        raise grid_job.Interrupted("SIGTERM")
+
+    made = job(cell(paid=True), cap_usd=0.4,
+               services=FakeServices(during=cut))
+    assert end(made, monkeypatch) == grid_job.INTERRUPTED
+    rows = [json.loads(line) for line in
+            (made.folder / "spend.jsonl").read_text().splitlines()]
+    assert [row["usd"] for row in rows] == [0.05, 0.1]
+    assert rows[1]["priced"] is False and rows[1]["run_id"] == "p-1--a"
+    # One that ended by itself wrote its own.
+    made = job(cell(paid=True), cap_usd=0.4)
+    assert end(made, monkeypatch) == grid_job.DONE
+    assert not (made.folder / "spend.jsonl").exists()
+
+
 def test_what_a_job_writes_is_its_owners_alone(job):
     made = job()
     made.run()
@@ -685,6 +774,57 @@ def test_the_stores_come_back_packed(job, tmp_path):
             capture_output=True, text=True).stdout
         assert "stores/store.db" in listed and "id_ed25519" not in listed
     assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("scratch, why", [
+    ("$NO_SUCH_VARIABLE/x", "NO_SUCH_VARIABLE"), ("here", "not a full")])
+def test_a_scratch_that_is_no_place_refuses(job, monkeypatch, tmp_path,
+                                            scratch, why):
+    """Taken literally it was a directory beside the code, on the network
+    drive."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    def made(where):
+        return job(site={"ollama": {"binary": "o", "models": "m"},
+                         "neo4j": {}, "env_file": "k", "scratch": where})
+
+    assert why in refused(made(scratch))
+    fine = made("~/scratch")
+    assert fine.run() == grid_job.DONE
+    assert fine.work.parent == tmp_path / "home" / "scratch"
+
+
+def test_a_signal_while_the_stores_are_packed_loses_nothing(
+        job, monkeypatch, tmp_path):
+    """Slurm signals again at the limit."""
+    made = job(site={"ollama": {"binary": "o", "models": "m"},
+                     "neo4j": {}, "env_file": "k",
+                     "scratch": str(tmp_path / "scratch")})
+    real = made.close_work
+
+    def packed():
+        os.kill(os.getpid(), signal.SIGTERM)
+        real()
+
+    made.close_work = packed
+    assert end(made, monkeypatch) == grid_job.DONE
+    assert (made.folder / "stores.tar.gz").exists()
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_a_folder_runs_once(job, monkeypatch):
+    """``sbatch job.sh`` typed twice: the second packed and deleted the
+    first one's stores, or paid for the cell again."""
+    made = job()
+    assert end(made, monkeypatch) == grid_job.DONE
+    before = {p.name: p.read_bytes() for p in made.folder.iterdir()}
+    again = REAL_JOB.__new__(REAL_JOB)
+    again.__dict__.update(made.__dict__, services=FakeServices())
+    assert end(again, monkeypatch) == grid_job.REFUSED
+    assert again.services.started == []
+    assert {p.name: p.read_bytes()
+            for p in made.folder.iterdir()} == before
 
 
 # -- the probe ----------------------------------------------------------------

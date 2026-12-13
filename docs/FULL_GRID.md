@@ -755,10 +755,10 @@ the order it is built:
 | 18 | **The stores**: the kernel's Chroma, Mem0 and SQLite files lay in the AIOS checkout, the tombstones in the home directory | the kernel runs in the job's folder, so every relative path is there; the tombstones, Mem0's directory and the temporary files are set to it. SQLite is not safe on a network drive, so a site can name a disk of the node itself: the stores live there and come back packed as `stores.tar.gz` | nothing new in the home directory or the checkouts after a cell |
 | 19 | **The results**: `Cerebrum/results/grid`, which may exceed a home quota | a symbolic link to a larger disk; a job needs only its own folder | no record of a cell holds a path that must still exist |
 | 20 | **The key** | never in an argument, a job script, Slurm's copy of the environment (`--export=NONE`) or the job's config. A paid cell reads one file itself, refused unless it is the user's own and closed to everyone else (`chmod 600`). A free cell reads none. Every file the job writes is the user's alone, and after the cell each is searched for the key's value | a readable key file is refused; the key is in no argument, script or file; a key planted in a log fails the cell |
-| 21 | **What each job ran on**: host, GPU (name, id, driver, memory), Slurm's job id, Ollama's version and digests, batch and context | read by the job and written with its verdict. The grid's first act is a **probe** job that reads the same; every cell must match it, or refuses | a job on another GPU, version or digest refuses; a model not wholly on the GPU refuses |
+| 21 | **What each job ran on**: host, GPU (name, id, driver, memory), Slurm's job id, Ollama's version and digests, batch and context | read by the job and written with its verdict. The grid's first act is a **probe** job that reads the same; every cell must match its platform, GPU name, version, digests, batch and context, or refuses; the driver and the memory are recorded | a job on another GPU, version or digest refuses; a model not wholly on the GPU refuses |
 | 22 | **The battery and the lid** are the laptop's | looked at in local mode only; a Slurm job checks the disk and its own model server | a Slurm job without either |
 | 23 | **The ledger**: one file per stage, which parallel jobs would race for | one per cell, in its folder, with a ceiling of its own; the driver adds them up and reserves what running cells may spend | what a stage spent, with what its running cells may still spend, never passes the user's yes |
-| 24 | **Time limits, preemption, a lost node** | the script asks for twice the expected time and never requeues itself; a job ended early leaves no verdict, so it runs again, and after a second time is set aside | a job killed halfway, twice |
+| 24 | **Time limits, preemption, a lost node** | the script asks for twice the expected time and never requeues itself; a job ended early leaves no verdict, so it runs again, and after a second time is set aside. A folder runs once: a script submitted twice does nothing the second time | a job killed halfway, twice |
 
 **What only the first job on iLab can show**, and what the user checks:
 the partition, the longest allowed job (the longest cell is expected to
@@ -767,10 +767,20 @@ the disk quotas; that Ollama's CUDA build writes the log lines read here;
 how fast an A4000 is (every hour in this document is the laptop's); that
 the nodes reach Azure and that Azure admits their address.
 
-**What is not closed.** On a shared node another user can reach a port on
-127.0.0.1, so in principle the job's kernel, which holds the key in its
-memory. The ports are random and the jobs short; only a node to oneself
-(`--exclusive`) closes it.
+**What is not closed.**
+- *The disk check sees the disk, not a quota*: a full home quota shows as
+  a job that fails.
+- *A job killed without warning* (`SIGKILL`, a node that dies) leaves its
+  scratch directory on the node, named in `started.json`, and does not
+  book the user it was serving: up to $0.42.
+- *A stop does not recall jobs already submitted*: those queued still
+  start, each under its own ceiling. `scancel` them.
+- *One launch at a time* is a file lock, which some network drives keep
+  per host: launch from one login node.
+- *The kernel's port.* On a shared node another user can reach a port on
+  127.0.0.1, so in principle the job's kernel, which holds the key in its
+  memory. The ports are random and the jobs short; only a node to oneself
+  (`--exclusive`) closes it.
 
 ### Built (Subtask 23a)
 
@@ -792,7 +802,9 @@ cell that calls Azure: the user approves a stage with a ceiling,
 of 48. A paid cell has a ceiling of its own too, twice what it is
 expected to cost, and reads the key from `.env`, which must be closed to
 other users (`chmod 600 .env`; it is not today, so the first paid cell
-would refuse). A relaunch goes on where the last one stopped. The driver
+would refuse). A relaunch goes on where the last one stopped. `--rerun NAME`
+is answered once for each `--prefix`, so the same command can be given
+again. The driver
 itself may be mended between two launches: each cell records the driver's
 commit at its launch, and no job starts once the driver's files differ
 from it.
@@ -859,8 +871,8 @@ refused. `sbatch` and `squeue` were stand-ins.
   the grid's, and for a paid cell without a ceiling or with a key file
   others can read.
 - *An interrupted cell* (a stopped driver, a lost node, a time limit)
-  runs again by itself, once; the second time it is set aside. A paid one
-  has spent what its ledger says, and that counts.
+  runs again by itself, once; the second time it is set aside. What a
+  paid one spent counts, the user under way booked at the expected rate.
 - A cell set aside runs again only on `--rerun NAME`. A user whose trial
   failed, and whose greedy answers would fail again, can be given up for
   a cell on the user's word (`--accept-lost CELL:USER`): the analysis

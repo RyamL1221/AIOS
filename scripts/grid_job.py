@@ -38,9 +38,10 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grid_host  # noqa: E402
@@ -205,6 +206,18 @@ class Job:
         self.hardware: Dict[str, Any] = {}
         self.secrets: List[str] = []
         self.work = self.folder / "stores"
+        self.spilled = False  # the key is in the stores
+        self.in_flight = False  # a user's calls are being made
+
+    def claim(self) -> bool:
+        """A folder is one run's: a script submitted twice would run the
+        cell beside itself, or pay for a finished one again."""
+        try:
+            os.close(os.open(self.folder / "claimed",
+                             os.O_CREAT | os.O_EXCL, 0o600))
+            return True
+        except FileExistsError:
+            return False
 
     # -- before anything is changed -----------------------------------------
 
@@ -255,15 +268,25 @@ class Job:
         """Where the stores are while the cell runs: the folder, or a new
         directory on the site's scratch disk."""
         if self.site.get("scratch"):
-            scratch = Path(os.path.expandvars(self.site["scratch"]))
+            text = os.path.expanduser(os.path.expandvars(
+                self.site["scratch"]))
+            if "$" in text:
+                raise Refused(f"scratch {text}: no such variable here")
+            scratch = Path(text)
+            if not scratch.is_absolute():
+                raise Refused(f"scratch {text} is not a full path")
             scratch.mkdir(parents=True, exist_ok=True)
             self.work = Path(tempfile.mkdtemp(prefix="grid_", dir=scratch))
         else:
             self.work.mkdir()
 
     def close_work(self) -> None:
-        """Pack the stores into the folder; none is left elsewhere."""
+        """Pack the stores into the folder; none is left elsewhere. Those
+        with the key in them are not kept."""
         if not self.work.exists():
+            return
+        if self.spilled:
+            shutil.rmtree(self.work)
             return
         # A key pair Ollama made for itself, and a cache: no record.
         shutil.rmtree(self.work / "ollama_home", ignore_errors=True)
@@ -299,7 +322,8 @@ class Job:
                                          self.work, how)
 
     def check_server(self, host) -> List[str]:
-        """The model server's version and digests are the grid's."""
+        """The model server's version and digests are the grid's. The
+        probe may have read more models than this cell's grid uses."""
         wanted = self.job["expected"].get("server")
         try:
             found = host.server(self.job["local_models"])
@@ -309,6 +333,9 @@ class Job:
                    if not digest]
         if missing and not self.dry:
             return [f"the model server lacks {missing}"]
+        if wanted is not None:
+            wanted = {"version": wanted["version"], "digests": {
+                m: wanted["digests"].get(m) for m in found["digests"]}}
         return [] if wanted in (None, found) else [
             f"the model server is {found}, the grid's {wanted}"]
 
@@ -377,10 +404,35 @@ class Job:
 
     def check_keys(self) -> List[str]:
         """The key's value in anything the job wrote."""
-        found = [f for place in {self.folder, self.work} if place.exists()
-                 for f in self.services.find_keys(place, self.secrets)]
-        return [f"the key is in {sorted(found)}: delete or redact it "
-                "before anything is copied"] if found else []
+        stores = self.services.find_keys(self.work, self.secrets)
+        others = [f for f in self.services.find_keys(
+            self.folder, self.secrets)
+            if not (self.folder / f).is_relative_to(self.work)]
+        self.spilled = bool(stores)
+        found = []
+        if others:
+            found.append(f"the key is in {', '.join(others)}: redact it "
+                         "before anything is copied")
+        if stores:
+            found.append(f"the key is in the stores ({', '.join(stores)}): "
+                         "they are not kept")
+        return found
+
+    def book(self) -> None:
+        """The user whose trial was stopped under way: their calls were
+        made, and the harness writes a user's line when the trial ends.
+        Booked at the expected rate, and so is a line cut short."""
+        if not (self.in_flight and self.job.get("cap_usd")):
+            return
+        path = self.folder / "spend.jsonl"
+        lines = path.read_text().splitlines() if path.exists() else []
+        kept = [line for line in lines if _parses(line)]
+        kept.append(json.dumps({
+            "at": now(), "run_id": self.job["run_id"], "trial_index": None,
+            "usd": self.cell["rate_usd"], "priced": False,
+            "note": "under way when the job was stopped"}))
+        path.write_text("\n".join(kept) + "\n")
+        self.in_flight = False
 
     def run(self) -> int:
         """The verdict's exit status."""
@@ -407,6 +459,12 @@ class Job:
 
     def verdict(self, why: List[str], stop: bool, record: dict,
                 ceiling: bool = False) -> int:
+        """The last thing a cell's job does, once nothing it started runs
+        any more; no signal cuts it short."""
+        ignore_signals()
+        self.book()
+        leaked = self.check_keys()
+        why, stop = why + leaked, stop or bool(leaked)
         record = {**record, "why": why, "ended_at": now()}
         if why:
             say(f"FAILED: {'; '.join(why)}")
@@ -420,6 +478,24 @@ class Job:
         say(f"done {self.cell['name']}")
         return DONE
 
+    def interrupted(self, why: str) -> int:
+        """Stopped from outside, or by an error of this program. No
+        verdict: the cell is as if it had not run, but for what it spent
+        and for a key it left somewhere."""
+        ignore_signals()
+        self.processes.stop_all()
+        say(f"interrupted: {why}")
+        self.book()
+        leaked = self.check_keys()
+        if leaked:
+            write_at_once(self.folder / "cell_failed.json", {
+                "why": leaked + [f"interrupted: {why}"], "stop": True,
+                "ceiling": False, "ended_at": now()})
+            return FAILED
+        write_at_once(self.folder / "interrupted.json",
+                      {"why": why, "at": now()})
+        return INTERRUPTED
+
     def run_cell(self, args: List[str], keys: Dict[str, str], host) -> int:
         record = {
             "role": self.role, "name": self.cell["name"],
@@ -430,58 +506,71 @@ class Job:
             "hardware": self.hardware, "started_at": now()}
         write_at_once(self.folder / "started.json", {
             "pid": os.getpid(), "host": self.hardware.get("host"),
-            "at": record["started_at"]})
+            "stores": str(self.work), "at": record["started_at"]})
         say(f"start {self.cell['name']} ({self.cell['users']} users)")
+        try:
+            why, stop, status = self.attempt(args, keys, host, record)
+        finally:
+            self.processes.stop_all()
+        if status is not None:
+            why += self.check_results()
+            if not self.dry and same_code(self.job["commits"]):
+                why.append("the code changed while it ran")
+        return self.verdict(why, stop, record, status == HARNESS_CEILING)
+
+    def attempt(self, args: List[str], keys: Dict[str, str], host,
+                record: dict) -> Tuple[List[str], bool, Optional[int]]:
+        """Start the kernel and the harness and watch them: what speaks
+        against the cell, whether it would against the next one too, and
+        the harness's status (None when it did not start)."""
         watch = host.machine.Watch()
         kernel_log = self.folder / "kernel.log"
         harness_log = self.folder / "cell.log"
-        spoiled: List[str] = []
         try:
-            try:
-                runners = host.prepare(self.cell["local_models"])
-            except (OSError, ValueError, KeyError, RuntimeError) as e:
-                return self.verdict(["the model server did not load the "
-                                     f"cell's models: {e}"], True, record)
-            record["runners"] = runners
-            spoiled = self.check_runners(runners)
-            if spoiled:
-                return self.verdict(spoiled, True, record)
-            mark = host.ollama.mark()
-            try:
-                # Last, so that the job's database is never the key
-                # file's.
-                env = self.services.local_env(self.work,
-                                              **{**keys, **self.database()})
-                url = self.services.start_kernel(
-                    self.processes, self.folder, self.work,
-                    self.services.kernel_config(
-                        self.work, self.cell["mode"], self.job["models"],
-                        host.ollama.url), env)
-            except self.services.ServiceError as e:
-                return self.verdict([str(e)], True, record)
-            harness = self.processes.start(
-                [CEREBRUM / ".venv/bin/python", "-m",
-                 "benchmarks.shared_memory.run_evaluation", *args],
-                CEREBRUM, harness_log, {
-                    **env, "AIOS_ROOT": str(AIOS),
-                    "CEREBRUM_KERNEL_URL": url,
-                    "CEREBRUM_NATIVE_MEMORY_DIR": str(self.work
-                                                      / "native"),
-                    "CEREBRUM_REPLICATED_MEMORY_DIR": str(self.work
-                                                          / "replicated")})
-            spoiled = self.watch(harness, host)
-            status = harness.returncode
-            over = watch.stop()
-            text = kernel_log.read_text(errors="replace")
-            logged = log_problems(text, self.cell, harness_log.read_text(
-                errors="replace"))
-            server = host.after(
-                mark, self.cell["local_models"],
-                local_generations(text, self.cell["local_models"]), runners)
-            server["problems"] += self.check_server(host)
-            server["is"] = self.job["expected"].get("server")
-        finally:
-            self.processes.stop_all()
+            runners = host.prepare(self.cell["local_models"])
+        except (OSError, ValueError, KeyError, RuntimeError) as e:
+            return ([f"the model server did not load the cell's models: "
+                     f"{e}"], True, None)
+        record["runners"] = runners
+        wrong = self.check_runners(runners)
+        if wrong:
+            return wrong, True, None
+        mark = host.ollama.mark()
+        try:
+            # Last, so that the job's database is never the key file's.
+            env = self.services.local_env(self.work,
+                                          **{**keys, **self.database()})
+            url = self.services.start_kernel(
+                self.processes, self.folder, self.work,
+                self.services.kernel_config(
+                    self.work, self.cell["mode"], self.job["models"],
+                    host.ollama.url), env)
+        except self.services.ServiceError as e:
+            return [str(e)], True, None
+        self.in_flight = True
+        harness = self.processes.start(
+            [CEREBRUM / ".venv/bin/python", "-m",
+             "benchmarks.shared_memory.run_evaluation", *args],
+            CEREBRUM, harness_log, {
+                **env, "AIOS_ROOT": str(AIOS), "CEREBRUM_KERNEL_URL": url,
+                "CEREBRUM_NATIVE_MEMORY_DIR": str(self.work / "native"),
+                "CEREBRUM_REPLICATED_MEMORY_DIR": str(self.work
+                                                      / "replicated")})
+        spoiled = self.watch(harness, host)
+        self.in_flight = bool(spoiled)
+        status = harness.returncode
+        over = watch.stop()
+        text = kernel_log.read_text(errors="replace")
+        logged = log_problems(text, self.cell, harness_log.read_text(
+            errors="replace"))
+        server = host.after(
+            mark, self.cell["local_models"],
+            local_generations(text, self.cell["local_models"]), runners)
+        server["problems"] += self.check_server(host)
+        server["is"] = self.job["expected"].get("server")
+        record.update(machine=over, server=server,
+                      free_gb=round(host.free_gb(), 1),
+                      local_errors=logged["local_errors"])
         why = spoiled + logged["run"] + logged["cell"] + server["problems"]
         if over.get("slept_seconds"):
             why.append(f"the machine slept {over['slept_seconds']} s")
@@ -492,17 +581,8 @@ class Job:
                        or "stopped at a failed trial")
         elif status and not spoiled:
             why.append(f"the harness ended with status {status}")
-        why += self.check_results()
-        if not self.dry and same_code(self.job["commits"]):
-            why.append("the code changed while it ran")
-        leaked = self.check_keys()
-        record.update(machine=over, server=server,
-                      free_gb=round(host.free_gb(), 1),
-                      local_errors=logged["local_errors"])
-        return self.verdict(
-            why + leaked, bool(spoiled or logged["run"] or leaked
-                               or server["problems"]),
-            record, status == HARNESS_CEILING)
+        return (why, bool(spoiled or logged["run"] or server["problems"]),
+                status)
 
     # -- the probe ----------------------------------------------------------
 
@@ -537,6 +617,21 @@ class Job:
         return DONE
 
 
+def _parses(line: str) -> bool:
+    try:
+        json.loads(line)
+        return True
+    except ValueError:
+        return False
+
+
+def ignore_signals() -> None:
+    """From here on the job only tidies up. Slurm signals again when the
+    time limit is reached."""
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
+
+
 def _interrupted(signum, frame):
     raise Interrupted(signal.Signals(signum).name)
 
@@ -545,18 +640,22 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("folder", type=Path)
     args = parser.parse_args(argv)
+    job = Job(args.folder)
+    if not job.claim():
+        say(f"REFUSED: {job.folder} has run, or runs now. Nothing was "
+            "touched")
+        return REFUSED
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, _interrupted)
-    job = Job(args.folder)
     try:
         return job.run()
     except Interrupted as e:
-        # No verdict: the cell is as if it had not run, but for this.
-        write_at_once(job.folder / "interrupted.json",
-                      {"signal": str(e), "at": now()})
-        say(f"interrupted by {e}")
-        return INTERRUPTED
+        return job.interrupted(str(e))
+    except Exception as e:
+        traceback.print_exc()
+        return job.interrupted(f"{type(e).__name__}: {e}")
     finally:
+        ignore_signals()
         job.processes.stop_all()
         job.close_work()
 
