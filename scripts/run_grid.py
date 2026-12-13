@@ -371,8 +371,9 @@ class Grid:
             raise Stop("the driver changed since this launch began: launch "
                        "again", REFUSED)
 
-    def probe(self) -> dict:
-        """What the folder's machine is, from a job of its own."""
+    def probe(self, graph: bool = False) -> dict:
+        """What the folder's machine is, from a job of its own; with
+        ``graph`` it starts a database too, as when a cell needs one."""
         folder = self.root / "probe"
         record = folder / "probe.json"
         if folder in self.launcher.running([folder]):
@@ -382,7 +383,8 @@ class Grid:
             if folder.exists():
                 self.ended_badly(folder)
                 self.move_away(folder, "probe", ["no verdict"])
-            graph = any(c["backend"] == "graphiti" for c in self.plan)
+            graph = graph or any(c["backend"] == "graphiti"
+                                 for c in self.plan)
             cell = {"name": "probe", "paid": False, "users": 1,
                     "seconds": 600.0, "local_models": self.local_models,
                     "backend": "graphiti" if graph else "inhouse",
@@ -882,7 +884,7 @@ def main(argv=None) -> int:
                         launcher, users=args.users, rerun=args.rerun,
                         free_only=args.free_only, lost=args.accept_lost)
             if args.probe:
-                say(json.dumps(grid.probe(), indent=1))
+                say(json.dumps(grid.probe(graph=True), indent=1))
                 return DONE
             try:
                 status = grid.run()
