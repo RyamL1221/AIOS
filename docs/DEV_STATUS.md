@@ -86,7 +86,7 @@ do not describe this branch.
 | 19 | Kernel ablation switches | Done |
 | 20 | Judge reliability, second judge, decision probe, metrics | Done |
 | 20b | Guarantee fixes (`GUARANTEES.md`, "Triage" and "After Subtask 20b") | Done |
-| 20c | The full grid's redesign (`FULL_GRID.md`, "The design") | Step 1 accepted 2026-12-12: option (c). Step 2 (the extractor test): its tooling done and dry-run; window (a) waits for the deployments and the user's yes |
+| 20c | The full grid's redesign (`FULL_GRID.md`, "The design") | Done: option (c) decided 2026-12-12; step 2 (the extractor test) parked, its tooling built and dry-run, no window run: the candidates cannot be deployed, so the grid extracts with gpt-4o; tag `neurips-subtask-20c` |
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
 | 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Done: two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Tag `neurips-subtask-21` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
@@ -4422,10 +4422,13 @@ probe, `private_value_rows` in a shared row).
   19 skipped; Cerebrum 2,019 passed, 6 skipped, 5 xfailed. The dry run
   at the same commits did what each of its seven steps expects, and
   nothing left the machine. Archive: `repo-artifacts/AIOS/s20c_step2/`.
-- **Waiting for the user**, before window (a): whether gpt-5.4-nano and
-  gpt-5.4-mini are deployed, their deployment names and rate limits, and
-  the yes for the window ($7.33 expected, $10 ceiling). Not tagged: the
-  step is not complete.
+- **Parked** (the user, 2026-12-12): gpt-5.4-nano and gpt-5.4-mini
+  cannot be deployed. No window was run and nothing was spent. The
+  grid's extractor is gpt-4o, as recorded; the tooling stays for later;
+  gpt-5.4 is the fallback candidate only if gpt-4o's retirement date
+  (still unconfirmed) falls before the grid can finish; asking for a nano
+  deployment is an item for the advisor (`FULL_GRID.md`, "Decided", 5).
+  Subtask 20c closes on that.
 
 ### Subtask 20d
 
