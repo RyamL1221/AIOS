@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# A stand-in for Slurm's squeue: the names of the jobs still running.
+set -euo pipefail
+shopt -s nullglob
+for job in "$FAKE_SLURM"/*; do
+    if kill -0 "$(cat "$job")" 2>/dev/null; then
+        echo "${job##*/}"
+    fi
+done

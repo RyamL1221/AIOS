@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# A stand-in for Slurm's sbatch (scripts/grid_dry_run.sh): runs the job
+# script at once, in the background, under the options run_grid.py gives.
+# Unlike Slurm's it hands on the environment (--export=NONE), which holds
+# the dry run's network guard and database.
+set -euo pipefail
+[ "$1" = --parsable ]
+script="$2"
+name="$(sed -n 's/^#SBATCH --job-name=//p' "$script")"
+out="$(sed -n 's/^#SBATCH --output=//p' "$script")"
+mkdir -p "$FAKE_SLURM"
+setsid bash "$script" > "$out" 2>&1 < /dev/null &
+echo $! > "$FAKE_SLURM/$name"
+echo $!
