@@ -751,13 +751,13 @@ the order it is built:
 | 14 | **The kernel's config**: each cell edited the checkout's `config.yaml`, which two cells at once would fight over | one file per cell in its folder, made from the committed `config.yaml.example` (no key in it) and named to the kernel by `AIOS_KERNEL_CONFIG` | the kernel loads the file named; the checkout's file is the same before and after; two jobs at once, each with its own settings |
 | 15 | **Port 8000** is one per machine, and a node can hold several jobs | a free port per job, on 127.0.0.1, given to the harness by `CEREBRUM_KERNEL_URL` | two jobs at once |
 | 16 | **Ollama without root**: one server per machine, its log in the home directory, shared with whoever uses it | a server per job on a free port, from an unpacked release (`bin/ollama`, no install), its log and HOME in the job's folder; the models are read from one shared directory, never pruned | a private server on this laptop; the log lines of the Linux build parse |
-| 17 | **Neo4j under Singularity**: one Docker container served every cell | a database per job, on a free port with a password drawn for the job: `singularity exec` of the same image on iLab, `docker run` here; its data in the job's folder | the Singularity command runs the image as a plain user and answers a query, in a Linux container here |
+| 17 | **Neo4j under Singularity**: one Docker container served every cell | a database per job, on a free port with a password drawn for the job: `singularity exec` of the same image on iLab, `docker run` here. Its data is in the job's folder on iLab, and goes with the container here | the Singularity command runs the image as a plain user and answers a query, in a Linux container here |
 | 18 | **The stores**: the kernel's Chroma, Mem0 and SQLite files lay in the AIOS checkout, the tombstones in the home directory | the kernel runs in the job's folder, so every relative path is there; the tombstones, Mem0's directory and the temporary files are set to it. SQLite is not safe on a network drive, so a site can name a disk of the node itself: the stores live there and come back packed as `stores.tar.gz` | nothing new in the home directory or the checkouts after a cell |
 | 19 | **The results**: `Cerebrum/results/grid`, which may exceed a home quota | a symbolic link to a larger disk; a job needs only its own folder | no record of a cell holds a path that must still exist |
 | 20 | **The key** | never in an argument, a job script, Slurm's copy of the environment (`--export=NONE`) or the job's config. A paid cell reads one file itself, refused unless it is the user's own and closed to everyone else (`chmod 600`). A free cell reads none. Every file the job writes is the user's alone, and after the cell each is searched for the key's value | a readable key file is refused; the key is in no argument, script or file; a key planted in a log fails the cell |
 | 21 | **What each job ran on**: host, GPU (name, id, driver, memory), Slurm's job id, Ollama's version and digests, batch and context | read by the job and written with its verdict. The grid's first act is a **probe** job that reads the same; every cell must match it, or refuses | a job on another GPU, version or digest refuses; a model not wholly on the GPU refuses |
 | 22 | **The battery and the lid** are the laptop's | looked at in local mode only; a Slurm job checks the disk and its own model server | a Slurm job without either |
-| 23 | **The ledger**: one file per stage, which parallel jobs would race for | one per cell, in its folder, with a ceiling of its own; the driver adds them up and reserves what running cells may spend | the sum of a stage's running and finished cells never passes the user's yes |
+| 23 | **The ledger**: one file per stage, which parallel jobs would race for | one per cell, in its folder, with a ceiling of its own; the driver adds them up and reserves what running cells may spend | what a stage spent, with what its running cells may still spend, never passes the user's yes |
 | 24 | **Time limits, preemption, a lost node** | the script asks for twice the expected time and never requeues itself; a job ended early leaves no verdict, so it runs again, and after a second time is set aside | a job killed halfway, twice |
 
 **What only the first job on iLab can show**, and what the user checks:
@@ -774,8 +774,8 @@ memory. The ports are random and the jobs short; only a node to oneself
 
 ### Built (Subtask 23a)
 
-**How the grid runs.** From the AIOS checkout, on power, the lid open,
-nothing else on the local model server:
+**How the grid runs on the laptop.** From the AIOS checkout, on power,
+the lid open, nothing else on the GPU:
 
 ```bash
 .venv/bin/python scripts/run_grid.py --role grid --statement
@@ -785,14 +785,57 @@ nohup caffeinate -dims .venv/bin/python scripts/run_grid.py \
 
 It refuses to start until both repositories carry the tag
 `neurips-grid-prereg`, which Subtask 23 sets on the pre-registration.
-It stops (exit 3) at the first cell that calls Azure: the user approves
-a stage with a ceiling, `GRID_SPEND_APPROVED=v1:300`. The very first
-stage, v1, has 33 paid cells of 48. A relaunch with a new `--prefix`
-goes on where the last one stopped. The folder is bound to the code, the
-config and the model server of its first cell. The driver itself may be
-mended between two launches: each cell records the driver's commit at its
-launch, and a launch starts no further cell once the driver's files
-change.
+Its first act is a probe job; every cell must then meet the same GPU,
+Ollama version, digests and load settings. It stops (exit 3) at the first
+cell that calls Azure: the user approves a stage with a ceiling,
+`GRID_SPEND_APPROVED=v1:300`. The very first stage, v1, has 33 paid cells
+of 48. A paid cell has a ceiling of its own too, twice what it is
+expected to cost, and reads the key from `.env`, which must be closed to
+other users (`chmod 600 .env`; it is not today, so the first paid cell
+would refuse). A relaunch goes on where the last one stopped. The driver
+itself may be mended between two launches: each cell records the driver's
+commit at its launch, and no job starts once the driver's files differ
+from it.
+
+**On iLab**, the first time (nothing here was run there):
+
+```bash
+# once: the two checkouts side by side at the pushed commits, their venvs
+bash scripts/ci/setup_venvs.sh
+# Ollama's release for Linux, unpacked anywhere; the laptop's version
+tar --zstd -xf ollama-linux-amd64.tar.zst -C ~/ollama-0.40.16
+OLLAMA_MODELS=~/ollama-models ~/ollama-0.40.16/bin/ollama serve &
+#   ... ollama pull qwen2.5:7b, llama3.1:8b, nomic-embed-text; stop it
+singularity pull ~/neo4j-5.26.33-community.sif \
+    docker://neo4j:5.26.33-community
+cp scripts/grid_site.example.json ~/ilab.json   # and fill it in
+# the first job: every service, no cell, no key
+.venv/bin/python scripts/run_grid.py --role check --probe --prefix i1 \
+    --where slurm --site ~/ilab.json --no-submit
+#   read the script it names, then sbatch it (or leave out --no-submit);
+#   run the same command again to print what the job found
+# then one free cell
+.venv/bin/python scripts/run_grid.py --role check --prefix i1 --users 3 \
+    --only v2_qwen_inhouse_kernel_h2 --where slurm --site ~/ilab.json
+```
+
+The probe's digests should be the laptop's: `qwen2.5:7b` 845dbda0ea48,
+`llama3.1:8b` 46e0c10c039e, `nomic-embed-text` 0a109f422b47, on Ollama
+0.40.16. A name pulled again later can bring other weights, and the
+driver compares cells with the probe, not with this list. Under Slurm the
+driver submits what may start and returns; run it again, or with
+`--follow`, to take in what ended. `results/grid` may be a symbolic link
+to a larger disk. The grid is one machine's: cells of the laptop and of
+iLab are not put in one folder.
+
+**Checked without iLab**, on this laptop, at no cost: one real cell with a
+model server, a kernel and stores of its own gave the same answers as
+before, the same kernel settings as the laptop's own config, and left no
+new file outside its folder; Neo4j's image runs under Apptainer 1.6
+(Singularity's later name) as a plain user, in a Linux container; Ollama
+0.40.16's Linux release runs there without root on read-only models, with
+the laptop's digests, and its log parses; a model not on a GPU is
+refused. `sbatch` and `squeue` were stand-ins.
 
 | Stage | Cells | Paid | Run cost | Hours |
 |---|---:|---:|---:|---:|
@@ -805,14 +848,19 @@ change.
 - *The cell is set aside, and the run goes on*: a failed trial, results
   that are not the cell's, a sleep, a memory request in a kernel with
   memory off, a chat turn a v2 kernel stored. Two in a row stop the run.
-- *The run stops too*: battery power, a closed lid, under 20 GB free,
-  another client on the model server, a refused or dropped call to
-  Azure, a server version or model digest that changed, changed code. A
-  reading that fails is asked again; five in a row end the cell.
-- *No cell starts* past those, with a paid cell that would not fit under
-  its stage's ceiling, or on a config or batch size unlike the first
-  cell's. The driver asks Ollama for batch 512 at each load: left to
-  itself it gave 512, 1,024 and 512 in three loads.
+- *The run stops too*: a refused or dropped call to Azure, a model server
+  that changed or stopped answering, another client on it, under 20 GB
+  free, the key found in a file, a cell's ceiling; on the laptop battery
+  power, a closed lid, or a model loaded in the Ollama app, which would
+  share the GPU. A reading that fails is asked again; five in a row end
+  the cell.
+- *A job refuses, and its cell is as it was*, when any of these holds
+  before it starts, on another GPU, version, digest, code or driver than
+  the grid's, and for a paid cell without a ceiling or with a key file
+  others can read.
+- *An interrupted cell* (a stopped driver, a lost node, a time limit)
+  runs again by itself, once; the second time it is set aside. A paid one
+  has spent what its ledger says, and that counts.
 - A cell set aside runs again only on `--rerun NAME`. A user whose trial
   failed, and whose greedy answers would fail again, can be given up for
   a cell on the user's word (`--accept-lost CELL:USER`): the analysis
@@ -828,10 +876,12 @@ reads a window only once it closed clean.
    without administrator rights. The lid is watched instead: a closed lid
    ends the cell within seconds and stops the run, and every trial
    records the sleep it had.
-2. *Refusing a second Ollama client.* Another model is caught within
-   seconds. Another client on the cell's own chat model is caught only
-   after the cell, by counting: the server must have served exactly as
-   many chats as the kernel sent. One that only embeds is not caught.
+2. *Refusing a second Ollama client.* Each cell has a server of its own
+   on a random port, so no other program meets it by accident; one that
+   did is caught by the models loaded, or after the cell by counting the
+   chats served. A model loaded in the laptop's Ollama app ends the cell.
+   A program that fills the GPU by other means is not seen unless the
+   model no longer fits.
 3. *The load that empties the prompt cache* leaves one reload of the
    embedding model in each cell, whose options the kernel sets itself.
    It has no prompt cache.
@@ -876,9 +926,16 @@ reads a window only once it closed clean.
    judge that did not move spoils the window in up to 14% of cases, at
    about $80 a pass. Keep it, or correct for three.
 9. **The two judges**: what is reported when they disagree on a claim.
-10. **Before the first cell**: Ollama 0.40.21, downloaded and waiting for
-    a restart, taken or kept out; native Mem0's install (DEV_STATUS open
-    decision 1); gpt-4o's retirement date on the deployment itself.
+10. **The machine**: the laptop or iLab, for all 170 cells (one kind of
+    machine per grid). It moves the hours, the parallel jobs and the
+    deadline, not the dollars. The pilot's spreads, from which part 1
+    planned, are the laptop's.
+11. **Before the first cell**: Ollama 0.40.21, downloaded and waiting for
+    a restart, taken or kept out (each cell runs the installed program,
+    so on the laptop an update of the app changes it, and the next cell
+    refuses; on iLab it is the release unpacked); native Mem0's install
+    (DEV_STATUS open decision 1); gpt-4o's retirement date on the
+    deployment itself.
 
 ## Cells decided so far
 
