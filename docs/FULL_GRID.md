@@ -747,7 +747,9 @@ It refuses to start until both repositories carry the tag
 It stops (exit 3) at the first cell that calls Azure: the user approves
 a stage with a ceiling, `GRID_SPEND_APPROVED=v1:300`. The very first
 stage, v1, has 33 paid cells of 48. A relaunch with a new `--prefix`
-goes on where the last one stopped.
+goes on where the last one stopped. The folder is bound to the code, the
+config and the model server of its first cell. The driver itself may be
+mended meanwhile, and each cell records the commit that ran it.
 
 | Stage | Cells | Paid | Run cost | Hours |
 |---|---:|---:|---:|---:|
@@ -812,7 +814,9 @@ reads a window only once it closed clean.
    the 150.
 3. **Growth with H**: H = 2 minus H = 0 only, as the pilot's rule, or a
    trend over the three levels too, where H = 1 ran. The same for the
-   agent count: N = 12 minus N = 3, or each step.
+   agent count: N = 12 minus N = 3, or each step. At H = 0 only the
+   count changes; at H = 2 so do the variants (2, 4 and 8 deviating
+   agents, and another one for the same user's consumer).
 4. **What is pooled**: Mem0 and in-house, as the pilot; whether Graphiti
    and Llama stand apart.
 5. **A failed trial.** The driver sets its cell aside. How often a cell

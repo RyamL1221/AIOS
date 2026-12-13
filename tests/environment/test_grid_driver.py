@@ -398,6 +398,18 @@ def test_the_local_servers_own_error_stops_nothing(grid):
     assert record["local_errors"] == 1
 
 
+def test_the_recorded_traceback_of_one_stops_nothing():
+    """2026-11-01: its source line "raise APIConnectionError(" names no
+    server."""
+    text = (DATA / "ollama_error_traceback.log").read_text()
+    assert "raise APIConnectionError(" in text
+    found = run_grid.log_problems(text, cell("a"))
+    assert found["run"] == [] and found["local_errors"] >= 3
+    azure = text.replace("OllamaException", "AzureException").replace(
+        "ollama", "azure").replace("Ollama", "Azure")
+    assert run_grid.log_problems(azure, cell("a"))["run"]
+
+
 def test_a_cell_of_another_model_follows(grid):
     """The last cell's chat model is the grid's own, not another
     client's: 8 times in the decided order a GPT-4o or Llama cell follows
@@ -458,6 +470,40 @@ def test_a_server_that_changed_under_a_cell_ends_the_run(grid):
     with pytest.raises(run_grid.Stop, match="server changed"):
         made.run()
     assert len(made.processes.ran) == 1
+
+
+def test_a_server_gone_at_the_end_sets_the_cell_aside_with_its_reason(
+        grid, monkeypatch):
+    server = FakeServer()
+    made = grid([cell("a")], host=host(server))
+    made.freeze()
+
+    def gone(*args, **kwargs):
+        raise ConnectionRefusedError("refused")
+
+    real = made.processes.harness
+
+    def killed(*args):
+        server.version = gone
+        return real(*args)
+
+    made.processes.harness = killed
+    with pytest.raises(run_grid.Stop, match="does not answer"):
+        made.run()
+    assert "does not answer" in made.state(cell("a"))
+
+
+def test_a_refused_rerun_leaves_the_cell_set_aside(grid):
+    """On battery the rerun does not start; the next launch must not run
+    the cell by itself."""
+    plan = [cell("a")]
+    grid(plan, why=["failed trials"]).run()
+    flat = host(machine=FakeMachine(power="battery"))
+    with pytest.raises(run_grid.Stop, match="on battery"):
+        grid(plan, rerun=["a"], host=flat).run()
+    again = grid(plan)
+    assert again.run() == run_grid.STOPPED and again.processes.ran == []
+    assert grid(plan, rerun=["a"]).run() == run_grid.DONE
 
 
 def test_a_sleep_anywhere_in_a_cell_sets_it_aside(grid):
@@ -784,6 +830,17 @@ def test_nohup_keeps_a_run_through_a_hang_up(ignored):
             signal.SIGHUP,
             signal.SIG_IGN if ignored else signal.SIG_DFL))
     assert done.stdout.strip() == ("on" if ignored else "stopped")
+
+
+def test_the_driver_may_be_mended_but_not_the_cells_code():
+    """A fix to the driver must not orphan the cells already paid for.
+    Before the first cell it is the tag's too."""
+    paths = [p for _, found in run_grid.CODE.values() for p in found]
+    driver = [p for _, found in run_grid.DRIVER.values() for p in found]
+    assert "scripts/set_memory_mode.py" in paths and "cerebrum" in paths
+    for path in driver:
+        assert path not in paths
+    assert ":(exclude)benchmarks/shared_memory/grid.py" in paths
 
 
 def test_the_v1_driver_knows_the_150_user_schedule():

@@ -72,6 +72,7 @@ TAG = "neurips-grid-prereg"
 CODE = {
     "harness": (CEREBRUM, [
         "cerebrum", "benchmarks/shared_memory", "requirements-lock.txt",
+        ":(exclude)benchmarks/shared_memory/grid.py",
         ":(exclude)benchmarks/shared_memory/grid_analysis.py",
         ":(exclude)benchmarks/shared_memory/grid_judge.py",
         ":(exclude)benchmarks/shared_memory/extractor_test.py",
@@ -79,9 +80,15 @@ CODE = {
         ":(exclude)benchmarks/shared_memory/*.md"]),
     "kernel": (AIOS, [
         "aios", "runtime", "scripts/set_memory_mode.py",
-        "scripts/run_grid.py", "scripts/grid_host.py",
         "requirements-lock.txt",
         ":(exclude)aios/config/config.yaml.example"]),
+}
+# The driver itself may be mended while the grid runs: what a cell is run
+# with is in its plan, which the folder is bound to. Each cell records
+# the commit of the driver that ran it.
+DRIVER = {
+    "harness": (CEREBRUM, ["benchmarks/shared_memory/grid.py"]),
+    "kernel": (AIOS, ["scripts/run_grid.py", "scripts/grid_host.py"]),
 }
 # Exit statuses.
 DONE, REFUSED, NOT_APPROVED, STOPPED, CEILING = 0, 1, 3, 7, 4
@@ -116,6 +123,8 @@ PROVIDER_ERRORS = re.compile(
 # The local server's errors are LiteLLM's too. A writer asks again after
 # one; a trial it fails is a failed trial. They are counted, no more.
 LOCAL_ERRORS = re.compile(r"Ollama|ollama|localhost:11434")
+# A traceback's source line names an error, not whose it was.
+SOURCE_LINE = re.compile(r"^\s*(raise|except|return)\b")
 LOCAL_CALLS = re.compile(
     r"Starting processing for (\d+) tasks on model '([^']+)'")
 
@@ -139,6 +148,18 @@ def sha256(path: Path) -> str:
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args],
                           capture_output=True, text=True)
+
+
+def put_back(wanted: str) -> bool:
+    """Put the kept config back when config.yaml is not the one
+    ``wanted`` (a sha256) and the kept one is: a launch that was killed
+    left a cell's, or the judge window's."""
+    if BACKUP.exists() and CONFIG.exists() and sha256(CONFIG) != wanted \
+            and sha256(BACKUP) == wanted:
+        CONFIG.write_bytes(BACKUP.read_bytes())
+        say("config.yaml restored: an earlier launch did not end")
+        return True
+    return False
 
 
 def same_code(commits: Dict[str, str]) -> List[str]:
@@ -179,7 +200,8 @@ def log_problems(text: str, cell: dict, harness: str = ""
         if turns:
             found["cell"].append(f"{turns} chat turns stored by the kernel")
     errors = [line for line in (*text.splitlines(), *harness.splitlines())
-              if PROVIDER_ERRORS.search(line)]
+              if PROVIDER_ERRORS.search(line)
+              and not SOURCE_LINE.match(line)]
     refused = [line for line in errors if not LOCAL_ERRORS.search(line)]
     found["local_errors"] = len(errors) - len(refused)
     if refused:
@@ -336,12 +358,8 @@ class Grid:
                 raise Stop(f"an earlier launch still runs (process groups "
                            f"{alive}): stop it first", REFUSED)
         path = self.root / "grid.json"
-        if not (path.exists() and BACKUP.exists() and CONFIG.exists()):
-            return
-        wanted = json.loads(path.read_text())["config_sha256"]
-        if sha256(CONFIG) != wanted and sha256(BACKUP) == wanted:
-            CONFIG.write_bytes(BACKUP.read_bytes())
-            say("config.yaml restored: an earlier launch did not end")
+        if path.exists():
+            put_back(json.loads(path.read_text())["config_sha256"])
 
     def note_running(self) -> None:
         (self.root / "running.json").write_text(json.dumps(
@@ -403,7 +421,10 @@ class Grid:
 
     def check_server(self) -> List[str]:
         """The model server's version and digests are the first cell's."""
-        now = self.host.server(self.own)
+        try:
+            now = self.host.server(self.own)
+        except (OSError, ValueError, KeyError) as e:
+            return [f"the model server does not answer ({e})"]
         return [] if now == self.frozen["server"] else [
             f"the model server changed: {now}, the first cell's "
             f"{self.frozen['server']}"]
@@ -569,6 +590,10 @@ class Grid:
         the next cell would meet too raises ``Stop`` after the cell is
         set aside."""
         self.ready(cell)
+        # Only now is its earlier setting aside answered: a launch that
+        # did not get this far leaves it as it was.
+        (self.root / "aside" / f"{cell['name']}.json").unlink(
+            missing_ok=True)
         folder = self.folder(cell)
         folder.mkdir(parents=True)
         stamp = f"{datetime.now():%Y%m%d%H%M%S}"
@@ -623,7 +648,10 @@ class Grid:
         record = {
             "role": self.role, "name": cell["name"],
             "sha256": cell["sha256"], "users": cell["users"],
-            "commits": self.frozen["commits"], "run_id": run_id,
+            "commits": self.frozen["commits"],
+            "driver": {name: git(repo, "rev-parse", "HEAD").stdout.strip()
+                       for name, (repo, _) in DRIVER.items()},
+            "run_id": run_id,
             "started_at": started,
             "ended_at": datetime.now(timezone.utc).isoformat(),
             "machine": over, "free_gb": round(self.host.free_gb(), 1),
@@ -702,8 +730,6 @@ class Grid:
                     passed_over.append(f"{cell['name']}: {state}")
                     continue
                 self.rerun.discard(cell["name"])
-                (self.root / "aside" / f"{cell['name']}.json").unlink(
-                    missing_ok=True)
             if cell["paid"] and self.role != "dry_run":
                 if self.free_only:
                     passed_over.append(f"{cell['name']}: paid")
@@ -805,7 +831,11 @@ def check_role(args) -> None:
         if git(repo, "diff", "--quiet", "HEAD").returncode:
             raise Stop(f"{repo} has tracked changes", REFUSED)
     if args.role == "grid":
+        first = not (CEREBRUM / "results" / "grid" / "grid.json").exists()
         for name, (repo, paths) in CODE.items():
+            if first:
+                paths = [*DRIVER[name][1], *(
+                    p for p in paths if not p.endswith("/grid.py"))]
             tagged = git(repo, "rev-parse", "--verify", "-q",
                          f"refs/tags/{TAG}^{{commit}}")
             if tagged.returncode:

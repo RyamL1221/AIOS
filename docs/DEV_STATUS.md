@@ -5488,6 +5488,13 @@ cell.
   compared at the launch only; `nohup` did not protect the run; one slow
   answer from the machine ended a paid cell; and pass/fail ablations got
   a t test instead of the exact one.
+- **What the verify pass found** (3 errors, so a third pass ran on their
+  fixes): an Ollama error would still have stopped the run, by its
+  traceback's source line; a cell with one failed and retried call was
+  refused as "served by no named model", and so was the rerun of a cell
+  with a user given up; and a judge window with rows of another snapshot
+  stayed open and went on spending. The driver can now be mended between
+  cells without orphaning those already paid for.
 - **A kernel bug the dry run found**: when the first batch of a kernel
   held two requests for an Ollama model its config does not list, the
   first registered the model and the second was refused ("Selected LLMs
