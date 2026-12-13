@@ -1,0 +1,260 @@
+"""The machine and the local model server under the full grid's driver
+(docs/FULL_GRID.md, "Build order", items 7 and 8; part 5; known issues 62
+and 63). Standard library only.
+
+``Host`` answers whether a cell may start and whether it may go on; what
+it finds is recorded with the cell. ``parse_log`` reads the part of
+Ollama's own log a cell wrote: which models were loaded and with what
+batch, the requests served, and how many prompts were restored whole from
+the prompt cache.
+"""
+import importlib.util
+import json
+import re
+import shutil
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+CEREBRUM = ROOT.parent / "Cerebrum"
+OLLAMA = "http://localhost:11434"
+LOG = Path.home() / ".ollama" / "logs" / "server.log"
+MANIFESTS = (Path.home() / ".ollama" / "models" / "manifests"
+             / "registry.ollama.ai" / "library")
+MIN_FREE_GB = 20.0
+CHAT_CONTEXT = 16384  # llms.context_window
+
+_START = re.compile(r'msg="starting llama-server" cmd="(.*?)"\s*$')
+_REQUEST = re.compile(r'^\[GIN\] .*?\| (\d{3}) \|.*(GET|POST)\s+"([^"]+)"')
+_PROMPT = re.compile(r"new prompt, n_ctx_slot = (\d+),.*"
+                     r"task\.n_tokens = (\d+)")
+_CACHED = re.compile(r"cached n_tokens = (\d+), memory_seq_rm")
+# A prompt restored whole leaves its last token to evaluate again (3,506
+# of the 17,917 chat prompts in this laptop's log to 2026-12-12).
+RESTORE_SLACK = 1
+
+
+def load_machine(path: Optional[Path] = None):
+    """Cerebrum's ``machine`` module by path: the trial's record and the
+    driver read the power source, the lid and the clocks alike."""
+    path = path or (CEREBRUM / "benchmarks" / "shared_memory"
+                    / "machine.py")
+    spec = importlib.util.spec_from_file_location("grid_machine", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _flag(command: str, name: str) -> Optional[str]:
+    words = command.split()
+    return words[words.index(name) + 1] if name in words else None
+
+
+def parse_log(text: str, models: Dict[str, str]) -> Dict[str, Any]:
+    """What the server did over ``text``: ``loads`` (model, batch,
+    context, load mode of each runner started), ``requests`` by route,
+    ``evictions``, and of the chat prompts (``CHAT_CONTEXT``) how many
+    were evaluated and how many of those ``restored`` whole. ``models``
+    names a model by the first 12 hex digits of its blob."""
+    loads, requests = [], {}
+    evictions = prompts = restored = 0
+    waiting: Optional[int] = None
+    for line in text.splitlines():
+        start = _START.search(line)
+        if start:
+            command = start.group(1)
+            blob = re.search(r"sha256-([0-9a-f]{12})", command)
+            key = blob.group(1) if blob else "?"
+            loads.append({
+                "model": models.get(key, f"unknown {key}"),
+                "batch": _flag(command, "-b"),
+                "context": _flag(command, "-c"),
+                "load_mode": _flag(command, "--load-mode")})
+            continue
+        request = _REQUEST.match(line)
+        if request:
+            route = request.group(3).split("?")[0]
+            requests[route] = requests.get(route, 0) + 1
+            continue
+        if "evicting" in line and "level=" in line:
+            evictions += 1
+        prompt = _PROMPT.search(line)
+        if prompt:
+            waiting = (int(prompt.group(2))
+                       if int(prompt.group(1)) == CHAT_CONTEXT else None)
+            prompts += waiting is not None
+            continue
+        cached = _CACHED.search(line)
+        if cached and waiting is not None:
+            restored += int(cached.group(1)) >= max(
+                1, waiting - RESTORE_SLACK)
+            waiting = None
+    return {"loads": loads, "requests": requests, "evictions": evictions,
+            "prompts": prompts, "restored": restored}
+
+
+class Ollama:
+    """The local model server."""
+
+    def __init__(self, url: str = OLLAMA, log: Path = LOG,
+                 manifests: Path = MANIFESTS):
+        self.url, self.log, self.manifests = url, Path(log), manifests
+
+    def _call(self, route: str, body: Optional[dict] = None,
+              timeout: float = 300.0) -> dict:
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(
+            self.url + route, data=data,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            return json.loads(reply.read() or b"{}")
+
+    def version(self) -> str:
+        return self._call("/api/version", timeout=10)["version"]
+
+    def digests(self) -> Dict[str, str]:
+        return {m["name"]: m["digest"] for m in
+                self._call("/api/tags", timeout=10)["models"]}
+
+    def loaded(self) -> List[str]:
+        return sorted(m["name"] for m in
+                      self._call("/api/ps", timeout=10)["models"])
+
+    def unload(self, name: str) -> None:
+        """Stop the model's runner: its prompt cache goes with it."""
+        route = "/api/embed" if "embed" in name else "/api/generate"
+        self._call(route, {"model": name, "keep_alive": 0,
+                           **({"input": ""} if "embed" in name else {})})
+
+    def load(self, name: str) -> None:
+        """Start the model's runner as the kernel's own calls do."""
+        if "embed" in name:
+            self._call("/api/embed", {"model": name, "input": "load",
+                                      "options": {"num_ctx": 2048}})
+        else:
+            self._call("/api/generate", {
+                "model": name, "stream": False,
+                "options": {"num_ctx": CHAT_CONTEXT}})
+
+    def blobs(self) -> Dict[str, str]:
+        """``{first 12 hex digits of the model's blob: its name}``."""
+        out = {}
+        for path in sorted(self.manifests.glob("*/*")):
+            try:
+                layers = json.loads(path.read_text())["layers"]
+            except (OSError, ValueError, KeyError):
+                continue
+            for layer in layers:
+                if layer.get("mediaType", "").endswith("image.model"):
+                    out[layer["digest"].split(":")[1][:12]] = (
+                        f"{path.parent.name}:{path.name}")
+        return out
+
+    def mark(self) -> int:
+        """Where the log ends now."""
+        return self.log.stat().st_size if self.log.exists() else 0
+
+    def since(self, mark: int) -> Dict[str, Any]:
+        """``parse_log`` of what was written after ``mark``. A log that
+        is now shorter was rotated (the server restarted): said so."""
+        size = self.mark()
+        if size < mark:
+            return {"rotated": True, **parse_log("", {})}
+        with open(self.log, "rb") as handle:
+            handle.seek(mark)
+            text = handle.read(size - mark).decode(errors="replace")
+        return {"rotated": False, **parse_log(text, self.blobs())}
+
+
+class Host:
+    """The laptop a grid cell runs on."""
+
+    def __init__(self, ollama: Optional[Ollama] = None, machine=None,
+                 disk=shutil.disk_usage, where: Path = ROOT):
+        self.ollama = ollama or Ollama()
+        self.machine = machine or load_machine()
+        self._disk, self.where = disk, where
+
+    def free_gb(self) -> float:
+        return self._disk(self.where).free / 1e9
+
+    def machine_problems(self) -> List[str]:
+        """Why no cell may run now, or go on: battery power, a closed
+        lid, a disk nearly full. What cannot be read is a problem too."""
+        found = []
+        power, lid = self.machine.power_source(), self.machine.lid_closed()
+        if power != "ac":
+            found.append("on battery" if power == "battery"
+                         else "the power source cannot be read")
+        if lid is not False:
+            found.append("the lid is closed" if lid
+                         else "the lid cannot be read")
+        if self.free_gb() < MIN_FREE_GB:
+            found.append(f"{self.free_gb():.1f} GB free, under "
+                         f"{MIN_FREE_GB:.0f}")
+        return found
+
+    def foreign_models(self, allowed: List[str]) -> List[str]:
+        """Loaded models the cell does not name: another client's."""
+        return [m for m in self.ollama.loaded() if m not in allowed]
+
+    def server(self, models: List[str]) -> Dict[str, Any]:
+        """The server's version and the models' digests."""
+        digests = self.ollama.digests()
+        return {"version": self.ollama.version(),
+                "digests": {m: digests.get(m) for m in models}}
+
+    def prepare(self, models: List[str]) -> Dict[str, Any]:
+        """Empty the prompt cache and load the cell's models: every one
+        loaded is stopped, then the cell's are started, the chat model
+        last so that it is the one in memory. Returns the runners'
+        settings."""
+        for name in self.ollama.loaded():
+            self.ollama.unload(name)
+        mark = self.ollama.mark()
+        for name in sorted(models, key=lambda m: "embed" not in m):
+            self.ollama.load(name)
+        loads = self.ollama.since(mark)["loads"]
+        return {load["model"]: {k: load[k] for k in (
+            "batch", "context", "load_mode")} for load in loads}
+
+    def after(self, mark: int, models: List[str],
+              generations: Optional[int]) -> Dict[str, Any]:
+        """What the server did during the cell, with ``problems``: a
+        model the cell does not name, a restart, an eviction, or more
+        chat requests than the kernel made (another client on the same
+        model)."""
+        seen = self.ollama.since(mark)
+        found = []
+        if seen["rotated"]:
+            found.append("the model server restarted")
+        other = sorted({load["model"] for load in seen["loads"]}
+                       - set(models))
+        if other:
+            found.append(f"another client loaded {', '.join(other)}")
+        if seen["evictions"]:
+            found.append(f"{seen['evictions']} evictions")
+        chats = sum(seen["requests"].get(route, 0) for route in (
+            "/api/generate", "/api/chat", "/v1/chat/completions"))
+        if generations is not None and chats != generations:
+            found.append(f"{chats} chat requests served, {generations} made "
+                         "by the cell's kernel")
+        return {**seen, "reloads": len(seen["loads"]), "problems": found}
+
+
+class DryHost(Host):
+    """CI's container: no battery, lid or Ollama log. The stub server's
+    version and models are read; the rest is not checked, and says so."""
+
+    def machine_problems(self) -> List[str]:
+        return []
+
+    def foreign_models(self, allowed: List[str]) -> List[str]:
+        return []
+
+    def prepare(self, models: List[str]) -> Dict[str, Any]:
+        return {"not checked": "dry run"}
+
+    def after(self, mark, models, generations) -> Dict[str, Any]:
+        return {"not checked": "dry run", "problems": []}

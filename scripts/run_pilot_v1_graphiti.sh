@@ -30,6 +30,9 @@
 # refuses the copy when a file holds a configured key value: then the
 # driver fails and nothing is copied (Subtask 17). The archived driver
 # log ends before the archive's own lines.
+# DATASET (default pilot_v1) names the users and brings its own committed
+# schedule: DATASET=users_v1 TRIALS=150 runs the 150 users (Subtask 23a;
+# the full grid's own v1 cells run through scripts/run_grid.py).
 # JUDGE=none runs the cells with --no-judge (Subtask 22's judge-free
 # cells); by default the greedy judge, as above.
 # TAG, when set, is a frozen tag both repos' HEAD must be at (Subtask
@@ -55,8 +58,8 @@ CONFIG="aios/config/config.yaml"
 LOGS="$CEREBRUM/$OUTROOT/logs"
 [ -z "${ARCHIVE:-}" ] || [ ! -e "$ARCHIVE" ] || {
     echo "$ARCHIVE exists: set a new ARCHIVE" >&2; exit 1; }
-DATASET="pilot_v1"
-SCHEDULE="benchmarks/shared_memory/data/pilot_v1_schedule.json"
+DATASET="${DATASET:-pilot_v1}"
+SCHEDULE="benchmarks/shared_memory/data/${DATASET}_schedule.json"
 TRIALS="${TRIALS:-30}"
 JUDGE="${JUDGE:-gpt-5.4:azure}"
 if [ "$JUDGE" = none ]; then
