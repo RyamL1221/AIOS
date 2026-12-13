@@ -11,6 +11,7 @@ unfinished cell. The kernel runs with memory off; config.yaml is put back
 at the end.
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -45,11 +46,13 @@ def main(argv=None) -> int:
     if first.returncode != run_grid.NOT_APPROVED or not args.approve:
         return first.returncode
     processes = run_grid.Processes(dry=False)
-    saved = run_grid.CONFIG.read_bytes()
-    lock = None
+    saved, lock = None, None
     run_grid.handle_signals()
     try:
         lock = run_grid.hold_lock()
+        run_grid.put_back(json.loads((args.root / "grid.json").read_text())[
+            "config_sha256"])
+        saved = run_grid.CONFIG.read_bytes()
         run_grid.BACKUP.touch(mode=0o600)
         run_grid.BACKUP.write_bytes(saved)
         done = subprocess.run(
@@ -75,7 +78,8 @@ def main(argv=None) -> int:
         return run_grid.STOPPED
     finally:
         processes.stop_all()
-        run_grid.CONFIG.write_bytes(saved)
+        if saved is not None:
+            run_grid.CONFIG.write_bytes(saved)
         if lock is not None:
             lock.close()
 
