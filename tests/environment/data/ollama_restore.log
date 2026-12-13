@@ -1,0 +1,16 @@
+slot   operator(): id  0 | task 19263 | new prompt, n_ctx_slot = 16384, n_keep = 4, task.n_tokens = 947
+slot   operator(): id  0 | task 19263 | cached n_tokens = 946, memory_seq_rm [946, end)
+[GIN] 2026/12/10 - 19:32:21 | 200 |    6.68s |       127.0.0.1 | POST     "/api/generate"
+slot   operator(): id  0 | task 57530 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 19
+slot   operator(): id  0 | task 57530 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/10 - 19:32:21 | 200 |  67.22ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 57532 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 23
+slot   operator(): id  0 | task 57532 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/10 - 19:32:21 | 200 |  44.38ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 57534 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 45
+slot   operator(): id  0 | task 57534 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/10 - 19:32:21 | 200 |  16.81ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 57536 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 42
+slot   operator(): id  0 | task 57536 | cached n_tokens = 0, memory_seq_rm [0, end)
+[GIN] 2026/12/10 - 19:32:21 | 200 |  16.95ms |       127.0.0.1 | POST     "/api/embed"
+slot   operator(): id  0 | task 57538 | new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = 24
