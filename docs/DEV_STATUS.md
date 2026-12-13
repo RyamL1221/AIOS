@@ -90,7 +90,7 @@ do not describe this branch.
 | 20d | Part A: the work off iCloud Drive, the library imported by name, the local model server recorded. Part B: CI on the four backends | Part A done; part B accepted except Tier 2 (2026-12-07): Tier 1 green on both repos, reviewed, verified, mutation-tested; blocked: no green Tier 2 run (Actions disabled on RyamL1221/AIOS since 2026-12-07 00:17 UTC), so no tags |
 | 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Done: two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Tag `neurips-subtask-21` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
-| 23a | Everything option (c) needs before a grid cell can start (`FULL_GRID.md`, "Build order" and "Built") | ROW23A |
+| 23a | Everything option (c) needs before a grid cell can start (`FULL_GRID.md`, "Build order" and "Built") | Done (2026-12-13): the cells, the driver and its jobs (this laptop or Slurm), the judge window and the analysis; dry run 170 of 170; one real local cell; no paid call, no grid cell, nothing run on iLab; tag `neurips-subtask-23a` |
 
 ### Subtask 1
 
@@ -5505,14 +5505,53 @@ cell.
 - **What the third pass found**: a cell named the driver committed while
   it ran as the one that ran it. Fixed, with one corner of a refused
   rerun.
-JOBREVIEW
+- **The review of the job split** (a review, a verify pass and a third on
+  the errors it found; 10, 2 and 2 errors, all fixed with a test that
+  failed first). What would have cost something: the documented first
+  steps on iLab refused their own first cell (the probe knew more models
+  than the cell used); a paid cell that was interrupted, or whose kernel
+  died, was not searched for the key, and its stores were packed; under
+  Slurm the count of failures in a row began anew at every pass, so a
+  fault that every cell meets would have paid for cell after cell, and
+  jobs cut short were not counted at all; a job script submitted twice
+  packed and deleted the first one's live stores, or paid for a finished
+  cell again; a full disk could empty a cell's ledger.
+- **Checked for real, free**: the cell `v2_qwen_inhouse_kernel_h2` with 3
+  users on this laptop, as a job with its own Ollama, kernel and stores,
+  gave the answers and picks of the run on the shared server, with the
+  same kernel settings; stopped halfway by a signal it left no process
+  and ran again by itself. Neo4j's image under Apptainer 1.6 as a plain
+  user, and Ollama 0.40.16's Linux release without root, in Linux
+  containers here.
 - **A kernel bug the dry run found**: when the first batch of a kernel
   held two requests for an Ollama model its config does not list, the
   first registered the model and the second was refused ("Selected LLMs
   are not all available"). Fixed in `LLMAdapter.execute_llm_syscalls`.
   The laptop's config lists every model the grid names, so no recorded
   run met it.
-SUITES23A
+- **The mutation run**, once, on the final code (AIOS `9b02d20`, Cerebrum
+  `49ca3ab`): 328 sampled mutants of the cells, the analysis, the judge
+  window, the driver and the job; 237 killed, 91 not. Of those, 22 that a
+  reported number, money or a cell's acceptance rests on were pinned with
+  new tests; one is the same program. The rest are messages, bounds met
+  by no value, and calls that only a real server answers (the real cell
+  made them). The pinning found a bug: the report's table ended with an
+  error on any ordinary interval, so the analysis would have failed after
+  the last cell. Fixed; the analysis code is not part of what a cell runs
+  on, so no cell is touched by it.
+- **What the dry run found last**: Graphiti's ranking depends on the
+  other graphs in the database (known issue 68).
+- **Final state** (AIOS scripts `9b02d20`, Cerebrum `49ca3ab`; only tests,
+  documents, the report's table and the dry run's own script changed
+  after). Dry run on the stub, two users a cell: 170 of 170 cells
+  complete, a second launch ran nothing, no request left the machine;
+  eight cells again as Slurm jobs, four at once, gave what they gave
+  alone, the two Graphiti cells apart, which shared the container's one
+  database. The judge-free analysis read all of it: 2,154 comparisons and
+  122 decision tables. One real local cell, 3 users, on power, the lid
+  open: complete. Suites: AIOS 1,539 passed, 19 skipped; Cerebrum 2,304
+  passed, 6 skipped, 5 expected failures. Records:
+  `repo-artifacts/AIOS/s23a_grid_tooling`.
 
 ## Notes for the paper
 
@@ -6732,6 +6771,20 @@ These fail on `workshop-postrun` too and are not caused by later work.
     Subtask 21's mutation run (the kernel's owner; corrected by its
     fact-check); no recorded LongMemEval failure carries it. Not
     fixed.
+68. Graphiti ranks a user's facts by everyone's words (found by Subtask
+    23a's dry run). It keeps one full-text index for all `group_id`s, and
+    Lucene scores a word by its frequency over the whole index, so a
+    user's search, and the deduplication at ingestion that uses the same
+    search, depend on whose graphs are in the database. On the stub, the
+    cell `v2_qwen_graphiti_kernel_h2` gave one text on an empty database
+    (3 of 3 runs) and another when the same cell had run there before
+    (3 of 3). The cells of Subtasks 16 and 17 ran one after another in
+    one database (`aios-graphiti-neo4j`), so a later cell was ranked
+    under other frequencies than the cell it is compared with. How much
+    that moved a recorded number is not measured; no leak is meant: the
+    rows returned are the user's own. In the grid each cell has a
+    database of its own, where user i follows the same users in every
+    cell.
 
 ## Fixed
 

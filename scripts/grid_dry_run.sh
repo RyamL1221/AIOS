@@ -102,6 +102,12 @@ for path in sorted(out.glob("grid_slurm/cells/*/results_*.json")):
     alone = out / "grid" / "cells" / path.parent.name / path.name
     if not alone.exists():
         continue
+    if "_graphiti_" in path.parent.name:
+        # One full-text index for all users: a user's facts are ranked by
+        # words' frequency over everyone's, so by what ran before in the
+        # one Neo4j here (known issue 68). A real job has its own.
+        print(f"{path.parent.name}: not compared (a shared Neo4j)")
+        continue
     # The stub repeats a block's lines, the time of writing in them.
     a, b = ([re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "WHEN", json.dumps([
                 t["trial_index"], t.get("assistant_response"),
