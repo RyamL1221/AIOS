@@ -930,8 +930,12 @@ platform, Ollama version, digests, batch and context). Then it runs up
 to N cells at once, each a child process pinned to one GPU by
 `CUDA_VISIBLE_DEVICES` (nvidia-smi's id of the GPU), each still the
 self-contained job of "On iLab" above: its own ports, services, folder
-and verdict. The per-cell-job mode (`--where slurm` alone) stays for
-clusters that allow it.
+and verdict. Up to N: a paid cell held back by `max_paid_jobs` or by the
+ceiling holds back the cells after it too, to keep the decided order.
+With nobody present a cell past twice its expected hours (and half an
+hour) is stopped, as a time limit would stop it: once more, then set
+aside. The per-cell-job mode (`--where slurm` alone) stays for clusters
+that allow it.
 
 - **Resume.** A job that ends, finished, cancelled or with its node lost,
   leaves every complete cell complete: a cell is complete only with its
@@ -943,17 +947,22 @@ clusters that allow it.
 - **A stage with nobody present.** The job runs the stage named at
   submission (`--stage v1`) and no other; a paid cell runs only with the
   stage's yes given at submission (`--approve v1:300`), which is written
-  into the script (it is no key). Without it the stage's paid cells are
-  passed over and its free ones run. It never waits for input: at the
+  into the script (it is no key); inside the job `GRID_SPEND_APPROVED`
+  counts for nothing. Without a yes the stage's paid cells are passed
+  over and its free ones run. `--rerun` and `--accept-lost` are handed
+  on the same way. It never waits for input: at the
   stage's end it exits; at the ceiling, or at two cells in a row that
   failed, the cells running finish and it exits; at anything that would
-  spoil the next cell it stops them all.
+  spoil the next cell it stops them all. A cell that refused to start lets the
+  others finish.
 - **The disk by quota.** The site names each filesystem's budget for the
   grid (`quota`: a path and `budget_bytes`). Before each cell starts the
   driver measures what the grid's own folders take there (and the scratch
   directory, if it is on that filesystem) and starts it only if one more
   cell of the largest size so far still fits beside those running; every
-  minute it measures again and stops everything past the budget. After
+  minute it measures again, while cells finish too, and stops everything
+  past the budget. A quota path that is not there is refused at
+  submission (it would measure nothing). After
   each cell it prints the cell's size and the room left. The job's own
   free-space check stays.
 - **Timing under concurrency.** Every cell's folder holds
@@ -969,7 +978,8 @@ clusters that allow it.
 - **The key.** Read by a paid cell's job from the file the site names,
   only if that file is the user's and closed to others. The job script
   holds no key and no variable of the submitting shell, and Slurm passes
-  none (`--export=NONE`). The driver looks for the key's values in the
+  none of that shell's (`--export=NONE`); it does load the login profile
+  on the node, so no key belongs in `~/.bashrc`. The driver looks for the key's values in the
   job scripts and Slurm's output files (`allocations/*.sh`,
   `allocations/slurm-*.out`, each per-cell job's `job.sh` and `job.out`)
   at each job's start and end, and stops when it finds one; every cell's
