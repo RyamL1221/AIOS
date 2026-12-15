@@ -135,7 +135,7 @@ only=()
 for name in ${ALLOC_ONLY-v1_qwen_inhouse_kernel_h0 v1_qwen_inhouse_kernel_h1 \
         v1_qwen_inhouse_kernel_h2 v1_qwen_inhouse_replicated_h0 \
         v1_qwen_inhouse_native_h0 v1_qwen_mem0_kernel_h0 \
-        v1_qwen_mem0_replicated_h2 v1_qwen_amem_kernel_h0 \
+        v1_qwen_mem0_replicated_h2 v2_qwen_amem_kernel_h0 \
         v2_qwen_inhouse_kernel_h0 v2_qwen_inhouse_kernel_h2 \
         v2_qwen_inhouse_replicated_h2 v2_qwen_inhouse_native_h2 \
         v2_qwen_mem0_kernel_h0 v2_qwen_amem_replicated_h0 \
