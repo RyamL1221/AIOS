@@ -91,6 +91,7 @@ do not describe this branch.
 | 21 | External benchmark: LongMemEval split across agents (`EXTERNAL_BENCHMARK.md`) | Done: two looks, no correction: **MIXED** at 210 under the primary judge (H = 2 +0.048, below +0.05), then, after the pre-registered extension, **SUPPORTED** at 240 (H = 2 b 22, c 5, +0.071 [+0.027, +0.098]; the H = 0 tie and the invariants hold). Part of the extension's H = 2 cells ran through a lid-closed sleep; judged as they are by the user's ruling made before any label, and the pre-defined sensitivity analysis holds. Tag `neurips-subtask-21` |
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 | 23a | Everything option (c) needs before a grid cell can start (`FULL_GRID.md`, "Build order" and "Built") | Done (2026-12-13): the cells, the driver and its jobs (this laptop or Slurm), the judge window and the analysis; dry run 170 of 170; one real local cell; no paid call, no grid cell, nothing run on iLab; tag `neurips-subtask-23a` |
+| 23b | One Slurm job for the whole grid on iLab (`FULL_GRID.md`, "On iLab: one job") | Done (2026-12-15): the single-allocation mode, resume, a stage with nobody present, quotas, what ran beside each cell, Slurm's files in the key search; dry run with a kill and a resume; no paid call, nothing run on iLab; tag `neurips-subtask-23b` |
 
 ### Subtask 1
 
@@ -5552,6 +5553,55 @@ cell.
   open: complete. Suites: AIOS 1,539 passed, 19 skipped; Cerebrum 2,304
   passed, 6 skipped, 5 expected failures. Records:
   `repo-artifacts/AIOS/s23a_grid_tooling`.
+
+### Subtask 23b
+
+**One Slurm job for the whole grid on iLab** (2026-12-14; `FULL_GRID.md`,
+"On iLab: one job"). The user measured iLab: one running job at a time
+(Slurm counts a node per job), up to 8 GPUs on one node; A4500s on ilab1
+and ilab2; disk by quota, while `df` shows 30 TB free. No Azure or
+Anthropic call, nothing run or submitted on iLab.
+- **The single-allocation mode** (`--where slurm --submit-allocation`,
+  and inside the job `--where allocation`): N GPUs of one type on one
+  node; the probe first, compared with the grid's; up to N cells at once,
+  each pinned to one GPU and still its own job. The per-cell mode stays.
+- **Resume**: a cell an ended allocation cut off runs again in the next,
+  counted neither as its interruption nor as a failure in a row.
+- **A stage with nobody present** (`--stage`, `--approve STAGE:DOLLARS`
+  in the script): unapproved paid cells passed over; at the ceiling or two
+  failures in a row the running cells finish and the job ends.
+- **The disk by quota** (`quota` in the site file), measured on the
+  grid's own folders before each start and every minute; sizes printed.
+- **What ran beside each cell** (`concurrency.json`); the ten `n6conc`
+  cells run alone.
+- **The key**: the allocation's script and Slurm's output files are
+  searched too.
+- A port taken between the look and the bind (eight jobs on one node) is
+  tried again on another.
+- **What the review found** (rule 6: a review, a verify pass and a third
+  on the errors they found; 6, 4 and 0 errors, with one money-relevant
+  imprecision at the end; all fixed with a test that failed first). What
+  would have cost something: a cell run again inside one allocation was
+  taken for ended, set aside while it ran and the driver crashed, killing
+  the cells beside it; cells a `scancel` cut off counted as failures in
+  a row; `--rerun` and `--accept-lost` never reached the job; a cell had
+  no time limit with nobody present; the documented commands shipped the
+  stores; a `time_factor` under 1 would cut paid cells after they spent.
+  The fixes also refuse a results folder under no quota path, and take a
+  port only when its server's log says it listens there.
+- **The mutation run**, once, on the final code: 138 sampled mutants of
+  the new code; 98 killed, 40 not. Of those, 16 that a cell's fate,
+  money, the record or the key search rests on were pinned with new
+  tests; the rest are messages, bounds, timeouts and calls only a real
+  server answers.
+- **Dry run** (the stub, two users a cell): all 170 cells and a second
+  launch that ran nothing; eight per-cell Slurm jobs, four at once; then
+  one allocation of eight GPUs for sixteen cells, killed outright with
+  four complete and submitted again: the second job named the eight cut
+  off, ran them, and all sixteen gave what they gave alone, the `n6conc`
+  cell with nothing beside it. No request left the machine. Suites: AIOS
+  1,589 passed, 19 skipped; Cerebrum 2,306 passed, 6 skipped, 5 expected
+  failures. Records: `repo-artifacts/AIOS/s23b_ilab_allocation`.
 
 ## Notes for the paper
 
