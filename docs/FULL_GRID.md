@@ -1000,8 +1000,8 @@ only when `squeue --me` shows the last gone.
    *Send back* the log and the probe's folder without its stores:
    ```bash
    cd ../Cerebrum/results/grid_check
-   tar czf ~/step1.tgz allocations/slurm-*.out \
-       allocations/*/probe --exclude stores.tar.gz
+   tar czf ~/step1.tgz --exclude stores.tar.gz \
+       allocations/slurm-*.out allocations/*/probe
    ```
 2. *One free cell*: Qwen, in-house, 3 users.
    ```bash
@@ -1013,8 +1013,8 @@ only when `squeue --me` shows the last gone.
    then `v2_qwen_inhouse_kernel_h2: ... MB; the quota under ...: ... of
    25.000 GB used, room for about ... more cells` and `1 of 1 cells
    complete`. On the laptop it took about 6 minutes.
-   *Send back*: `tar czf ~/step2.tgz allocations/slurm-*.out cells
-   --exclude stores.tar.gz` from the same folder.
+   *Send back*: `tar czf ~/step2.tgz --exclude stores.tar.gz
+   allocations/slurm-*.out cells` from the same folder.
 3. *Eight free cells at once*, one per GPU, in a folder of their own:
    ```bash
    .venv/bin/python scripts/run_grid.py --role check --prefix i3 \
@@ -1030,8 +1030,8 @@ only when `squeue --me` shows the last gone.
    eight sizes and `8 of 8 cells complete`. Each cell's `cell.json` names
    one A4500 in `hardware.gpus`, a different one per cell, and its
    `concurrency.json` says 7 cells ran beside it.
-   *Send back* `tar czf ~/step3.tgz allocations/slurm-*.out cells
-   --exclude stores.tar.gz` from `results/grid_check8`.
+   *Send back* `tar czf ~/step3.tgz --exclude stores.tar.gz
+   allocations/slurm-*.out cells` from `results/grid_check8`.
 
 **What only a real job there can show**: whether Slurm's
 `CUDA_VISIBLE_DEVICES` and nvidia-smi agree on the allocation's GPUs (the

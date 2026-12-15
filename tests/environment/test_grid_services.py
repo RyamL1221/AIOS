@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -295,8 +296,10 @@ def test_the_databases_password_is_in_no_command(tmp_path, monkeypatch,
             if file.exists():
                 seen["file"] = (file.read_text(),
                                 file.stat().st_mode & 0o777)
+            return SimpleNamespace(poll=lambda: None)
 
     monkeypatch.setattr(services, "wait_for", lambda *a: None)
+    monkeypatch.setattr(services, "PORT_SETTLE", 0)
     found = services.start_neo4j(Recorder(), tmp_path, tmp_path, how)
     password, port = found["NEO4J_PASSWORD"], found["NEO4J_URI"][-5:]
     assert len(password) == 32 and password not in " ".join(seen["command"])
