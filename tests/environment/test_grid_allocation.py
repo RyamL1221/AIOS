@@ -669,8 +669,13 @@ def test_what_ran_beside_a_cell_from_the_timeline(alloc):
 
 
 def test_every_cells_end_is_in_the_timeline(alloc):
-    make, launcher = alloc([cell("a"), cell("b")])
-    run_grid.allocate(make, launcher)
+    """Failed ones too: their span is not the time until it was asked."""
+    os.environ["ENDS"] = json.dumps({"b": {"end": "failed", "why": ["x"]}})
+    try:
+        make, launcher = alloc([cell("a"), cell("b")])
+        run_grid.allocate(make, launcher)
+    finally:
+        del os.environ["ENDS"]
     rows = [json.loads(line) for line in
             (alloc.root / "timeline.jsonl").read_text().splitlines()]
     for name in ("a", "b"):
