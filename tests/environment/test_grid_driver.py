@@ -309,11 +309,17 @@ def test_a_launch_names_one_driver_over_all_its_passes(monkeypatch,
     for name in ("check_role", "preflight", "handle_signals"):
         monkeypatch.setattr(run_grid, name, lambda *a: None)
     monkeypatch.setattr(run_grid, "FOLLOW_SECONDS", 0)
+    # The example's quota path is a placeholder: one that is there.
+    site = tmp_path / "site.json"
+    example = json.loads((ROOT / "scripts/grid_site.example.json"
+                          ).read_text())
+    site.write_text(json.dumps({**example, "quota": [
+        {"path": str(tmp_path), "budget_bytes": 10 ** 9}]}))
     assert run_grid.main([
         "--role", "check", "--only", "v2_qwen_inhouse_kernel_h2",
         "--prefix", "p", "--root", str(tmp_path), "--where", "slurm",
         "--follow", "--site",
-        str(ROOT / "scripts/grid_site.example.json")]) == run_grid.DONE
+        str(site)]) == run_grid.DONE
     assert made == ["c0"] * 3
 
 

@@ -186,6 +186,7 @@ class Processes:
 
 # Tries of a service whose port was taken between the look and the bind.
 TRIES = 3
+PORT_SETTLE = 1.0
 
 
 def on_a_free_port(processes: Processes, start, ready, what: str,
@@ -197,6 +198,10 @@ def on_a_free_port(processes: Processes, start, ready, what: str,
         process, found = start(free_port(), "w" if attempt == 0 else "a")
         try:
             wait_for(lambda: ready(found), process, what, log, seconds)
+            # Another's server can answer on the port while ours dies.
+            time.sleep(PORT_SETTLE)
+            if process.poll() is not None:
+                raise ServiceError(f"{what} died: see {log.name}")
             return found
         except ServiceError as e:
             processes.stop(process)
@@ -392,9 +397,10 @@ def _run(*command: str) -> str:
         return ""
 
 
-def gpus(output=_run) -> List[Dict[str, str]]:
+def gpus(output=_run, every: bool = False) -> List[Dict[str, str]]:
     """The job's GPUs. ``nvidia-smi`` may list the node's others too:
-    those ``CUDA_VISIBLE_DEVICES`` leaves out are dropped."""
+    those ``CUDA_VISIBLE_DEVICES`` leaves out are dropped, unless
+    ``every``."""
     names = ("index", "uuid", "name", "driver_version", "memory.total",
              "memory.used")
     rows = [dict(zip(names, (f.strip() for f in line.split(","))))
@@ -402,7 +408,7 @@ def gpus(output=_run) -> List[Dict[str, str]]:
                 "nvidia-smi", "--query-gpu=" + ",".join(names),
                 "--format=csv,noheader").splitlines() if "," in line]
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if visible is not None:
+    if visible is not None and not every:
         mine = [v.strip() for v in visible.split(",")]
         rows = [r for r in rows if r["index"] in mine
                 or any(v and r["uuid"].startswith(v) for v in mine)]

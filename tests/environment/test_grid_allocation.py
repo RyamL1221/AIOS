@@ -392,7 +392,8 @@ def test_the_gpus_of_the_allocation(monkeypatch):
 
 def submit_dry(tmp_path, *only):
     site = tmp_path / "site.json"
-    site.write_text(json.dumps(SITE))
+    site.write_text(json.dumps({**SITE, "quota": [
+        {"path": str(tmp_path), "budget_bytes": 10 ** 9}]}))
     return subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "run_grid.py"), "--role",
          "dry_run", "--prefix", "i1", "--users", "3", "--where", "slurm",
@@ -419,3 +420,152 @@ def test_a_submission_checks_its_cells_before_it_writes(tmp_path):
     last = script.read_text().rstrip().splitlines()[-1]
     assert "--only v2_qwen_inhouse_kernel_h2 --users 3" in last
     assert "--role dry_run" in last and "--where allocation" in last
+
+
+# -- the review's findings ----------------------------------------------------
+
+def test_a_cell_run_again_in_the_same_allocation_is_its_new_job(
+        alloc, monkeypatch):
+    """Its folder is the old one's: the old job's end is not the new
+    one's."""
+    marker = alloc.root.parent / "once"
+    monkeypatch.setenv("ENDS", json.dumps({}))
+    script = run_grid.JOB
+    script.write_text(script.read_text().replace(
+        "how = json.loads", f"""once = {str(marker)!r}
+how = {{"end": "lost"}} if name == "a" and not os.path.exists(once) \\
+    else None
+if how is not None:
+    open(once, "w").close()
+how = how if how is not None else json.loads""", 1))
+    plan = [cell("a"), cell("b"), cell("c")]
+    make, launcher = alloc(plan)
+    assert run_grid.allocate(make, launcher) == run_grid.DONE
+    grid = look(make)
+    assert all(grid.state(cell(n)) == "complete" for n in "abc")
+
+
+def test_no_free_gpu_is_said_not_raised(alloc):
+    make, launcher = alloc([cell("a")], gpus=("0",))
+    launcher.children[alloc.root / "x"] = (SimpleNamespace(
+        poll=lambda: None), "0")
+    with pytest.raises(run_grid.Stop, match="no free GPU"):
+        launcher.start(alloc.root / "y", cell("y"))
+
+
+def test_cells_cut_off_by_scancel_are_no_failures_in_a_row(alloc):
+    """A cancelled allocation's jobs write interrupted.json: they are
+    still the allocation's ending, not the cells'."""
+    plan = [cell(n) for n in "abcdefgh"]
+    make, launcher = alloc(plan, only=["a"])
+    run_grid.allocate(make, launcher)
+    for name in "bcdef":
+        lost_in(alloc.root, name, "A1")
+        (alloc.root / "cells" / name / "interrupted.json").write_text(
+            json.dumps({"why": "SIGTERM", "at": "2999-01-01T00:00:00"}))
+    os.environ["ENDS"] = json.dumps({"g": {"end": "failed",
+                                           "why": ["x"]}})
+    try:
+        make, launcher = alloc(plan, allocation="A2")
+        assert run_grid.allocate(make, launcher) == run_grid.STOPPED
+    finally:
+        del os.environ["ENDS"]
+    grid = look(make)
+    assert grid.in_a_row() == 0
+    assert all(grid.state(cell(n)) == "complete" for n in "bcdefh")
+
+
+def test_a_cell_past_its_time_is_stopped(alloc, monkeypatch):
+    """Nobody is there: a hung cell would hold its GPU, and an alone
+    one the whole stage."""
+    monkeypatch.setattr(run_grid, "CELL_HOURS", 0.0)
+    monkeypatch.setattr(run_grid, "START_HOURS", 1.0 / 3600)
+    os.environ["ENDS"] = json.dumps({"a": {"sleep": 60}})
+    try:
+        make, launcher = alloc([cell("a"), cell("b")])
+        started = time.monotonic()
+        run_grid.allocate(make, launcher)
+    finally:
+        del os.environ["ENDS"]
+    assert time.monotonic() - started < 30
+    grid = look(make)
+    assert "interrupted" in grid.state(cell("a"))
+    assert grid.state(cell("b")) == "complete"
+
+
+def test_passed_over_cells_are_said_once(alloc, capsys):
+    plan = [cell("a"), cell("p", paid=True), cell("b")]
+    os.environ["ENDS"] = json.dumps({"a": {"sleep": 1.0}})
+    try:
+        make, launcher = alloc(plan, stage="v1")
+        run_grid.allocate(make, launcher)
+    finally:
+        del os.environ["ENDS"]
+    assert capsys.readouterr().out.count("not run: p") == 1
+
+
+def test_inside_an_allocation_only_the_scripts_yes_counts(
+        tmp_path, monkeypatch):
+    """--export=NONE loads the login profile: a yes in ~/.bashrc is no yes
+    given at submission."""
+    monkeypatch.setenv("GRID_SPEND_APPROVED", "v1:900")
+    args = SimpleNamespace(where="allocation", approve=["core:10"])
+    assert run_grid.given_approvals(args) == {"core": 10.0}
+    args = SimpleNamespace(where="local", approve=["core:10"])
+    assert run_grid.given_approvals(args) == {"v1": 900.0, "core": 10.0}
+
+
+def test_a_submission_needs_a_stage_and_hands_on_the_users_word(tmp_path):
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps(SITE))
+    args = SimpleNamespace(
+        role="grid", prefix="g1", stage=None, approve=[], only=None,
+        users=None, free_only=False, probe=False, no_submit=True,
+        rerun=["v1_qwen_inhouse_kernel_h0"],
+        accept_lost=["v1_qwen_inhouse_kernel_h0:3"], site=site)
+    with pytest.raises(run_grid.Stop, match="--stage"):
+        run_grid.submit_allocation(tmp_path / "g", args,
+                                   run_grid.load_site(site))
+    args.stage = "v1"
+    run_grid.submit_allocation(tmp_path / "g", args,
+                               run_grid.load_site(site))
+    (script,) = (tmp_path / "g" / "allocations").glob("job-*.sh")
+    last = script.read_text().rstrip().splitlines()[-1]
+    assert "--rerun v1_qwen_inhouse_kernel_h0" in last
+    assert "--accept-lost v1_qwen_inhouse_kernel_h0:3" in last
+
+
+def test_the_per_cell_mode_takes_a_site_without_a_time_limit(tmp_path):
+    folder = tmp_path / "c"
+    folder.mkdir()
+    path = run_grid.Slurm(SITE, submit=False).script(folder, cell("a"))
+    assert "--time" not in path.read_text()
+
+
+def test_a_quota_path_that_is_not_there_is_refused(tmp_path):
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps({**SITE, "quota": [
+        {"path": str(tmp_path / "NETID"), "budget_bytes": 10}]}))
+    with pytest.raises(run_grid.Stop, match="NETID.*not there"):
+        run_grid.load_site(site, check_paths=True)
+
+
+def test_gpus_nvidia_smi_lists_but_slurm_does_not_name_are_refused(
+        monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    listed = [{"index": "4", "uuid": "GPU-e"}, {"index": "5", "uuid": "GPU-f"}]
+    with pytest.raises(run_grid.Stop, match="cannot tell"):
+        run_grid.allocation_gpus(lambda: [], raw=lambda: listed)
+
+
+def test_the_send_back_commands_leave_the_stores_out(tmp_path):
+    """GNU tar takes --exclude only before what it archives."""
+    text = (ROOT / "docs" / "FULL_GRID.md").read_text()
+    section = text[text.index("### On iLab: one job"):]
+    section = section[:section.index("### What the pre-registration")]
+    flat = " ".join(section.replace("\\\n", " ").split())
+    commands = [part.split("`")[0].split(" from ")[0]
+                for part in flat.split("tar czf")[1:]]
+    assert len(commands) == 3
+    for line in commands:
+        assert line.index("--exclude") < line.index("allocations/")
