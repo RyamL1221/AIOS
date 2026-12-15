@@ -112,7 +112,7 @@ for path in sorted(out.glob("grid_slurm/cells/*/results_*.json")):
         print(f"{path.parent.name}: not compared (a shared Neo4j)")
         continue
     # The stub repeats a block's lines, the time of writing in them.
-    a, b = ([re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "WHEN", json.dumps([
+    a, b = ([re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+|\[\d{12}\]", "WHEN", json.dumps([
                 t["trial_index"], t.get("assistant_response"),
                 [p.get("observed") for p in t.get("probe_results") or ()]]))
              for t in json.loads(p.read_text())["conditions"][0]["trials"]]
@@ -200,7 +200,7 @@ for mark in cells:
     alone = out / "grid" / "cells" / folder.name / path.name
     if not alone.exists() or "_graphiti_" in folder.name:
         continue
-    a, b = ([re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "WHEN", json.dumps([
+    a, b = ([re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+|\[\d{12}\]", "WHEN", json.dumps([
                 t["trial_index"], t.get("assistant_response"),
                 [p.get("observed") for p in t.get("probe_results") or ()]]))
              for t in json.loads(p.read_text())["conditions"][0]["trials"]]
