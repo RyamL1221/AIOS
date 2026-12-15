@@ -641,3 +641,157 @@ def test_a_time_factor_under_one_is_refused(tmp_path, factor):
     site.write_text(json.dumps({**SITE, "time_factor": factor}))
     with pytest.raises(run_grid.Stop, match="time_factor"):
         run_grid.load_site(site)
+
+
+# -- what the mutation run left open ------------------------------------------
+
+def test_what_ran_beside_a_cell_from_the_timeline(alloc):
+    """b overlapped a for 2 s of its 10; c came after a; d ran beside
+    both; the probe is no cell."""
+    make, launcher = alloc([cell("a")])
+    grid = make()
+    grid.root.mkdir(parents=True)
+    rows = [("A", "a", 100, 110), ("B", "b", 108, 120), ("C", "c", 110, 115),
+            ("D", "d", 90, 130), ("P", "probe", 100, 130)]
+    with open(grid.root / "timeline.jsonl", "w") as handle:
+        for run_id, name, start, end in rows:
+            handle.write(json.dumps({"run_id": run_id, "cell": name,
+                                     "start": start}) + "\n")
+            handle.write(json.dumps({"run_id": run_id, "end": end,
+                                     "cell": name}) + "\n")
+    folder = grid.root / "f"
+    folder.mkdir()
+    (folder / "job.json").write_text(json.dumps({"run_id": "A"}))
+    grid.note_concurrency(cell("a"), folder)
+    found = json.loads((folder / "concurrency.json").read_text())
+    assert found["beside"] == ["b", "d"] and found["beside_max"] == 2
+    assert found["seconds"] == 10.0
+
+
+def test_every_cells_end_is_in_the_timeline(alloc):
+    make, launcher = alloc([cell("a"), cell("b")])
+    run_grid.allocate(make, launcher)
+    rows = [json.loads(line) for line in
+            (alloc.root / "timeline.jsonl").read_text().splitlines()]
+    for name in ("a", "b"):
+        assert [r for r in rows if r["cell"] == name and "end" in r]
+
+
+def test_a_rerun_cut_off_by_the_allocation_runs_again_by_itself(alloc):
+    """It was set aside and given a word; the allocation ended under it:
+    the word is not used up by nothing."""
+    plan = [cell("a"), cell("b")]
+    make, launcher = alloc(plan, only=["a"])
+    run_grid.allocate(make, launcher)
+    lost_in(alloc.root, "b", "A1")
+    note = alloc.root / "aside" / "b.json"
+    note.parent.mkdir(exist_ok=True)
+    note.write_text(json.dumps({"why": ["x"]}))
+    make, launcher = alloc(plan, allocation="A2")
+    assert run_grid.allocate(make, launcher) == run_grid.DONE
+
+
+def test_after_a_drain_the_finished_cells_are_taken_in(alloc):
+    plan = [cell(n, paid=True) for n in "ab"]
+    os.environ["ENDS"] = json.dumps({
+        "a": {"end": "failed", "why": ["stopped at the ceiling"],
+              "ceiling": True, "sleep": 0.1}, "b": {"sleep": 1.0}})
+    try:
+        make, launcher = alloc(plan, approved={"v1": 0.8})
+        run_grid.allocate(make, launcher)
+    finally:
+        del os.environ["ENDS"]
+    assert (alloc.root / "cells/b/concurrency.json").exists()
+
+
+def test_a_key_left_by_the_last_job_stops_the_next_at_its_start(alloc):
+    key = "-".join(["not", "a", "key"] * 2)
+    make, launcher = alloc([cell("a")])
+    (alloc.root / "allocations").mkdir(parents=True)
+    (alloc.root / "allocations" / "slurm-6.out").write_text(key)
+    real = make
+
+    def keyed():
+        grid = real()
+        grid.secrets = [key]
+        return grid
+
+    with pytest.raises(run_grid.Stop, match="slurm-6.out"):
+        run_grid.allocate(keyed, launcher)
+    assert not (alloc.root / "cells").exists()
+
+
+def test_the_quota_is_watched_while_cells_run(alloc, tmp_path, monkeypatch):
+    """A cell that writes more than its kind did before."""
+    monkeypatch.setattr(run_grid, "QUOTA_SECONDS", 0.0)
+    script = run_grid.JOB
+    script.write_text(script.read_text().replace(
+        "time.sleep(how.pop", "open(folder + '/big', 'wb').write("
+        "bytes(how.pop('grow', 0)))\ntime.sleep(how.pop", 1))
+    os.environ["ENDS"] = json.dumps({"a": {"grow": 5_000_000,
+                                           "sleep": 5}})
+    try:
+        make, launcher = alloc([cell("a")], site={
+            "quota": [{"path": str(tmp_path),
+                       "budget_bytes": 2_000_000}],
+            "cell_bytes_guess": 1000})
+        with pytest.raises(run_grid.Stop, match="over its"):
+            run_grid.allocate(make, launcher)
+    finally:
+        del os.environ["ENDS"]
+
+
+def test_a_killed_jobs_children_are_ended(alloc):
+    """A job killed outright (past its time, out of memory) leaves its
+    harness: it would go on spending."""
+    script = run_grid.JOB
+    child = alloc.root.parent / "child"
+    script.write_text(
+        "import json, os, signal, subprocess, sys\n"
+        "p = subprocess.Popen(['bash', '-c', 'sleep 60; : run_evaluation'],"
+        " start_new_session=True)\n"
+        f"open({str(child)!r}, 'w').write(str(p.pid))\n"
+        "open(sys.argv[1] + '/pids.json', 'w').write(json.dumps([p.pid]))\n"
+        "if 'probe' not in sys.argv[1]:\n"
+        "    os.kill(os.getpid(), signal.SIGKILL)\n" + script.read_text())
+    make, launcher = alloc([cell("a")])
+    run_grid.allocate(make, launcher)
+    pid = int(child.read_text())
+    assert not run_grid._is_ours(pid)
+
+
+def test_one_allocation_at_a_time_and_its_failures(tmp_path, monkeypatch):
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps(SITE))
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    root = tmp_path / "g"
+    for name, text in (("squeue", f"echo {run_grid.allocation_name(root)}"),
+                       ("sbatch", "echo refused >&2; exit 1")):
+        (tools / name).write_text(f"#!/bin/bash\n{text}\n")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    args = SimpleNamespace(
+        role="check", prefix="p", stage=None, approve=[], only=None,
+        users=None, free_only=False, probe=True, no_submit=False,
+        rerun=None, accept_lost=None, site=site)
+    with pytest.raises(run_grid.Stop, match="one at a time"):
+        run_grid.submit_allocation(root, args, run_grid.load_site(site))
+    (tools / "squeue").write_text("#!/bin/bash\n")
+    with pytest.raises(run_grid.Stop, match="sbatch: refused"):
+        run_grid.submit_allocation(root, args, run_grid.load_site(site))
+    (script,) = (root / "allocations").glob("job-*.sh")
+    assert "--probe" in script.read_text().splitlines()[-1]
+
+
+def test_a_ports_claim_is_read_from_this_try_on(tmp_path):
+    import grid_services
+
+    log = tmp_path / "x.log"
+    log.write_text("Listening on 127.0.0.1:5000\n")
+    since = log.stat().st_size
+    assert not grid_services.owns(log, 5000, since)
+    with open(log, "a") as handle:
+        handle.write("Listening on 127.0.0.1:5001\n")
+    assert grid_services.owns(log, 5001, since)
+    assert not grid_services.owns(tmp_path / "gone.log", 5001, 0)
