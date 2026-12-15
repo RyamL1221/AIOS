@@ -178,6 +178,9 @@ def load_site(path: Path, check_paths: bool = False) -> dict:
     if not all(re.fullmatch(r"[\x21-\x7e]+", str(x))
                for x in site["slurm"].get("extra", ())):
         raise Stop(f"{path}: slurm.extra holds one option each", REFUSED)
+    if site.get("time_factor", 1.0) < 1:
+        raise Stop(f"{path}: time_factor is how many times the laptop's "
+                   "hours a cell may take, 1 or more", REFUSED)
     slurm = site["slurm"]
     if "gpus" in slurm and not 1 <= slurm["gpus"] <= 8:
         raise Stop(f"{path}: slurm.gpus is 1 to 8, one node's", REFUSED)

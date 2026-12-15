@@ -631,3 +631,13 @@ def test_results_under_no_quota_are_refused(tmp_path):
         run_grid.check_quota_root(tmp_path / "home" / "grid", site)
     run_grid.check_quota_root(tmp_path / "users" / "grid", site)
     run_grid.check_quota_root(tmp_path / "x", {**SITE, "quota": []})
+
+
+@pytest.mark.parametrize("factor", [0, -1, 0.3, 0.99])
+def test_a_time_factor_under_one_is_refused(tmp_path, factor):
+    """0.3, meant as "30% slower", would cut every paid cell after it
+    spent."""
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps({**SITE, "time_factor": factor}))
+    with pytest.raises(run_grid.Stop, match="time_factor"):
+        run_grid.load_site(site)
