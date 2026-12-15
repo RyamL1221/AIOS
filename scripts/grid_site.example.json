@@ -1,22 +1,27 @@
 {
-  "_": "A site for run_grid.py --where slurm (docs/FULL_GRID.md, 'On iLab'). Copy it out of the checkout and fill it in; the values here are guesses, not iLab's. No key belongs here: env_file is the path of a file with AZURE_API_KEY, AZURE_API_BASE and AZURE_API_VERSION that only you can read (chmod 600).",
+  "_": "A site for run_grid.py (docs/FULL_GRID.md, 'On iLab: one job'). Copy it out of the checkout and fill in NETID and the paths. No key belongs here: env_file is the path of a file with AZURE_API_KEY, AZURE_API_BASE and AZURE_API_VERSION that only you can read (chmod 600). quota: each filesystem's budget for the grid's own folders, in bytes. slurm.gpus and gpu_type are the one allocation's (--submit-allocation); gres, max_jobs and max_paid_jobs the per-cell jobs' (max_paid_jobs also caps paid cells inside an allocation). max_hours null: no time limit asked.",
   "ollama": {
     "binary": "~/ollama-0.40.16/bin/ollama",
-    "models": "~/ollama-models"
+    "models": "/common/users/NETID/ollama-models"
   },
   "neo4j": {
-    "singularity": "~/neo4j-5.26.33-community.sif"
+    "singularity": "/common/users/NETID/neo4j-5.26.33-community.sif"
   },
   "env_file": "~/grid.env",
   "scratch": "/tmp",
+  "quota": [
+    {"path": "/common/users/NETID", "budget_bytes": 25000000000}
+  ],
   "slurm": {
-    "partition": "FILL-IN",
-    "gres": "gpu:1",
-    "cpus": 4,
-    "mem_gb": 32,
-    "max_hours": 12,
-    "max_jobs": 2,
-    "max_paid_jobs": 1,
+    "partition": "unlimited",
+    "gres": "gpu:a4500:1",
+    "gpu_type": "a4500",
+    "gpus": 8,
+    "cpus": 32,
+    "mem_gb": 192,
+    "max_hours": null,
+    "max_jobs": 1,
+    "max_paid_jobs": 4,
     "extra": []
   }
 }

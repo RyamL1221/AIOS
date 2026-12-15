@@ -16,7 +16,10 @@
 # model server's log are not checked here (a container has neither), and
 # every job uses the one stub server and the one Neo4j: the local check
 # cell starts its own. ONLY="name ..." runs some cells, SLURM_ONLY others
-# through the stand-ins.
+# through the stand-ins. Last, the single-allocation mode (Subtask 23b):
+# one job of eight GPUs runs ALLOC_ONLY's cells, eight at once; it is
+# killed outright once some are complete, as a lost node would end it,
+# and submitted again, which finishes the rest.
 # Output in $CI_OUT (default ci-out/grid_dry_run).
 set -euo pipefail
 AIOS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -119,6 +122,96 @@ for path in sorted(out.glob("grid_slurm/cells/*/results_*.json")):
 sys.exit(bool(bad))
 SAME
     [ -z "$(ls -A /tmp/grid)" ] || { echo "scratch is not empty"; status=1; }
+fi
+
+echo "=== one allocation, eight cells at once"
+cat > "$OUT/alloc_site.json" <<SITE
+{"ollama": {}, "neo4j": {}, "env_file": "/nowhere", "scratch": "/tmp/grid",
+ "quota": [{"path": "$OUT", "budget_bytes": 20000000000}],
+ "slurm": {"gres": "gpu:1", "gpu_type": "stub", "gpus": 8,
+           "max_hours": null, "max_jobs": 1, "max_paid_jobs": 8}}
+SITE
+only=()
+for name in ${ALLOC_ONLY-v1_qwen_inhouse_kernel_h0 v1_qwen_inhouse_kernel_h1 \
+        v1_qwen_inhouse_kernel_h2 v1_qwen_inhouse_replicated_h0 \
+        v1_qwen_inhouse_native_h0 v1_qwen_mem0_kernel_h0 \
+        v1_qwen_mem0_replicated_h2 v1_qwen_amem_kernel_h0 \
+        v2_qwen_inhouse_kernel_h0 v2_qwen_inhouse_kernel_h2 \
+        v2_qwen_inhouse_replicated_h2 v2_qwen_inhouse_native_h2 \
+        v2_qwen_mem0_kernel_h0 v2_qwen_amem_replicated_h0 \
+        v2_qwen_inhouse_kernel_no_memory stress_qwen_inhouse_kernel_n6conc}
+do
+    only+=(--only "$name")
+done
+alloc() {
+    "$AIOS/.venv/bin/python" scripts/run_grid.py --role dry_run \
+        --prefix "$1" --users 2 --root "$OUT/grid_alloc" --where slurm \
+        --site "$OUT/alloc_site.json" --submit-allocation "${only[@]}" \
+        | grep -E '^[0-9-]+ [0-9:]+ '
+}
+ended() {  # until no allocation of the stand-in runs
+    while bash "$AIOS/tests/ci/slurm/squeue" | grep -q .; do sleep 2; done
+}
+complete() { ls "$OUT"/grid_alloc/cells/*/cell.json 2>/dev/null | wc -l; }
+if [ "${#only[@]}" -gt 0 ]; then
+    alloc a1
+    # A quarter of the cells, then the kill.
+    until [ "$(complete)" -ge $(( (${#only[@]} + 7) / 8 )) ]; do
+        if ! bash "$AIOS/tests/ci/slurm/squeue" | grep -q .; then
+            echo "=== the allocation ended first:"
+            tail -20 "$OUT"/grid_alloc/allocations/slurm-*.out
+            exit 1
+        fi
+        sleep 2
+    done
+    echo "=== $(complete) cells complete: the allocation is killed outright"
+    pkill -9 -f "$OUT/grid_alloc" || true
+    pkill -9 -f "runtime.launch:app" || true
+    sleep 3
+    alloc a2
+    ended
+    for log in "$OUT"/grid_alloc/allocations/slurm-*.out; do
+        echo "--- ${log##*/}"
+        grep -E '^[0-9-]+ [0-9:]+ ' "$log" | cut -c21- \
+            | grep -v "^start \|MB;" | uniq
+    done
+    "$AIOS/.venv/bin/python" - "$OUT" <<'SAME' || status=1
+import json, re, sys
+from pathlib import Path
+out, bad = Path(sys.argv[1]), 0
+root = out / "grid_alloc"
+cells = sorted(root.glob("cells/*/cell.json"))
+asides = {}
+for why in root.glob("set_aside/*/why.json"):
+    asides.setdefault(json.loads(why.read_text())[0], []).append(
+        why.parent.name)
+print(f"{len(cells)} cells complete; set aside or moved away:",
+      {k: len(v) for k, v in asides.items()} or "none")
+bad += set(asides) - {"the allocation ended"} != set()
+most = 0
+for mark in cells:
+    folder = mark.parent
+    beside = json.loads((folder / "concurrency.json").read_text())
+    most = max(most, beside["beside_max"] + 1)
+    if folder.name.endswith("n6conc") and beside["beside_max"]:
+        print(f"{folder.name} ran beside {beside['beside']}")
+        bad += 1
+    path, = folder.glob("results_*.json")
+    alone = out / "grid" / "cells" / folder.name / path.name
+    if not alone.exists() or "_graphiti_" in folder.name:
+        continue
+    a, b = ([re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "WHEN", json.dumps([
+                t["trial_index"], t.get("assistant_response"),
+                [p.get("observed") for p in t.get("probe_results") or ()]]))
+             for t in json.loads(p.read_text())["conditions"][0]["trials"]]
+            for p in (path, alone))
+    bad += a != b
+    if a != b:
+        print(f"{folder.name}: DIFFERS from the cell run alone")
+print(f"at most {most} cells at once; each as it ran alone: "
+      + ("no" if bad else "yes"))
+sys.exit(bool(bad))
+SAME
 fi
 if [ -s "$OUT/guard.jsonl" ]; then
     echo "=== requests would have left the machine:"

@@ -93,6 +93,12 @@ CELL_CEILING = 2.0
 # The same for a Slurm job's time, with half an hour for its start.
 CELL_HOURS, START_HOURS = 2.0, 0.5
 FOLLOW_SECONDS = 60.0
+# Inside an allocation: how often the driver looks at its jobs, and at the
+# disk while they write.
+WAIT_SECONDS = 5.0
+QUOTA_SECONDS = 60.0
+# A cell's folder before any has finished (bytes); the site may say.
+CELL_BYTES_GUESS = 1_000_000_000
 
 LOCAL_SITE = {
     "ollama": {"binary": "ollama", "models": "~/.ollama/models"},
@@ -102,18 +108,23 @@ LOCAL_SITE = {
 DRY_SITE = {**LOCAL_SITE, "ollama": {"url": "http://localhost:11434"},
             "neo4j": {"given": True}}
 SLURM_KEYS = {"partition": str, "account": str, "gres": str, "cpus": int,
-              "mem_gb": int, "max_hours": (int, float), "max_jobs": int,
-              "max_paid_jobs": int, "extra": list}
+              "mem_gb": int, "max_hours": (int, float, type(None)),
+              "max_jobs": int, "max_paid_jobs": int, "extra": list,
+              "gpus": int, "gpu_type": str}
 SITE_KEYS = {"ollama": dict, "neo4j": dict, "env_file": str,
-             "scratch": (str, type(None)), "slurm": dict}
+             "scratch": (str, type(None)), "slurm": dict, "quota": list,
+             "cell_bytes_guess": int}
 
 
 class Stop(Exception):
-    """End the run now: ``status`` and why."""
+    """End the run now: ``status`` and why. With ``drain``, inside an
+    allocation, the cells already running finish first: nothing about
+    them is known to be wrong."""
 
-    def __init__(self, why: str, status: int = STOPPED):
+    def __init__(self, why: str, status: int = STOPPED,
+                 drain: bool = False):
         super().__init__(why)
-        self.status = status
+        self.status, self.drain = status, drain
 
 
 def sha256(path: Path) -> str:
@@ -156,6 +167,22 @@ def load_site(path: Path) -> dict:
     if not all(re.fullmatch(r"[\x21-\x7e]+", str(x))
                for x in site["slurm"].get("extra", ())):
         raise Stop(f"{path}: slurm.extra holds one option each", REFUSED)
+    slurm = site["slurm"]
+    if "gpus" in slurm and not 1 <= slurm["gpus"] <= 8:
+        raise Stop(f"{path}: slurm.gpus is 1 to 8, one node's", REFUSED)
+    if "gpu_type" in slurm and not re.fullmatch(r"[A-Za-z0-9_]+",
+                                                 slurm["gpu_type"]):
+        raise Stop(f"{path}: slurm.gpu_type is a gres type, as a4500",
+                   REFUSED)
+    for entry in site.get("quota", ()):
+        if not (isinstance(entry, dict) and set(entry) == {
+                "path", "budget_bytes"} and isinstance(entry["path"], str)
+                and os.path.isabs(os.path.expanduser(entry["path"]))
+                and isinstance(entry["budget_bytes"], int)
+                and not isinstance(entry["budget_bytes"], bool)
+                and entry["budget_bytes"] > 0):
+            raise Stop(f"{path}: each quota is a full path and a "
+                       f"budget_bytes above 0, not {entry!r}", REFUSED)
     return site
 
 
@@ -191,19 +218,7 @@ class Local:
         write_at_once(folder / "submitted.json", {"pid": self.process.pid})
         self.process.wait()
         self.process = None
-        # A job that was killed outright stopped nothing, and what it
-        # started has sessions of its own: a harness would go on spending.
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            left = [p for p in _pids(folder) if _is_ours(p)]
-            for pid in left:
-                try:
-                    os.killpg(pid, sig)
-                except (ProcessLookupError, PermissionError):
-                    pass  # it ended meanwhile
-            for _ in range(100):
-                if not any(map(_is_ours, left)):
-                    break
-                time.sleep(0.1)
+        reap(folder)
 
     def running(self, folders: List[Path]) -> Set[Path]:
         """Those of ``folders`` whose job, or something it started, still
@@ -328,6 +343,182 @@ class Slurm:
         """Submitted jobs go on without the driver."""
 
 
+def reap(folder: Path) -> None:
+    """What a job that was killed outright left: it stopped nothing, and
+    what it started has sessions of its own; a harness would go on
+    spending."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        left = [p for p in _pids(folder) if _is_ours(p)]
+        for pid in left:
+            try:
+                os.killpg(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass  # it ended meanwhile
+        for _ in range(100):
+            if not any(map(_is_ours, left)):
+                break
+            time.sleep(0.1)
+
+
+class Allocation:
+    """Inside one Slurm allocation: up to one job per GPU at once, each a
+    child process pinned to its GPU by ``CUDA_VISIBLE_DEVICES``."""
+
+    name = "allocation"
+
+    def __init__(self, site: dict, gpus: List[str], allocation: str):
+        self.gpus, self.allocation = list(gpus), allocation
+        self.parallel = len(self.gpus)
+        self.paid_parallel = min(site.get("slurm", {}).get(
+            "max_paid_jobs", self.parallel), self.parallel)
+        self.children: Dict[Path, tuple] = {}
+        self.ended: Dict[Path, float] = {}
+
+    def gpu_of(self, folder: Path) -> Optional[str]:
+        return self.children[folder][1] if folder in self.children else None
+
+    def start(self, folder: Path, cell: dict) -> None:
+        busy = {gpu for folder_, (p, gpu) in self.children.items()
+                if p.poll() is None}
+        gpu = next(g for g in self.gpus if g not in busy)
+        with open(folder / "job.out", "w") as handle:
+            process = subprocess.Popen(
+                [str(PYTHON), str(JOB), str(folder)], cwd=AIOS,
+                stdout=handle, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, start_new_session=True,
+                env={**os.environ, "CUDA_VISIBLE_DEVICES": gpu})
+        self.children[folder] = (process, gpu)
+        write_at_once(folder / "submitted.json", {
+            "pid": process.pid, "gpu": gpu, "allocation": self.allocation})
+
+    def _poll(self) -> None:
+        for folder, (process, _) in self.children.items():
+            if folder not in self.ended and process.poll() is not None:
+                self.ended[folder] = time.time()
+                reap(folder)
+
+    def running(self, folders: List[Path]) -> Set[Path]:
+        self._poll()
+        return {f for f in folders if f in self.children
+                and f not in self.ended}
+
+    def wait(self, seconds: float) -> None:
+        """Until a job ends, or ``seconds``."""
+        before, deadline = len(self.ended), time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self._poll()
+            if len(self.ended) > before:
+                return
+            time.sleep(min(0.05, seconds))
+
+    def join(self, folder: Path) -> None:
+        while folder in self.children and folder not in self.ended:
+            self.wait(1.0)
+
+    def drain(self) -> None:
+        """Let every running job end by itself."""
+        for folder in list(self.children):
+            self.join(folder)
+
+    def stop(self) -> None:
+        """End every job in order: each stops what it started and packs
+        up."""
+        self._poll()
+        alive = [p for f, (p, _) in self.children.items()
+                 if f not in self.ended]
+        for process in alive:
+            process.send_signal(signal.SIGTERM)
+        deadline = time.monotonic() + 150
+        for process in alive:
+            try:
+                process.wait(max(1.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                process.kill()
+        self._poll()
+
+
+def allocation_gpus(rows=None) -> List[str]:
+    """The allocation's GPUs, one entry each for ``CUDA_VISIBLE_DEVICES``:
+    Slurm's numbers, or nvidia-smi's ids of the same GPUs. A job that
+    cannot tell which GPUs are its own runs none."""
+    from grid_services import gpus as listed
+
+    given = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if not given:
+        raise Stop("no GPU in this allocation (CUDA_VISIBLE_DEVICES is "
+                   "not set)", REFUSED)
+    entries = [g.strip() for g in given.split(",") if g.strip()]
+    found = (rows or listed)()
+    if not found:
+        return entries  # no nvidia-smi: a dry run
+    if len(found) != len(entries):
+        raise Stop(f"cannot tell the allocation's GPUs: Slurm gives "
+                   f"{given}, nvidia-smi lists {len(found)}", REFUSED)
+    return [row["uuid"] for row in found]
+
+
+def allocation_script(root: Path, site_path: Path, site: dict,
+                      argv: List[str]) -> Path:
+    """One job for a whole stage: N GPUs of one kind on one node, the
+    driver itself inside. No key and no variable of this shell in it."""
+    o = site["slurm"]
+    if "gpus" not in o or "gpu_type" not in o:
+        raise Stop("an allocation needs slurm.gpus and slurm.gpu_type in "
+                   "the site file", REFUSED)
+    if re.search(r"[\s%\\]", str(root)):
+        raise Stop(f"{root}: sbatch cannot name this output path", REFUSED)
+    folder = root / "allocations"
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [f"--job-name={allocation_name(root)}",
+             f"--output={folder}/slurm-%j.out", "--export=NONE",
+             "--no-requeue", "--nodes=1", "--ntasks=1",
+             f"--gres=gpu:{o['gpu_type']}:{o['gpus']}",
+             *(f"--{flag}={o[key]}" for key, flag in (
+                 ("partition", "partition"), ("account", "account"),
+                 ("cpus", "cpus-per-task")) if key in o),
+             *([f"--mem={o['mem_gb']}G"] if "mem_gb" in o else [])]
+    if o.get("max_hours"):
+        minutes = math.ceil(o["max_hours"] * 60)
+        lines += [f"--time={minutes // 60}:{minutes % 60:02d}:00",
+                  "--signal=B:TERM@180"]
+    lines += list(o.get("extra", ()))
+    command = [str(PYTHON), str(AIOS / "scripts" / "run_grid.py"),
+               "--where", "allocation", "--site", str(site_path),
+               "--root", str(root), *argv]
+    path = folder / f"job-{datetime.now():%Y%m%dT%H%M%S}.sh"
+    path.write_text(
+        "#!/bin/bash\n" + "".join(f"#SBATCH {x}\n" for x in lines)
+        + "umask 077\nexport HOME=\"${HOME:-$(getent passwd \"$(id -u)\""
+        " | cut -d: -f6)}\"\n"
+        f"cd {shlex.quote(str(AIOS))} || exit 1\n"
+        f"exec {' '.join(map(shlex.quote, command))}\n")
+    return path
+
+
+def allocation_name(root: Path) -> str:
+    return "grid-" + hashlib.sha256(str(root).encode()).hexdigest()[:8]
+
+
+def used_bytes(paths, under: Path) -> int:
+    """What the files under ``paths`` take on the filesystem of ``under``
+    (blocks, as a quota counts them); a path elsewhere counts nothing."""
+    under, total = Path(under).expanduser().resolve(), 0
+    for path in paths:
+        if path is None or not Path(path).exists():
+            continue
+        path = Path(path).resolve()
+        if path != under and under not in path.parents:
+            continue
+        for folder, _, files in os.walk(path):
+            for name in files:
+                try:
+                    total += os.lstat(os.path.join(folder, name)).st_blocks \
+                        * 512
+                except OSError:
+                    pass  # gone meanwhile
+    return total
+
+
 # -- one launch ---------------------------------------------------------------
 
 class Grid:
@@ -338,7 +529,10 @@ class Grid:
                  users: Optional[int] = None,
                  rerun: Optional[List[str]] = None, free_only: bool = False,
                  lost: Optional[List[str]] = None,
-                 driver: Optional[Dict[str, str]] = None):
+                 driver: Optional[Dict[str, str]] = None,
+                 stage: Optional[str] = None,
+                 only: Optional[List[str]] = None,
+                 secrets: Optional[List[str]] = None):
         self.root, self.role, self.prefix = Path(root), role, prefix
         self.plan, self.approved, self.site = plan, approved, site
         self.launcher = launcher
@@ -353,6 +547,12 @@ class Grid:
         # The code this launch began with, whatever is committed later.
         self.driver = driver or self.commits(DRIVER)
         self.frozen: Dict[str, Any] = {}
+        # What this launch runs: one stage of the plan, or some cells.
+        self.todo = [c for c in plan if (stage is None or c["stage"] == stage)
+                     and (only is None or c["name"] in only)]
+        self.allocation = getattr(launcher, "allocation", None)
+        # The key's values, to look for in what Slurm writes.
+        self.secrets = list(secrets or ())
 
     @staticmethod
     def commits(where) -> Dict[str, str]:
@@ -369,13 +569,29 @@ class Grid:
                "where": self.launcher.name,
                "plan": {c["name"]: c["sha256"] for c in self.plan}}
         if not path.exists():
-            probe = self.probe()
             write_at_once(path, {
-                **now, "commits": self.commits(CODE), "expected": {
-                    "kind": probe["hardware"]["kind"],
-                    "server": probe["server"],
-                    "runners": probe["runners"]}})
+                **now, "commits": self.commits(CODE),
+                "expected": expectation(self.probe())})
         self.frozen = json.loads(path.read_text())
+        if self.allocation:
+            # Every allocation probes first; its cells must meet the
+            # grid's machine.
+            found = expectation(self.probe())
+            wanted = self.frozen["expected"]
+            for key in ("kind", "server"):
+                if found[key] != wanted[key]:
+                    raise Stop(f"this allocation's {key} is {found[key]}, "
+                               f"the grid's {wanted[key]}", REFUSED)
+            for model, settings in found["runners"].items():
+                if not isinstance(settings, dict):
+                    continue  # a dry run's: not checked
+                keys = ("batch", "context")
+                if {k: settings.get(k) for k in keys} != {
+                        k: wanted["runners"].get(model, {}).get(k)
+                        for k in keys}:
+                    raise Stop(f"this allocation loads {model} with "
+                               f"{settings}, the grid with "
+                               f"{wanted['runners'].get(model)}", REFUSED)
         for key, value in now.items():
             if self.frozen[key] != value:
                 raise Stop(f"{path}: this folder was started with another "
@@ -398,7 +614,8 @@ class Grid:
     def probe(self, graph: bool = False) -> dict:
         """What the folder's machine is, from a job of its own; with
         ``graph`` it starts a database too, as when a cell needs one."""
-        folder = self.root / "probe"
+        folder = (self.root / "allocations" / self.allocation / "probe"
+                  if self.allocation else self.root / "probe")
         record = folder / "probe.json"
         if folder in self.launcher.running([folder]):
             raise Stop("the probe is queued or running: launch again when "
@@ -421,9 +638,11 @@ class Grid:
                     "mode": self.plan[0]["mode"]}
             self.launch(folder, cell, role="probe", expected={},
                         commits=self.commits(CODE))
+            if self.allocation:
+                self.launcher.join(folder)
         if not record.exists():
             self.ended_badly(folder)
-            if self.launcher.name == "local":
+            if self.launcher.name in ("local", "allocation"):
                 raise Stop(f"the probe ended without a verdict: see "
                            f"{folder}/job.out")
             raise Stop("the probe comes first: launch again when it has "
@@ -438,6 +657,108 @@ class Grid:
                 why = json.loads((folder / name).read_text())["why"]
                 self.move_away(folder, "probe", why)
                 raise Stop(f"the probe: {'; '.join(why)}", REFUSED)
+
+    # -- what ran beside a cell, and what it takes --------------------------
+
+    def timeline(self, run_id: str, cell: str, event: str,
+                 at: Optional[float] = None) -> None:
+        with open(self.root / "timeline.jsonl", "a") as handle:
+            handle.write(json.dumps({"run_id": run_id, "cell": cell,
+                                     event: at or time.time()}) + "\n")
+
+    def note_concurrency(self, cell: dict, folder: Path) -> None:
+        """How many cells ran beside this one: every other cell whose span
+        overlapped its own, and the most at one time (the driver's clock:
+        under Slurm per cell, a job's end is when the driver saw it)."""
+        job = json.loads((folder / "job.json").read_text())
+        spans: Dict[str, list] = {}
+        path = self.root / "timeline.jsonl"
+        for line in path.read_text().splitlines() if path.exists() else ():
+            row = json.loads(line)
+            span = spans.setdefault(row["run_id"], [row["cell"], None, None])
+            if "start" in row:
+                span[1] = row["start"]
+            if "end" in row:
+                span[2] = row["end"]
+        if job["run_id"] not in spans:
+            return
+        _, start, end = spans[job["run_id"]]
+        end = end or time.time()
+        others = [(s, e or time.time(), name)
+                  for run_id, (name, s, e) in spans.items()
+                  if run_id != job["run_id"] and name != "probe"
+                  and s is not None and s < end and (e is None or e > start)]
+        edges = sorted([(max(s, start), 1) for s, _, _ in others]
+                       + [(min(e, end), -1) for _, e, _ in others])
+        now = most = 0
+        for _, step in edges:
+            now += step
+            most = max(most, now)
+        submitted = folder / "submitted.json"
+        write_at_once(folder / "concurrency.json", {
+            "beside": sorted({name for _, _, name in others}),
+            "beside_max": most, "allocation": job.get("allocation"),
+            "gpu": (json.loads(submitted.read_text()).get("gpu")
+                    if submitted.exists() else None),
+            "seconds": round(end - start, 1)})
+
+    def disk(self) -> List[dict]:
+        """Each quota of the site: what the grid's own folders (and a
+        scratch directory on that filesystem) take of it."""
+        scratch = self.site.get("scratch")
+        places = [self.root, Path(os.path.expanduser(os.path.expandvars(
+            scratch))) if scratch else None]
+        return [{"path": q["path"], "budget": q["budget_bytes"],
+                 "used": used_bytes(places, Path(os.path.expanduser(
+                     q["path"])))} for q in self.site.get("quota", ())]
+
+    def cell_bytes(self) -> int:
+        """The largest finished cell's folder, or the site's guess."""
+        sizes = [used_bytes([path.parent], path.parent)
+                 for path in self.root.glob("cells/*/cell.json")]
+        return max(sizes) if sizes else self.site.get(
+            "cell_bytes_guess", CELL_BYTES_GUESS)
+
+    def over_quota(self, cells: int) -> Optional[str]:
+        """Why ``cells`` more of the largest size would not fit."""
+        size = self.cell_bytes()
+        for q in self.disk():
+            if q["used"] + cells * size > q["budget"]:
+                return (f"the quota under {q['path']}: the grid's folders "
+                        f"use {gb(q['used'])} of {gb(q['budget'])}, and "
+                        f"{cells} more cells of {size / 1e6:.1f} MB would "
+                        "pass it")
+        return None
+
+    def report_size(self, cell: dict, folder: Path) -> None:
+        size = used_bytes([folder], folder)
+        line = f"{cell['name']}: {size / 1e6:.1f} MB"
+        largest = self.cell_bytes()
+        for q in self.disk():
+            left = q["budget"] - q["used"]
+            line += (f"; the quota under {q['path']}: {gb(q['used'])} of"
+                     f" {gb(q['budget'])} used, room for about "
+                     f"{max(0, left // max(largest, 1))} more cells of "
+                     f"{largest / 1e6:.1f} MB")
+        say(line)
+
+    def scan_slurm_files(self) -> None:
+        """The job scripts and what Slurm wrote, which no job's own search
+        sees whole: the last lines come after the job ended."""
+        from grid_services import find_keys
+
+        if not self.secrets:
+            return
+        found = [str(path.relative_to(self.root)) for path in sorted(
+            p for pattern in ("allocations/*.sh", "allocations/*.out",
+                              "cells/*/job.sh", "cells/*/job.out",
+                              "set_aside/*/job.sh", "set_aside/*/job.out")
+            for p in self.root.glob(pattern))
+            if path.name in find_keys(path.parent, self.secrets,
+                                      only=path.name)]
+        if found:
+            raise Stop(f"the key is in {', '.join(found)}: redact it before "
+                       "anything is copied")
 
     # -- users a cell may lack ----------------------------------------------
 
@@ -556,8 +877,17 @@ class Grid:
         that refused or was interrupted leaves the cell as it was. What
         came of a job that did not complete its cell is returned."""
         state, folder = self.state(cell), self.folder(cell)
+        if state in ("failed", "refused", "interrupted") or (
+                state == "complete"
+                and not (folder / "concurrency.json").exists()):
+            job = folder / "job.json"
+            if job.exists():
+                self.timeline(json.loads(job.read_text())["run_id"],
+                              cell["name"], "end",
+                              getattr(self.launcher, "ended", {}).get(folder))
         if state == "failed":
             verdict = json.loads((folder / "cell_failed.json").read_text())
+            self.note_concurrency(cell, folder)
             self.set_aside(cell, verdict["why"])
             return verdict
         if state == "refused":
@@ -568,6 +898,18 @@ class Grid:
                             False)
             return {**verdict, "refused": True}
         if state == "interrupted":
+            job = json.loads((folder / "job.json").read_text()) \
+                if (folder / "job.json").exists() else {}
+            if job.get("allocation") and job["allocation"] != self.allocation \
+                    and not never_started(folder):
+                # The allocation it ran in ended (cancelled, the node
+                # lost): no fault of the cell's, and it runs again.
+                self.move_away(folder, cell["name"], ["the allocation ended"])
+                (self.root / "aside" / f"{cell['name']}.json").unlink(
+                    missing_ok=True)
+                say(f"{cell['name']} was cut off when allocation "
+                    f"{job['allocation']} ended: it runs again")
+                return None
             if never_started(folder):
                 job = folder / "job.json"
                 prefix = (json.loads(job.read_text())["run_id"].split(
@@ -587,7 +929,18 @@ class Grid:
         elif state == "complete":
             (self.root / "aside" / f"{cell['name']}.json").unlink(
                 missing_ok=True)
+            if not (folder / "concurrency.json").exists():
+                self.note_concurrency(cell, folder)
+                self.report_size(cell, folder)
         return None
+
+    def settle_all(self) -> None:
+        """Take in every job that has ended, deciding nothing."""
+        self.frozen = json.loads((self.root / "grid.json").read_text())
+        alive = self.launcher.running([self.folder(c) for c in self.plan])
+        for cell in self.plan:
+            if self.folder(cell) not in alive:
+                self.settle(cell)
 
     # -- money --------------------------------------------------------------
 
@@ -633,7 +986,7 @@ class Grid:
                 f"{cell['name']} is expected to cost ${cost:.2f} and "
                 f"${left:.2f} are left of the {cell['stage']} stage's "
                 f"${ceiling:.2f}: it would be cut short. Ask for a higher "
-                "ceiling", CEILING)
+                "ceiling", CEILING, drain=True)
         return round(min(left, CELL_CEILING * cost), 4)
 
     # -- the run ------------------------------------------------------------
@@ -653,7 +1006,9 @@ class Grid:
             "expected": (self.frozen["expected"] if expected is None
                          else expected),
             "local_models": self.local_models, "models": self.models,
-            "lost": self.lost(cell)})
+            "lost": self.lost(cell), "allocation": self.allocation})
+        self.timeline(json.loads((folder / "job.json").read_text())[
+            "run_id"], cell["name"], "start")
         say(f"start {cell['name']} ({cell['users']} users, about "
             f"{cell['users'] * cell['seconds'] / 3600:.1f} h)")
         self.launcher.start(folder, cell)
@@ -665,7 +1020,7 @@ class Grid:
         self.freeze()
         unknown = {*self.rerun, *(t.rpartition(":")[0] for t in
                                   self.new_lost)} - {
-            c["name"] for c in self.plan}
+            c["name"] for c in self.todo}
         if unknown:
             raise Stop(f"no such cell: {sorted(unknown)}", REFUSED)
         self.accept_lost()
@@ -688,7 +1043,7 @@ class Grid:
                 "a new prefix runs it again")
         self.rerun -= answered
         finished, passed_over, waiting = 0, [], False
-        for cell in self.plan:
+        for cell in self.todo:
             if cell in running:
                 continue
             state = self.state(cell)
@@ -702,6 +1057,12 @@ class Grid:
             if cell["paid"] and self.role != "dry_run":
                 if self.free_only:
                     passed_over.append(f"{cell['name']}: paid")
+                    continue
+                if cell["stage"] not in self.approved \
+                        and self.launcher.name == "allocation":
+                    # Nobody is there to say yes: passed over.
+                    passed_over.append(f"{cell['name']}: paid, and stage "
+                                       f"{cell['stage']} is not approved")
                     continue
                 if cell["stage"] not in self.approved:
                     if running:
@@ -718,6 +1079,17 @@ class Grid:
                     >= self.launcher.paid_parallel):
                 waiting = True
                 break
+            # A cell whose timing is measured runs with none beside it.
+            if running and (cell.get("alone") or any(
+                    c.get("alone") for c in running)):
+                waiting = True
+                break
+            over = self.over_quota(len(running) + 1)
+            if over:
+                if running:
+                    waiting = True
+                    break
+                raise Stop(over, drain=True)
             self.check_code()
             cap = self.cap(cell, running)
             if cap == 0.0:
@@ -741,11 +1113,16 @@ class Grid:
             if verdict is None:
                 finished += 1
                 say(f"done {cell['name']}")
-        say(f"{finished} of {len(self.plan)} cells complete"
-            + (f", {len(running)} queued or running" if running else ""))
+        summary = (f"{finished} of {len(self.todo)} cells complete"
+                   + (f", {len(running)} queued or running" if running
+                      else ""))
+        # Said when it changed: an allocation looks every few seconds.
+        if getattr(self.launcher, "said", None) != summary:
+            say(summary)
+            self.launcher.said = summary
         for line in passed_over:
             say(f"not run: {line}")
-        if finished == len(self.plan):
+        if finished == len(self.todo):
             return DONE
         return UNFINISHED if running or waiting else STOPPED
 
@@ -789,13 +1166,55 @@ class Grid:
         if verdict.get("ceiling"):
             raise Stop(f"{cell['name']}: its ceiling, twice the expected "
                        f"cost or what was left of the {cell['stage']} "
-                       "stage's: ask", CEILING)
+                       "stage's: ask", CEILING, drain=True)
         if verdict.get("stop"):
             raise Stop(f"{cell['name']}: {why}")
         failed = self.in_a_row()
         if failed >= IN_A_ROW:
             raise Stop(f"{failed} cells failed or cut short in a row: look "
-                       "before going on")
+                       "before going on", drain=True)
+
+
+def gb(size: float) -> str:
+    return f"{size / 1e9:.3f} GB"
+
+
+def expectation(probe: dict) -> dict:
+    """What every cell of the grid must meet, from a probe."""
+    return {"kind": probe["hardware"]["kind"], "server": probe["server"],
+            "runners": probe["runners"]}
+
+
+def allocate(make, launcher) -> int:
+    """Inside an allocation: pass after pass until the stage has ended or
+    cannot go on; between passes wait for a job to end, and watch the
+    quota. It asks nobody anything."""
+    grid = make()
+    grid.scan_slurm_files()
+    looked = time.monotonic()
+    while True:
+        grid = make()
+        try:
+            status = grid.run()
+        except Stop as e:
+            if not e.drain:
+                raise
+            say(f"STOP: {e}. The running cells finish first")
+            launcher.drain()
+            make().settle_all()
+            grid.scan_slurm_files()
+            return e.status
+        if status != UNFINISHED:
+            grid.scan_slurm_files()
+            return status
+        launcher.wait(WAIT_SECONDS)
+        if time.monotonic() - looked > QUOTA_SECONDS:
+            looked = time.monotonic()
+            for q in grid.disk():
+                if q["used"] > q["budget"]:
+                    raise Stop(f"the quota under {q['path']}: the grid's "
+                               f"folders use {gb(q['used'])}, over its "
+                               f"{gb(q['budget'])}")
 
 
 def reasons(folder: Path) -> List[str]:
@@ -892,6 +1311,67 @@ def check_role(args) -> None:
                 raise Stop(f"{repo}: its code is not {TAG}'s", REFUSED)
 
 
+def key_values(site: dict, plan: List[dict], approved: Dict[str, float],
+               args) -> List[str]:
+    """The key's values when a paid cell may run, to look for in what
+    Slurm writes; read here, held in this process only."""
+    from grid_services import ServiceError, read_keys, secret_values
+
+    paid = [c for c in plan if c["paid"] and c["stage"] in approved
+            and (args.stage is None or c["stage"] == args.stage)]
+    if not paid or args.role == "dry_run":
+        return []
+    try:
+        return secret_values(read_keys(Path(site["env_file"])))
+    except ServiceError as e:
+        raise Stop(f"a paid stage is approved and the key file is not "
+                   f"usable: {e}", REFUSED)
+
+
+def submit_allocation(root: Path, args, site: dict) -> int:
+    """One job for a stage: write its script and give it to sbatch, unless
+    one of this folder's is already queued or running."""
+    name = allocation_name(root)
+    if not args.no_submit:
+        try:
+            queued = subprocess.run(
+                ["squeue", "--noheader", "--me", "--format=%j"],
+                capture_output=True, text=True, env=Slurm.environment())
+        except FileNotFoundError:
+            raise Stop("no squeue here: submit from a login node, or "
+                       "write the script with --no-submit", REFUSED)
+        if queued.returncode:
+            raise Stop(f"squeue: {queued.stderr.strip()[-500:]}")
+        if name in queued.stdout.split():
+            raise Stop(f"a job for {root} is queued or running ({name}): "
+                       "one at a time", REFUSED)
+    argv = ["--role", args.role, "--prefix", args.prefix]
+    for flag, values in (("--stage", [args.stage] if args.stage else []),
+                         ("--approve", args.approve),
+                         ("--only", args.only or []),
+                         ("--users", [str(args.users)] if args.users
+                          else [])):
+        for value in values:
+            argv += [flag, value]
+    if args.free_only:
+        argv.append("--free-only")
+    if args.probe:
+        argv.append("--probe")
+    path = allocation_script(root, args.site.absolute(), site, argv)
+    if args.no_submit:
+        say(f"not submitted: sbatch {path}")
+        return DONE
+    done = subprocess.run(["sbatch", "--parsable", str(path)],
+                          capture_output=True, text=True,
+                          env=Slurm.environment())
+    if done.returncode:
+        raise Stop(f"sbatch: {done.stderr.strip()[-500:]}")
+    job = done.stdout.strip().split(";")[0]
+    say(f"submitted {path.name} as job {job}: its log is "
+        f"{root}/allocations/slurm-{job}.out")
+    return DONE
+
+
 def hold(root: Path):
     """The folder's one launch, held while the handle is open."""
     root.mkdir(parents=True, exist_ok=True)
@@ -922,8 +1402,20 @@ def main(argv=None) -> int:
                         choices=("grid", "check", "dry_run"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--prefix")
-    parser.add_argument("--where", choices=("local", "slurm"),
-                        default="local")
+    parser.add_argument("--where", choices=("local", "slurm",
+                                             "allocation"),
+                        default="local",
+                        help="allocation: inside one Slurm job, one cell "
+                             "per GPU (what --submit-allocation runs)")
+    parser.add_argument("--submit-allocation", action="store_true",
+                        help="with --where slurm: one job for the stage, "
+                             "N GPUs of one kind on one node")
+    parser.add_argument("--stage", choices=("v1", "core", "rest"),
+                        help="run this stage's cells only")
+    parser.add_argument("--approve", action="append", default=[],
+                        metavar="STAGE:DOLLARS",
+                        help="the user's yes for a stage, as "
+                             "GRID_SPEND_APPROVED")
     parser.add_argument("--site", type=Path)
     parser.add_argument("--no-submit", action="store_true",
                         help="write the Slurm job scripts, submit none")
@@ -963,13 +1455,31 @@ def main(argv=None) -> int:
         if args.role == "grid" and args.only:
             raise Stop("--only is a check's or a dry run's: the grid runs "
                        "in its decided order", REFUSED)
-        if (args.where == "slurm") != bool(args.site):
-            raise Stop("--where slurm and --site FILE go together", REFUSED)
-        if args.where == "slurm":
+        if (args.where != "local") != bool(args.site):
+            raise Stop("--where slurm or allocation and --site FILE go "
+                       "together", REFUSED)
+        if args.submit_allocation and args.where != "slurm":
+            raise Stop("--submit-allocation is --where slurm's", REFUSED)
+        if args.where == "allocation" and args.role == "grid" \
+                and not args.stage:
+            raise Stop("an allocation runs one stage: --stage", REFUSED)
+        approved = approvals(",".join(
+            [os.environ.get("GRID_SPEND_APPROVED", ""), *args.approve]))
+        if args.where != "local":
             site = load_site(args.site)
-            launcher = Slurm(site, not args.no_submit)
+            if args.submit_allocation:
+                launcher = None
+            elif args.where == "slurm":
+                launcher = Slurm(site, not args.no_submit)
+            else:
+                launcher = Allocation(
+                    site, allocation_gpus(),
+                    os.environ.get("SLURM_JOB_ID")
+                    or f"local{os.getpid()}")
             if args.role == "dry_run":
-                site = {**DRY_SITE, "scratch": site.get("scratch")}
+                site = {**DRY_SITE, **{k: site[k] for k in (
+                    "scratch", "slurm", "quota", "cell_bytes_guess")
+                    if k in site}}
         else:
             site = DRY_SITE if args.role == "dry_run" else LOCAL_SITE
             launcher = Local()
@@ -988,16 +1498,28 @@ def main(argv=None) -> int:
             raise Stop("a check runs free cells only", REFUSED)
         if args.role == "dry_run":
             plan = dry(plan)
-        approved = approvals(os.environ.get("GRID_SPEND_APPROVED", ""))
+        if args.submit_allocation:
+            # Its cells and the site are checked here, not on the node.
+            return submit_allocation(root, args, load_site(args.site))
         lock = hold(root)
         handle_signals()
         # The code this process runs, over all its passes.
         driver = Grid.commits(DRIVER)
-        while True:
-            grid = Grid(root, args.role, args.prefix, plan, approved, site,
+        secrets = key_values(site, plan, approved, args)
+
+        def make():
+            return Grid(root, args.role, args.prefix, plan, approved, site,
                         launcher, users=args.users, rerun=args.rerun,
                         free_only=args.free_only, lost=args.accept_lost,
-                        driver=driver)
+                        driver=driver, stage=args.stage, secrets=secrets)
+
+        if args.where == "allocation":
+            say(f"allocation {launcher.allocation}: {launcher.parallel} "
+                f"GPUs ({', '.join(launcher.gpus)})")
+            if not args.probe:
+                return allocate(make, launcher)
+        while True:
+            grid = make()
             if args.probe:
                 say(json.dumps(grid.probe(graph=True), indent=1))
                 return DONE

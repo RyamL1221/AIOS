@@ -908,6 +908,142 @@ reads a window only once it closed clean.
    on the consumer 8 times in 60, so V2 and V4 consumers are 0.27 of the
    users there and 0.20 in v2's cells.
 
+### On iLab: one job (Subtask 23b, 2026-12-14)
+
+**What the user measured on iLab** (cluster rlab, partition `unlimited`,
+no time limit). The association allows one node at a time (Slurm counts
+a node per job: a second one-node job waits with `AssocGrpNodeLimit`)
+and up to 8 GPUs and 768 GB on it. So the grid runs as **one job at a
+time, with up to 8 GPUs**, not as a job per cell. ilab1 and ilab2 have 8
+A4500 each (gres `gpu:a4500`); the grid uses those. The home and users
+directories have quotas (50 GB and 100 GB, 59 GB of the second used)
+while `df` shows 30 TB free.
+
+**The single-allocation mode.** `run_grid.py --where slurm
+--submit-allocation` writes one job script and gives it to `sbatch`: N
+GPUs of one named type on one node (`slurm.gpus`, at most 8, and
+`slurm.gpu_type` in the site file), `--export=NONE`, no requeue, no time
+limit unless the site sets `max_hours`. Inside, the driver runs itself
+(`--where allocation`): it probes first, on the allocation's first GPU,
+and refuses to go on when the probe differs from the grid's (GPU,
+platform, Ollama version, digests, batch and context). Then it runs up
+to N cells at once, each a child process pinned to one GPU by
+`CUDA_VISIBLE_DEVICES` (nvidia-smi's id of the GPU), each still the
+self-contained job of "On iLab" above: its own ports, services, folder
+and verdict. The per-cell-job mode (`--where slurm` alone) stays for
+clusters that allow it.
+
+- **Resume.** A job that ends, finished, cancelled or with its node lost,
+  leaves every complete cell complete: a cell is complete only with its
+  `cell.json`. The next job takes in the cells the last one cut off
+  ("cut off when allocation N ended: it runs again"), and those count
+  neither as the cell's interruption nor as a failure in a row. A cell
+  whose own job dies while the allocation runs is the cell's, as before:
+  once more, then set aside.
+- **A stage with nobody present.** The job runs the stage named at
+  submission (`--stage v1`) and no other; a paid cell runs only with the
+  stage's yes given at submission (`--approve v1:300`), which is written
+  into the script (it is no key). Without it the stage's paid cells are
+  passed over and its free ones run. It never waits for input: at the
+  stage's end it exits; at the ceiling, or at two cells in a row that
+  failed, the cells running finish and it exits; at anything that would
+  spoil the next cell it stops them all.
+- **The disk by quota.** The site names each filesystem's budget for the
+  grid (`quota`: a path and `budget_bytes`). Before each cell starts the
+  driver measures what the grid's own folders take there (and the scratch
+  directory, if it is on that filesystem) and starts it only if one more
+  cell of the largest size so far still fits beside those running; every
+  minute it measures again and stops everything past the budget. After
+  each cell it prints the cell's size and the room left. The job's own
+  free-space check stays.
+- **Timing under concurrency.** Every cell's folder holds
+  `concurrency.json`: the cells that ran beside it, the most at one time,
+  its GPU and its allocation. What concurrency can move: each trial's
+  `latency_seconds` and `latency_breakdown`, a cell's wall time and so
+  the statement's hours, and the races the concurrency cells measure
+  (late writes, stale reads, timing misses), which depend on timing. No
+  comparison of option (c) uses latency or wall time. The ten `n6conc`
+  cells (stress and the barrier ablation) run alone: none starts beside
+  them, and none beside any other. A latency taken from a cell that ran
+  beside others is not reported as its latency.
+- **The key.** Read by a paid cell's job from the file the site names,
+  only if that file is the user's and closed to others. The job script
+  holds no key and no variable of the submitting shell, and Slurm passes
+  none (`--export=NONE`). The driver looks for the key's values in the
+  job scripts and Slurm's output files (`allocations/*.sh`,
+  `allocations/slurm-*.out`, each per-cell job's `job.sh` and `job.out`)
+  at each job's start and end, and stops when it finds one; every cell's
+  job still searches its own folder.
+
+**The user's first three steps on iLab.** On a login node, from the
+AIOS checkout, after the setup of "Built" above (checkouts, venvs, the
+Ollama release, the models, the Neo4j image), with the site file filled
+in from `scripts/grid_site.example.json` as `~/ilab.json`, and
+`Cerebrum/results` a link to a folder under the users quota
+(`ln -s /common/users/NETID/grid-results ../Cerebrum/results`). None of
+the three reads a key; each is one job, at most 8 A4500s; run the next
+only when `squeue --me` shows the last gone.
+
+1. *The probe alone*: every service, no cell.
+   ```bash
+   .venv/bin/python scripts/run_grid.py --role check --prefix i1 \
+       --probe --where slurm --site ~/ilab.json --submit-allocation
+   ```
+   It prints the cost and time statement, then `submitted job-...sh as
+   job N: its log is .../results/grid_check/allocations/slurm-N.out`.
+   That log should show `allocation N: 8 GPUs (GPU-...)` with eight
+   ids, `start probe`, and the probe's record: `kind` `{"platform":
+   "linux-x86_64", "gpu": "NVIDIA RTX A4500"}`, Ollama `0.40.16`, the
+   digests `qwen2.5:7b` 845dbda0ea48..., `llama3.1:8b` 46e0c10c039e...,
+   `nomic-embed-text:latest` 0a109f422b47..., the chat models loaded with
+   batch `512` and context `16384`, and `"kernel": true`.
+   *Send back* the log and the probe's folder without its stores:
+   ```bash
+   cd ../Cerebrum/results/grid_check
+   tar czf ~/step1.tgz allocations/slurm-*.out \
+       allocations/*/probe --exclude stores.tar.gz
+   ```
+2. *One free cell*: Qwen, in-house, 3 users.
+   ```bash
+   .venv/bin/python scripts/run_grid.py --role check --prefix i2 \
+       --users 3 --only v2_qwen_inhouse_kernel_h2 \
+       --where slurm --site ~/ilab.json --submit-allocation
+   ```
+   The log: a probe again, `start v2_qwen_inhouse_kernel_h2 (3 users`,
+   then `v2_qwen_inhouse_kernel_h2: ... MB; the quota under ...: ... of
+   25.000 GB used, room for about ... more cells` and `1 of 1 cells
+   complete`. On the laptop it took about 6 minutes.
+   *Send back*: `tar czf ~/step2.tgz allocations/slurm-*.out cells
+   --exclude stores.tar.gz` from the same folder.
+3. *Eight free cells at once*, one per GPU, in a folder of their own:
+   ```bash
+   .venv/bin/python scripts/run_grid.py --role check --prefix i3 \
+       --users 3 --root "$PWD/../Cerebrum/results/grid_check8" \
+       --only v1_qwen_inhouse_kernel_h0 --only v1_qwen_inhouse_kernel_h2 \
+       --only v1_qwen_inhouse_replicated_h0 \
+       --only v1_qwen_inhouse_replicated_h2 \
+       --only v1_qwen_inhouse_native_h0 --only v1_qwen_inhouse_native_h2 \
+       --only v1_llama_inhouse_kernel_h2 --only v1_llama_inhouse_native_h2 \
+       --where slurm --site ~/ilab.json --submit-allocation
+   ```
+   The log: eight `start` lines within about a minute of the probe, then
+   eight sizes and `8 of 8 cells complete`. Each cell's `cell.json` names
+   one A4500 in `hardware.gpus`, a different one per cell, and its
+   `concurrency.json` says 7 cells ran beside it.
+   *Send back* `tar czf ~/step3.tgz allocations/slurm-*.out cells
+   --exclude stores.tar.gz` from `results/grid_check8`.
+
+**What only a real job there can show**: whether Slurm's
+`CUDA_VISIBLE_DEVICES` and nvidia-smi agree on the allocation's GPUs (the
+driver refuses to guess when they do not); that Ollama's CUDA build pins
+to one GPU and logs the lines the job reads; eight model servers loading
+5 GB each from the network drive at once, and how long; how fast an A4500
+answers, so the hours of the statement on iLab; how much memory and how
+many CPUs eight cells need (the example asks 192 GB and 32); whether the
+quota counts the bytes as the driver measures them (the blocks a file
+takes); whether the nodes reach Azure. Whether a cancelled allocation
+gives the jobs time to pack up (Slurm's `KillWait`) is the site's.
+
 ### What the pre-registration still has to decide (Subtask 23)
 
 1. **Which comparison decides which claim, and at what line.** The
@@ -941,7 +1077,9 @@ reads a window only once it closed clean.
 9. **The two judges**: what is reported when they disagree on a claim.
 10. **The machine**: the laptop or iLab, for all 170 cells (one kind of
     machine per grid). It moves the hours, the parallel jobs and the
-    deadline, not the dollars. The pilot's spreads, from which part 1
+    deadline, not the dollars. On iLab: up to 8 cells at once in one
+    job; whether paid cells run side by side (`max_paid_jobs`), which
+    Azure's rate limits decide. The pilot's spreads, from which part 1
     planned, are the laptop's.
 11. **Before the first cell**: Ollama 0.40.21, downloaded and waiting for
     a restart, taken or kept out (each cell runs the installed program,
