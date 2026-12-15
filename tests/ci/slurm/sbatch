@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 # A stand-in for Slurm's sbatch (scripts/grid_dry_run.sh): runs the job
 # script at once, in the background, under the options run_grid.py gives.
-# Unlike Slurm's it hands on the environment (--export=NONE), which holds
-# the dry run's network guard and database.
+# A job that asks for N GPUs (--gres=gpu:TYPE:N) sees CUDA_VISIBLE_DEVICES
+# 0 to N-1, as in an allocation. Unlike Slurm's it hands on the
+# environment (--export=NONE), which holds the dry run's network guard and
+# database.
 set -euo pipefail
 [ "$1" = --parsable ]
 script="$2"
 name="$(sed -n 's/^#SBATCH --job-name=//p' "$script")"
 out="$(sed -n 's/^#SBATCH --output=//p' "$script")"
+gpus="$(sed -n 's/^#SBATCH --gres=gpu:[A-Za-z0-9_]*:\([0-9]*\)$/\1/p' \
+    "$script")"
 mkdir -p "$FAKE_SLURM"
-setsid bash "$script" > "$out" 2>&1 < /dev/null &
+job=$(( $(ls "$FAKE_SLURM" | wc -l) + 1000 ))
+out="${out//%j/$job}"
+env=(SLURM_JOB_ID="$job")
+if [ -n "$gpus" ]; then
+    env+=(CUDA_VISIBLE_DEVICES="$(seq -s, 0 $((gpus - 1)))")
+fi
+env "${env[@]}" setsid bash "$script" > "$out" 2>&1 < /dev/null &
 echo $! > "$FAKE_SLURM/$name"
-echo $!
+echo "$job"

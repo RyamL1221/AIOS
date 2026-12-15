@@ -108,15 +108,17 @@ def secret_values(*sources: Dict[str, str]) -> List[str]:
                    and len(v) >= 8})
 
 
-def find_keys(folder: Path, values: List[str]) -> List[str]:
-    """The files under ``folder`` that hold one of ``values``, and those
-    that could not be searched."""
+def find_keys(folder: Path, values: List[str],
+              only: Optional[str] = None) -> List[str]:
+    """The files under ``folder`` (or its one file ``only``) that hold
+    one of ``values``, and those that could not be searched."""
     if not values:
         return []
     wanted = [v.encode() for v in values]
     longest = max(map(len, wanted))
     found = []
-    for path in sorted(p for p in Path(folder).rglob("*")
+    found_in = [Path(folder) / only] if only else Path(folder).rglob("*")
+    for path in sorted(p for p in found_in
                        if p.is_file() and not p.is_symlink()):
         tail, name = b"", str(path.relative_to(folder))
         try:
@@ -145,8 +147,8 @@ class Processes:
         self.note = note  # where the groups are written down
 
     def start(self, command: List[str], cwd: Path, log: Path,
-              env: Dict[str, str]) -> subprocess.Popen:
-        with open(log, "w") as handle:
+              env: Dict[str, str], mode: str = "w") -> subprocess.Popen:
+        with open(log, mode) as handle:
             process = subprocess.Popen(
                 [str(c) for c in command], cwd=cwd, stdout=handle,
                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -182,6 +184,26 @@ class Processes:
             self.stop(process)
 
 
+# Tries of a service whose port was taken between the look and the bind.
+TRIES = 3
+
+
+def on_a_free_port(processes: Processes, start, ready, what: str,
+                   log: Path, seconds: float):
+    """``start(port)`` until its server answers: one that dies at once
+    (another took its port) is started again on a new one. Returns
+    ``start``'s result."""
+    for attempt in range(TRIES):
+        process, found = start(free_port(), "w" if attempt == 0 else "a")
+        try:
+            wait_for(lambda: ready(found), process, what, log, seconds)
+            return found
+        except ServiceError as e:
+            processes.stop(process)
+            if attempt == TRIES - 1 or "died" not in str(e):
+                raise
+
+
 def wait_for(ready, process: subprocess.Popen, what: str, log: Path,
              seconds: float) -> None:
     deadline = time.monotonic() + seconds
@@ -212,18 +234,22 @@ def start_ollama(processes: Processes, folder: Path, work: Path,
         raise ServiceError(f"no Ollama models under {models}")
     home = work / "ollama_home"
     home.mkdir(parents=True, exist_ok=True)
-    url = f"http://127.0.0.1:{free_port()}"
     # None of the launching shell's own settings: the probe's had none.
     env = {k: v for k, v in clean_env().items()
            if not k.startswith("OLLAMA_")}
-    process = processes.start(
-        [where, "serve"], home, folder / "ollama.log", {
-            **env, "HOME": str(home), "OLLAMA_HOST": url[len("http://"):],
-            "OLLAMA_MODELS": str(models), "OLLAMA_NOPRUNE": "1",
-            "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_KEEP_ALIVE": "24h"})
-    wait_for(lambda: answers(url + "/api/version"), process, "Ollama",
-             folder / "ollama.log", 120)
-    return url
+
+    def start(port, mode):
+        url = f"http://127.0.0.1:{port}"
+        return processes.start(
+            [where, "serve"], home, folder / "ollama.log", {
+                **env, "HOME": str(home), "OLLAMA_HOST": url[7:],
+                "OLLAMA_MODELS": str(models), "OLLAMA_NOPRUNE": "1",
+                "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_KEEP_ALIVE": "24h"},
+            mode), url
+
+    return on_a_free_port(processes, start,
+                          lambda url: answers(url + "/api/version"),
+                          "Ollama", folder / "ollama.log", 120)
 
 
 # -- Neo4j --------------------------------------------------------------------
@@ -251,32 +277,35 @@ def neo4j_command(how: Dict[str, str], port: int, data: Path, env_file: Path
 def start_neo4j(processes: Processes, folder: Path, work: Path,
                 how: Dict[str, str]) -> Dict[str, str]:
     """A database of the job's own; returns the variables that name it."""
-    port, password = free_port(), secrets.token_hex(16)
+    password = secrets.token_hex(16)
     data = work / "neo4j"
     for name in ("data", "logs"):
         (data / name).mkdir(parents=True, exist_ok=True)
-    settings = {**NEO4J_SETTINGS, "NEO4J_AUTH": f"neo4j/{password}"}
     env_file = data / "env"
-    env = clean_env()
-    if "docker" in how:
-        env_file.touch(mode=0o600)
-        env_file.write_text("".join(f"{k}={v}\n"
-                                    for k, v in settings.items()))
-    else:
-        settings["NEO4J_server_bolt_listen__address"] = f"127.0.0.1:{port}"
-        # Both spellings: Apptainer is Singularity's later name.
-        for prefix in ("SINGULARITYENV_", "APPTAINERENV_"):
-            env.update({prefix + k: v for k, v in settings.items()})
-    process = processes.start(neo4j_command(how, port, data, env_file),
-                              work, folder / "neo4j.log", env)
-    found = {"NEO4J_URI": f"bolt://127.0.0.1:{port}", "NEO4J_USER": "neo4j",
-             "NEO4J_PASSWORD": password}
+
+    def start(port, mode):
+        settings = {**NEO4J_SETTINGS, "NEO4J_AUTH": f"neo4j/{password}"}
+        env = clean_env()
+        if "docker" in how:
+            env_file.touch(mode=0o600)
+            env_file.write_text("".join(f"{k}={v}\n"
+                                        for k, v in settings.items()))
+        else:
+            settings["NEO4J_server_bolt_listen__address"] = \
+                f"127.0.0.1:{port}"
+            # Both spellings: Apptainer is Singularity's later name.
+            for prefix in ("SINGULARITYENV_", "APPTAINERENV_"):
+                env.update({prefix + k: v for k, v in settings.items()})
+        process = processes.start(neo4j_command(how, port, data, env_file),
+                                  work, folder / "neo4j.log", env, mode)
+        return process, {"NEO4J_URI": f"bolt://127.0.0.1:{port}",
+                         "NEO4J_USER": "neo4j", "NEO4J_PASSWORD": password}
+
     try:
-        wait_for(lambda: _bolt(found), process, "Neo4j",
-                 folder / "neo4j.log", 300)
+        return on_a_free_port(processes, start, _bolt, "Neo4j",
+                              folder / "neo4j.log", 300)
     finally:
         env_file.unlink(missing_ok=True)
-    return found
 
 
 def _bolt(env: Dict[str, str]) -> bool:
@@ -340,16 +369,17 @@ def start_kernel(processes: Processes, folder: Path, work: Path,
     directory is the job's, where its relative stores and logs go."""
     # The network guard (a dry run) sees asyncio's sockets, not uvloop's.
     loop = ["--loop", "asyncio"] if env.get("AIOS_NETWORK_GUARD") else []
-    port = free_port()
-    process = processes.start(
-        [AIOS / ".venv/bin/python", "-m", "uvicorn", "--app-dir", AIOS,
-         "runtime.launch:app", "--host", "127.0.0.1", "--port", str(port),
-         *loop], work / "kernel", folder / "kernel.log",
-        {**env, "AIOS_KERNEL_CONFIG": str(config)})
-    url = f"http://127.0.0.1:{port}"
-    wait_for(lambda: answers(url + "/status"), process, "the kernel",
-             folder / "kernel.log", 600)
-    return url
+    def start(port, mode):
+        return processes.start(
+            [AIOS / ".venv/bin/python", "-m", "uvicorn", "--app-dir", AIOS,
+             "runtime.launch:app", "--host", "127.0.0.1", "--port",
+             str(port), *loop], work / "kernel", folder / "kernel.log",
+            {**env, "AIOS_KERNEL_CONFIG": str(config)}, mode), \
+            f"http://127.0.0.1:{port}"
+
+    return on_a_free_port(processes, start,
+                          lambda url: answers(url + "/status"),
+                          "the kernel", folder / "kernel.log", 600)
 
 
 # -- what the job runs on -----------------------------------------------------

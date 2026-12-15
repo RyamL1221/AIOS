@@ -48,6 +48,7 @@ docker run --rm ${network[@]+"${network[@]}"} \
     -v "$AIOS/ci-out:/work/AIOS/ci-out" \
     -e NEO4J_PASSWORD="$NEO4J_PASSWORD" -e CI_LOCAL=1 -e ONLY="${ONLY:-}" \
     ${SLURM_ONLY+-e "SLURM_ONLY=$SLURM_ONLY"} \
+    ${ALLOC_ONLY+-e "ALLOC_ONLY=$ALLOC_ONLY"} \
     "$IMAGE" bash -c '
         set -e
         git config --global --add safe.directory "*"

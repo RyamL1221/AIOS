@@ -255,6 +255,30 @@ def test_two_jobs_have_a_model_server_each(tmp_path, monkeypatch):
     assert not any(map(services.answers, urls))
 
 
+def test_a_port_taken_meanwhile_is_tried_again(tmp_path):
+    """Eight jobs on one node pick free ports at once: another can take
+    one between the look and the bind. The server dies; a new port."""
+    binary, models = tmp_path / "bin" / "ollama", tmp_path / "models"
+    binary.parent.mkdir()
+    (models / "manifests").mkdir(parents=True)
+    binary.write_text(SERVER.replace(
+        "import http.server, json, os, sys\n",
+        "import http.server, json, os, sys\n"
+        f"mark = {str(tmp_path / 'once')!r}\n"
+        "if not os.path.exists(mark):\n"
+        "    open(mark, 'w').close(); sys.exit('address already in use')\n"))
+    binary.chmod(0o755)
+    processes = services.Processes()
+    try:
+        url = services.start_ollama(processes, tmp_path, tmp_path / "s",
+                                    str(binary), models)
+        assert services.answers(url)
+        assert "address already in use" in (tmp_path / "ollama.log"
+                                            ).read_text()
+    finally:
+        processes.stop_all()
+
+
 # -- Neo4j --------------------------------------------------------------------
 
 @pytest.mark.parametrize("how", [{"docker": "neo4j:x"},
@@ -265,7 +289,7 @@ def test_the_databases_password_is_in_no_command(tmp_path, monkeypatch,
     seen = {}
 
     class Recorder:
-        def start(self, command, cwd, log, env):
+        def start(self, command, cwd, log, env, mode="w"):
             seen.update(command=command, env=env)
             file = tmp_path / "neo4j" / "env"
             if file.exists():
