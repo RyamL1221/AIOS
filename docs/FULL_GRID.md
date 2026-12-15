@@ -950,11 +950,11 @@ that allow it.
   into the script (it is no key); inside the job `GRID_SPEND_APPROVED`
   counts for nothing. Without a yes the stage's paid cells are passed
   over and its free ones run. `--rerun` and `--accept-lost` are handed
-  on the same way. It never waits for input: at the
-  stage's end it exits; at the ceiling, or at two cells in a row that
-  failed, the cells running finish and it exits; at anything that would
-  spoil the next cell it stops them all. A cell that refused to start lets the
-  others finish.
+  on the same way. It never waits for input: at the stage's end it
+  exits; at the ceiling, or at two cells in a row that failed, the cells
+  running finish and it exits; at anything that would spoil the next
+  cell it stops them all. A cell that refused to start lets the others
+  finish.
 - **The disk by quota.** The site names each filesystem's budget for the
   grid (`quota`: a path and `budget_bytes`). Before each cell starts the
   driver measures what the grid's own folders take there (and the scratch
@@ -979,11 +979,11 @@ that allow it.
   only if that file is the user's and closed to others. The job script
   holds no key and no variable of the submitting shell, and Slurm passes
   none of that shell's (`--export=NONE`); it does load the login profile
-  on the node, so no key belongs in `~/.bashrc`. The driver looks for the key's values in the
-  job scripts and Slurm's output files (`allocations/*.sh`,
-  `allocations/slurm-*.out`, each per-cell job's `job.sh` and `job.out`)
-  at each job's start and end, and stops when it finds one; every cell's
-  job still searches its own folder.
+  on the node, so no key belongs in `~/.bashrc`. The driver looks for
+  the key's values in the job scripts and Slurm's output files
+  (`allocations/*.sh`, `allocations/slurm-*.out`, each per-cell job's
+  `job.sh` and `job.out`) at each job's start and end, and stops when it
+  finds one; every cell's job still searches its own folder.
 
 **The user's first three steps on iLab.** On a login node, from the
 AIOS checkout, after the setup of "Built" above (checkouts, venvs, the
