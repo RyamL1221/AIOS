@@ -569,3 +569,65 @@ def test_the_send_back_commands_leave_the_stores_out(tmp_path):
     assert len(commands) == 3
     for line in commands:
         assert line.index("--exclude") < line.index("allocations/")
+
+
+# -- the verify pass's ---------------------------------------------------------
+
+def test_a_key_found_at_the_end_ends_the_job_stopped(alloc):
+    key = "-".join(["not", "a", "key"] * 2)
+    os.environ["ENDS"] = json.dumps({})
+    script = run_grid.JOB
+    script.write_text(script.read_text() + f"print({key!r})\n")
+    try:
+        make, launcher = alloc([cell("a")])
+        real = make
+
+        def keyed():
+            grid = real()
+            grid.secrets = [key]
+            return grid
+
+        with pytest.raises(run_grid.Stop, match="the key is in") as stop:
+            run_grid.allocate(keyed, launcher)
+        assert stop.value.status == run_grid.STOPPED
+    finally:
+        del os.environ["ENDS"]
+
+
+def test_a_cell_that_will_not_stop_is_killed(alloc, monkeypatch):
+    monkeypatch.setattr(run_grid, "CELL_HOURS", 0.0)
+    monkeypatch.setattr(run_grid, "START_HOURS", 1.0 / 3600)
+    monkeypatch.setattr(run_grid, "KILL_SECONDS", 1.0)
+    script = run_grid.JOB
+    script.write_text("import signal\nsignal.signal(signal.SIGTERM, "
+                      "signal.SIG_IGN)\n" + script.read_text())
+    os.environ["ENDS"] = json.dumps({"a": {"sleep": 120}})
+    try:
+        make, launcher = alloc([cell("a")])
+        started = time.monotonic()
+        run_grid.allocate(make, launcher)
+    finally:
+        del os.environ["ENDS"]
+    assert time.monotonic() - started < 40
+
+
+def test_the_deadline_follows_the_sites_speed(alloc):
+    make, launcher = alloc([cell("a")], site={"time_factor": 3.0})
+    folder = alloc.root / "x"
+    folder.mkdir(parents=True)
+    launcher.start(folder, {**cell("a"), "seconds": 3600.0, "users": 1})
+    expected = 3 * 3600 * (run_grid.CELL_HOURS + run_grid.START_HOURS)
+    assert abs(launcher.deadline[folder] - time.time() - expected) < 60
+    launcher.stop()
+
+
+def test_results_under_no_quota_are_refused(tmp_path):
+    """The link to the users folder forgotten: the grid would fill the
+    home quota while the users one measures nothing."""
+    (tmp_path / "users").mkdir()
+    site = {**SITE, "quota": [{"path": str(tmp_path / "users"),
+                               "budget_bytes": 10}]}
+    with pytest.raises(run_grid.Stop, match="under no quota"):
+        run_grid.check_quota_root(tmp_path / "home" / "grid", site)
+    run_grid.check_quota_root(tmp_path / "users" / "grid", site)
+    run_grid.check_quota_root(tmp_path / "x", {**SITE, "quota": []})

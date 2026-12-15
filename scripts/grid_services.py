@@ -186,22 +186,40 @@ class Processes:
 
 # Tries of a service whose port was taken between the look and the bind.
 TRIES = 3
-PORT_SETTLE = 1.0
+
+
+# What each server writes once it listens; the port follows.
+LISTENING = re.compile(r"(Listening on|Uvicorn running on|Bolt enabled on)"
+                       r" \S*?:(\d+)")
+
+
+def owns(log: Path, port: int, since: int) -> bool:
+    """Whether the server whose log this is says it listens on ``port``,
+    in what it wrote after ``since``."""
+    try:
+        with open(log, "rb") as handle:
+            handle.seek(since)
+            text = handle.read().decode(errors="replace")
+    except OSError:
+        return False
+    return any(int(m.group(2)) == port for m in LISTENING.finditer(text))
 
 
 def on_a_free_port(processes: Processes, start, ready, what: str,
-                   log: Path, seconds: float):
-    """``start(port)`` until its server answers: one that dies at once
-    (another took its port) is started again on a new one. Returns
-    ``start``'s result."""
+                   log: Path, seconds: float, ports=None,
+                   claims: bool = True):
+    """``start(port)`` until its server answers and its log says the port
+    is its own: one that dies (another took its port) is started again on
+    a new one; another's server answering there is not taken for it.
+    Returns ``start``'s result."""
     for attempt in range(TRIES):
-        process, found = start(free_port(), "w" if attempt == 0 else "a")
+        port = (ports or free_port)()
+        since = log.stat().st_size if attempt and log.exists() else 0
+        process, found = start(port, "w" if attempt == 0 else "a")
         try:
-            wait_for(lambda: ready(found), process, what, log, seconds)
-            # Another's server can answer on the port while ours dies.
-            time.sleep(PORT_SETTLE)
-            if process.poll() is not None:
-                raise ServiceError(f"{what} died: see {log.name}")
+            wait_for(lambda: ready(found) and (
+                not claims or owns(log, port, since)), process, what, log,
+                seconds)
             return found
         except ServiceError as e:
             processes.stop(process)
@@ -307,8 +325,11 @@ def start_neo4j(processes: Processes, folder: Path, work: Path,
                          "NEO4J_USER": "neo4j", "NEO4J_PASSWORD": password}
 
     try:
+        # Docker binds the host's port itself, and fails at once if it is
+        # taken; the log names the container's.
         return on_a_free_port(processes, start, _bolt, "Neo4j",
-                              folder / "neo4j.log", 300)
+                              folder / "neo4j.log", 300,
+                              claims="docker" not in how)
     finally:
         env_file.unlink(missing_ok=True)
 

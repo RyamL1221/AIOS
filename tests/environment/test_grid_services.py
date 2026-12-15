@@ -211,6 +211,7 @@ import http.server, json, os, sys
 json.dump({{"args": sys.argv[1:], "env": dict(os.environ)}},
           open(os.environ["HOME"] + "/seen.json", "w"))
 host, port = os.environ["OLLAMA_HOST"].split(":")
+print(f"Listening on {{host}}:{{port}}", flush=True)
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers()
@@ -256,6 +257,43 @@ def test_two_jobs_have_a_model_server_each(tmp_path, monkeypatch):
     assert not any(map(services.answers, urls))
 
 
+def test_a_port_another_server_answers_on_is_not_taken(tmp_path):
+    """Our server failed to bind; another's answered there: the log says
+    whose port it is."""
+    import http.server
+    import threading
+
+    other = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    taken = other.server_address[1]
+    ports = iter([taken, services.free_port()])
+    log = tmp_path / "x.log"
+    processes = services.Processes()
+
+    def start(port, mode):
+        script = ("import sys, time, http.server\n"
+                  f"port = {port}\n"
+                  "try:\n"
+                  "    s = http.server.HTTPServer(('127.0.0.1', port),"
+                  " http.server.SimpleHTTPRequestHandler)\n"
+                  "except OSError: time.sleep(3); sys.exit(1)\n"
+                  "print(f'Listening on 127.0.0.1:{port}', flush=True)\n"
+                  "s.serve_forever()\n")
+        return processes.start([sys.executable, "-c", script], tmp_path,
+                               log, dict(os.environ), mode), \
+            f"http://127.0.0.1:{port}"
+
+    try:
+        url = services.on_a_free_port(
+            processes, start, lambda u: services.answers(u + "/"), "x",
+            log, 30, ports=lambda: next(ports))
+        assert url != f"http://127.0.0.1:{taken}"
+    finally:
+        processes.stop_all()
+        other.shutdown()
+
+
 def test_a_port_taken_meanwhile_is_tried_again(tmp_path):
     """Eight jobs on one node pick free ports at once: another can take
     one between the look and the bind. The server dies; a new port."""
@@ -299,7 +337,6 @@ def test_the_databases_password_is_in_no_command(tmp_path, monkeypatch,
             return SimpleNamespace(poll=lambda: None)
 
     monkeypatch.setattr(services, "wait_for", lambda *a: None)
-    monkeypatch.setattr(services, "PORT_SETTLE", 0)
     found = services.start_neo4j(Recorder(), tmp_path, tmp_path, how)
     password, port = found["NEO4J_PASSWORD"], found["NEO4J_URI"][-5:]
     assert len(password) == 32 and password not in " ".join(seen["command"])

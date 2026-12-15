@@ -932,9 +932,12 @@ to N cells at once, each a child process pinned to one GPU by
 self-contained job of "On iLab" above: its own ports, services, folder
 and verdict. Up to N: a paid cell held back by `max_paid_jobs` or by the
 ceiling holds back the cells after it too, to keep the decided order.
-With nobody present a cell past twice its expected hours (and half an
-hour) is stopped, as a time limit would stop it: once more, then set
-aside. The per-cell-job mode (`--where slurm` alone) stays for clusters
+With nobody present a cell past twice its expected hours and half an
+hour, times the site's `time_factor`, is asked to stop, and killed five
+minutes later, as a time limit would end it: it runs once more, then is
+set aside. The expected hours are the laptop's: before a paid stage, set
+`time_factor` from the times of steps 2 and 3 below, or a slower iLab
+would cut paid cells after they spent. The per-cell-job mode (`--where slurm` alone) stays for clusters
 that allow it.
 
 - **Resume.** A job that ends, finished, cancelled or with its node lost,
@@ -961,8 +964,9 @@ that allow it.
   directory, if it is on that filesystem) and starts it only if one more
   cell of the largest size so far still fits beside those running; every
   minute it measures again, while cells finish too, and stops everything
-  past the budget. A quota path that is not there is refused at
-  submission (it would measure nothing). After
+  past the budget. A quota path that is not there, or a results folder
+  under none of the quota paths, is refused at submission (it would
+  measure nothing). After
   each cell it prints the cell's size and the room left. The job's own
   free-space check stays.
 - **Timing under concurrency.** Every cell's folder holds
