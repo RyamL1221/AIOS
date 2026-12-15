@@ -97,6 +97,8 @@ FOLLOW_SECONDS = 60.0
 # disk while they write.
 WAIT_SECONDS = 5.0
 QUOTA_SECONDS = 60.0
+# A job past its time is asked to stop, then killed this long after.
+KILL_SECONDS = 300.0
 # A cell's folder before any has finished (bytes); the site may say.
 CELL_BYTES_GUESS = 1_000_000_000
 
@@ -113,7 +115,7 @@ SLURM_KEYS = {"partition": str, "account": str, "gres": str, "cpus": int,
               "gpus": int, "gpu_type": str}
 SITE_KEYS = {"ollama": dict, "neo4j": dict, "env_file": str,
              "scratch": (str, type(None)), "slurm": dict, "quota": list,
-             "cell_bytes_guess": int}
+             "cell_bytes_guess": int, "time_factor": (int, float)}
 
 
 class Stop(Exception):
@@ -382,6 +384,8 @@ class Allocation:
 
     def __init__(self, site: dict, gpus: List[str], allocation: str):
         self.gpus, self.allocation = list(gpus), allocation
+        # How much slower than the laptop's hours a cell may take here.
+        self.time_factor = site.get("time_factor", 1.0)
         self.parallel = len(self.gpus)
         self.paid_parallel = min(site.get("slurm", {}).get(
             "max_paid_jobs", self.parallel), self.parallel)
@@ -390,6 +394,7 @@ class Allocation:
         # Nobody is there: a cell past twice its expected hours is
         # stopped, as a time limit would.
         self.deadline: Dict[Path, float] = {}
+        self.killing: Set[Path] = set()
 
     def gpu_of(self, folder: Path) -> Optional[str]:
         return self.children[folder][1] if folder in self.children else None
@@ -397,6 +402,7 @@ class Allocation:
     def start(self, folder: Path, cell: dict) -> None:
         # A folder run again is a new job: the old one's end is not its.
         self.ended.pop(folder, None)
+        self.killing.discard(folder)
         busy = {gpu for f, (p, gpu) in self.children.items()
                 if f not in self.ended and p.poll() is None}
         free = [g for g in self.gpus if g not in busy]
@@ -411,7 +417,7 @@ class Allocation:
                 stdin=subprocess.DEVNULL, start_new_session=True,
                 env={**os.environ, "CUDA_VISIBLE_DEVICES": gpu})
         self.children[folder] = (process, gpu)
-        self.deadline[folder] = time.time() + 3600 * (
+        self.deadline[folder] = time.time() + 3600 * self.time_factor * (
             cell["users"] * cell["seconds"] / 3600 * CELL_HOURS
             + START_HOURS)
         write_at_once(folder / "submitted.json", {
@@ -425,9 +431,15 @@ class Allocation:
                 self.ended[folder] = time.time()
                 reap(folder)
             elif time.time() > self.deadline.get(folder, math.inf):
-                say(f"{folder.name} ran past its time: stopped")
-                process.send_signal(signal.SIGTERM)
-                self.deadline[folder] = math.inf
+                if folder in self.killing:
+                    say(f"{folder.name} did not stop: killed")
+                    process.kill()
+                    self.deadline[folder] = math.inf
+                else:
+                    say(f"{folder.name} ran past its time: stopped")
+                    process.send_signal(signal.SIGTERM)
+                    self.killing.add(folder)
+                    self.deadline[folder] = time.time() + KILL_SECONDS
 
     def running(self, folders: List[Path]) -> Set[Path]:
         self._poll()
@@ -1262,19 +1274,20 @@ def allocate(make, launcher) -> int:
                 say(f"STOP: {e}. The running cells finish first")
                 launcher.drain(quota)
                 make().settle_all()
-                return e.status
+                status = e.status
             if status != UNFINISHED:
-                return status
+                break
             launcher.wait(WAIT_SECONDS)
             quota()
     except BaseException:
         launcher.stop()
-        raise
-    finally:
         try:
             grid.scan_slurm_files()
         except Stop as e:
             say(f"STOP: {e}")
+        raise
+    grid.scan_slurm_files()  # a key found ends the job STOPPED
+    return status
 
 
 def reasons(folder: Path) -> List[str]:
@@ -1369,6 +1382,19 @@ def check_role(args) -> None:
             if git(repo, "diff", "--quiet", tagged.stdout.strip(), "--",
                    *paths).returncode:
                 raise Stop(f"{repo}: its code is not {TAG}'s", REFUSED)
+
+
+def check_quota_root(root: Path, site: dict) -> None:
+    """With quotas named, the grid's folder must be under one: else it
+    fills another (the home directory) while the named one measures
+    nothing."""
+    quotas = [Path(os.path.expanduser(q["path"])).resolve()
+              for q in site.get("quota", ())]
+    found = Path(os.path.realpath(root))
+    if quotas and not any(found == q or q in found.parents
+                          for q in quotas):
+        raise Stop(f"{root} ({found}) is under no quota of the site: "
+                   f"{', '.join(map(str, quotas))}", REFUSED)
 
 
 def given_approvals(args) -> Dict[str, float]:
@@ -1540,6 +1566,7 @@ def main(argv=None) -> int:
         approved = given_approvals(args)
         if args.where != "local":
             site = load_site(args.site, check_paths=True)
+            check_quota_root(root, site)
             if args.submit_allocation:
                 launcher = None
             elif args.where == "slurm":
