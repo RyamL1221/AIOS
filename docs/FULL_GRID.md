@@ -836,7 +836,7 @@ The probe's digests should be the laptop's: `qwen2.5:7b` 845dbda0ea48,
 0.40.16. A name pulled again later can bring other weights, and the
 driver compares cells with the probe, not with this list. Under Slurm the
 driver submits what may start and returns; run it again, or with
-`--follow`, to take in what ended. `results/grid` may be a symbolic link
+`--follow`, to take in what ended. Each grid folder (`results/grid`, a check's) may be a symbolic link
 to a larger disk. The grid is one machine's: cells of the laptop and of
 iLab are not put in one folder.
 
@@ -989,47 +989,87 @@ that allow it.
   `job.sh` and `job.out`) at each job's start and end, and stops when it
   finds one; every cell's job still searches its own folder.
 
-**The user's first three steps on iLab.** On a login node, from the
-AIOS checkout, after the setup of "Built" above (checkouts, venvs, the
-Ollama release, the models, the Neo4j image), with the site file filled
-in from `scripts/grid_site.example.json` as `~/ilab.json`, and
-`Cerebrum/results` a link to a folder under the users quota
-(`ln -s /common/users/NETID/grid-results ../Cerebrum/results`). None of
-the three reads a key; each is one job, at most 8 A4500s; run the next
-only when `squeue --me` shows the last gone.
+**First steps on iLab, as they worked** (the user's jobs of 2026-12-15
+and 16, on the commits from before the history rewrite; rewritten in
+Subtask 23c). On a login node, from the AIOS checkout. None of it reads
+a key.
 
-1. *The probe alone*: every service, no cell.
+*Once:*
+- The two checkouts side by side under the home directory
+  (`~/neurips/AIOS`, `~/neurips/Cerebrum`) at the pushed commits, their
+  venvs from `bash scripts/ci/setup_venvs.sh`. A clone made before the
+  history rewrite of 2026-12-16 is brought to it first, in each
+  checkout: `git fetch --force --tags origin`, then `git reset --hard
+  origin/feature/NeurIPS-2027-changes`.
+- Ollama 0.40.16's Linux release unpacked in the home directory
+  (`~/ollama-0.40.16`), the three models pulled into `~/ollama-models`,
+  Neo4j's image as `~/neo4j-5.26.33-community.sif` (the commands of
+  "Built" above): the models and the image live in the home directory.
+- The site file `~/ilab.json`, from `scripts/grid_site.example.json`:
+  `ollama.binary`, `ollama.models` and `neo4j.singularity` as above; the
+  quota path `/common/users/NETID` with its budget; `slurm.gpus` 1 or 2
+  and `mem_gb` 24 a GPU (24 for one, 48 for two). No `slurm.cpus`: iLab
+  rejects any job that names a CPU count ("Please do not specify the
+  number of CPUs"), and without it the script asks for none.
+- Each grid folder a link to a folder under the users quota. Not
+  `Cerebrum/results` itself: in a fresh clone it holds 127 tracked
+  files.
+  ```bash
+  mkdir -p /common/users/NETID/grid/{grid_check,grid_check8,grid}
+  for d in grid_check grid_check8 grid; do
+      ln -s /common/users/NETID/grid/$d ../Cerebrum/results/$d
+  done
+  ```
+- After the history rewrite, fresh check folders. A folder records the
+  commits it began with, and those of 2026-12-15 and 16 name the old
+  hashes (`e24a9de`, `ceffbcb`), which a fresh clone does not hold: the
+  driver refuses such a folder, saying the commit is missing
+  (`docs/COMMIT_MAP.md` maps it). Move the old folders aside, as a
+  record, and make the three anew.
+
+*Then one job at a time*, the next only when `squeue --me` shows the
+last gone. Start with 1 or 2 GPUs: the cluster is often full (70 of its
+70 GPUs in use at one moment), and Slurm's estimate of a start was no
+guide (one of 2.5 days became 39 minutes). If the driver says sbatch
+gave no job id, sbatch rejected the job (iLab's wrapper exits 0 when it
+does): what sbatch printed follows.
+
+1. *The probe alone*, one GPU: every service, no cell.
    ```bash
    .venv/bin/python scripts/run_grid.py --role check --prefix i1 \
        --probe --where slurm --site ~/ilab.json --submit-allocation
    ```
    It prints the cost and time statement, then `submitted job-...sh as
    job N: its log is .../results/grid_check/allocations/slurm-N.out`.
-   That log should show `allocation N: 8 GPUs (GPU-...)` with eight
-   ids, `start probe`, and the probe's record: `kind` `{"platform":
-   "linux-x86_64", "gpu": "NVIDIA RTX A4500"}`, Ollama `0.40.16`, the
-   digests `qwen2.5:7b` 845dbda0ea48..., `llama3.1:8b` 46e0c10c039e...,
-   `nomic-embed-text:latest` 0a109f422b47..., the chat models loaded with
-   batch `512` and context `16384`, and `"kernel": true`.
+   The log shows `allocation N: 1 GPUs (GPU-...)`, `start probe` and the
+   probe's record: `kind` `{"platform": "linux-x86_64", "gpu": "NVIDIA
+   RTX A4500"}`, Ollama `0.40.16`, the digests `qwen2.5:7b`
+   845dbda0ea48..., `llama3.1:8b` 46e0c10c039e...,
+   `nomic-embed-text:latest` 0a109f422b47..., the chat models loaded
+   with batch `512` and context `16384`, and `"kernel": true`. So it did
+   on 2026-12-15, on ilab2, Neo4j under Singularity, Ollama without
+   root, Slurm's GPU id nvidia-smi's.
    *Send back* the log and the probe's folder without its stores:
    ```bash
    cd ../Cerebrum/results/grid_check
    tar czf ~/step1.tgz --exclude stores.tar.gz \
        allocations/slurm-*.out allocations/*/probe
    ```
-2. *One free cell*: Qwen, in-house, 3 users.
+2. *One free cell*, one GPU: Qwen, in-house, 3 users.
    ```bash
    .venv/bin/python scripts/run_grid.py --role check --prefix i2 \
        --users 3 --only v2_qwen_inhouse_kernel_h2 \
        --where slurm --site ~/ilab.json --submit-allocation
    ```
    The log: a probe again, `start v2_qwen_inhouse_kernel_h2 (3 users`,
-   then `v2_qwen_inhouse_kernel_h2: ... MB; the quota under ...: ... of
-   25.000 GB used, room for about ... more cells` and `1 of 1 cells
-   complete`. On the laptop it took about 6 minutes.
+   then the cell's size and the quota's room, and `1 of 1 cells
+   complete`. On 2026-12-15 the cell took 5 min 24 s, after about 2.5
+   minutes of start-up (the probe); the same cell took 3 min 55 s on the
+   laptop on 2026-12-20.
    *Send back*: `tar czf ~/step2.tgz --exclude stores.tar.gz
    allocations/slurm-*.out cells` from the same folder.
-3. *Eight free cells at once*, one per GPU, in a folder of their own:
+3. *Eight free cells*, two GPUs (`slurm.gpus` 2, `mem_gb` 48), two cells
+   at a time, in a folder of their own:
    ```bash
    .venv/bin/python scripts/run_grid.py --role check --prefix i3 \
        --users 3 --root "$PWD/../Cerebrum/results/grid_check8" \
@@ -1040,23 +1080,30 @@ only when `squeue --me` shows the last gone.
        --only v1_llama_inhouse_kernel_h2 --only v1_llama_inhouse_native_h2 \
        --where slurm --site ~/ilab.json --submit-allocation
    ```
-   The log: eight `start` lines within about a minute of the probe, then
-   eight sizes and `8 of 8 cells complete`. Each cell's `cell.json` names
-   one A4500 in `hardware.gpus`, a different one per cell, and its
-   `concurrency.json` says 7 cells ran beside it.
+   The log: two `start` lines after the probe, a new one as each cell
+   ends, and `8 of 8 cells complete`. Each cell's `cell.json` names its
+   A4500 in `hardware.gpus`, and its `concurrency.json` the cell beside
+   it. On 2026-12-16: 8 of 8 complete, 86 to 103 s each, with or
+   without a neighbour, Qwen and Llama alike (82 to 112 s each on the
+   laptop).
    *Send back* `tar czf ~/step3.tgz --exclude stores.tar.gz
    allocations/slurm-*.out cells` from `results/grid_check8`.
 
-**What only a real job there can show**: whether Slurm's
-`CUDA_VISIBLE_DEVICES` and nvidia-smi agree on the allocation's GPUs (the
-driver refuses to guess when they do not); that Ollama's CUDA build pins
-to one GPU and logs the lines the job reads; eight model servers loading
-5 GB each from the network drive at once, and how long; how fast an A4500
-answers, so the hours of the statement on iLab; how much memory and how
-many CPUs eight cells need (the example asks 192 GB and 32); whether the
-quota counts the bytes as the driver measures them (the blocks a file
-takes); whether the nodes reach Azure. Whether a cancelled allocation
-gives the jobs time to pack up (Slurm's `KillWait`) is the site's.
+**What the jobs showed, and what they did not.** Shown: Slurm's
+`CUDA_VISIBLE_DEVICES` and nvidia-smi agree on the allocation's GPUs;
+Ollama's CUDA build pins to one GPU and logs the lines the job reads;
+Neo4j runs under Singularity as a plain user; 24 GB a GPU and no CPU
+count named are enough for a free cell; an A4500 runs a cell in about
+the laptop's time (the v1 cells 0.78 to 1.07 times it, the v2 cell 1.38
+times), well inside the stop's margin, so the statement's hours and a
+`time_factor` of 1.0 hold for now. Its answers are not the laptop's
+(Subtask 23c; "What the pre-registration still has to decide", item
+10). Not shown: eight model servers loading at once from the
+network drive (two ran at once); a Graphiti cell (Neo4j ran in the
+first probe only); whether the quota counts bytes as the driver measures
+them (the cells were 0.1 to 0.5 MB); whether the nodes reach Azure (no
+paid cell ran). Whether a cancelled allocation gives the jobs time to
+pack up (Slurm's `KillWait`) is the site's.
 
 ### What the pre-registration still has to decide (Subtask 23)
 
@@ -1095,10 +1142,28 @@ gives the jobs time to pack up (Slurm's `KillWait`) is the site's.
     job; whether paid cells run side by side (`max_paid_jobs`), which
     Azure's rate limits decide. The pilot's spreads, from which part 1
     planned, are the laptop's.
+    *Known since Subtask 23c (2026-12-20), not deciding it.* The same
+    nine free cells (a v2 cell and eight v1 cells, 3 users each) on an
+    iLab A4500 and on the laptop, same code, Ollama 0.40.16, digests,
+    batch and context: the stored rows, the memory blocks, the injected
+    rows, the judge-free measures of the store and the block, the
+    probes' `passed` and the decision letters are identical; 38 of 51
+    answers are not, and with them what is computed from an answer
+    (`profile_facts_in_answer` moved in 11 of 27 trials), while the
+    laptop repeats a cell's answers exactly. So one kind of machine for
+    all cells is a necessity for the answers and every judged score, a
+    precaution for the blocks and the store's measures. An A4500 runs a
+    cell in about the laptop's time (0.78 to 1.38 times it). iLab runs
+    one job at a time and is often full (70 of 70 GPUs in use at one
+    moment), its start estimates no guide; up to 8 cells at once is
+    untested beyond two. On iLab the Ollama version is the unpacked
+    release; the laptop's app updates itself (item 11).
 11. **Before the first cell**: Ollama 0.40.21, downloaded and waiting for
     a restart, taken or kept out (each cell runs the installed program,
     so on the laptop an update of the app changes it, and the next cell
-    refuses; on iLab it is the release unpacked); native Mem0's install
+    refuses; on iLab it is the release unpacked). By 2026-12-20 the app
+    had installed 0.40.22 by itself: a laptop grid on 0.40.16 would run
+    that release from PATH, as Subtask 23c's laptop cells did; native Mem0's install
     (DEV_STATUS open decision 1); gpt-4o's retirement date on the
     deployment itself.
 

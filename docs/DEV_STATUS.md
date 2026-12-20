@@ -92,6 +92,7 @@ do not describe this branch.
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 | 23a | Everything option (c) needs before a grid cell can start (`FULL_GRID.md`, "Build order" and "Built") | Done (2026-12-13): the cells, the driver and its jobs (this laptop or Slurm), the judge window and the analysis; dry run 170 of 170; one real local cell; no paid call, no grid cell, nothing run on iLab; tag `neurips-subtask-23a` |
 | 23b | One Slurm job for the whole grid on iLab (`FULL_GRID.md`, "On iLab: one job") | Done (2026-12-15): the single-allocation mode, resume, a stage with nobody present, quotas, what ran beside each cell, Slurm's files in the key search; dry run with a kill and a resume; no paid call, nothing run on iLab; tag `neurips-subtask-23b` |
+| 23c | Fixes from the first real iLab jobs and the history rewrite; iLab against the laptop | Done (2026-12-20): no CPU count in the example site, a rejected sbatch is no submission, a missing commit is said as one; the iLab steps as they worked; nine cells on both machines: blocks, rows and judge-free outcomes identical, 38 of 51 answers not; no paid call, nothing run on iLab; tag `neurips-subtask-23c` |
 
 ### Subtask 1
 
@@ -5603,6 +5604,113 @@ Anthropic call, nothing run or submitted on iLab.
   1,589 passed, 19 skipped; Cerebrum 2,306 passed, 6 skipped, 5 expected
   failures. Records: `repo-artifacts/AIOS/s23b_ilab_allocation`.
 
+### Subtask 23c
+
+**Fixes from the first real jobs on iLab and from the history rewrite**
+(2026-12-20). No Azure or Anthropic call, no judge, nothing run or
+submitted on iLab: local Qwen and Llama, the stub server and git only.
+
+- **The history rewrite, pushed** (2026-12-20, on the user's word; the
+  rewrite itself is of 2026-12-16, `COMMIT_MAP.md`). With leases on the
+  old tips: both feature branches (AIOS `e24a9de` to `59dc4b4`,
+  Cerebrum `ceffbcb` to `dd94a99`), each repository's 29 tags that
+  named a rewritten commit, and the branches that pointed into the old
+  history, moved to their rewritten twins: AIOS's six `spec/*` and
+  Cerebrum's `spec/human-rating-kit` (and `s22-step3`, which is local
+  only). In a fresh clone of each fork no pushed branch or tag reaches a
+  commit of ours with a Claude co-author line. Still reachable, on
+  purpose: two commits of June 2026 on upstream's own default branch
+  (agiresearch/AIOS `main`: `6b63d85`, `e79b9c6`), which every AIOS
+  branch reaches and which are upstream's history, not ours to rewrite;
+  and `feature/self-improving-memory`, with its `subtask-NN` and
+  `workshop-postrun` tags (63 AIOS and 12 Cerebrum commits with the
+  line), left alone on purpose. A clone made before the push is brought
+  to it with `git fetch --force --tags origin` and a hard reset to the
+  branch; a folder that records an old hash begins anew.
+- **The first jobs on iLab** (the user's, 2026-12-15 and 16, all free,
+  at the old commits `e24a9de` / `ceffbcb`; their output is in
+  `repo-artifacts/AIOS/s23c_ilab_fixes`). The probe passed on an A4500:
+  `linux-x86_64`, Ollama 0.40.16 without root, the three digests the
+  laptop's, batch 512 and context 16384, Neo4j under Singularity,
+  `kernel` true, Slurm's GPU id nvidia-smi's. One cell
+  (`v2_qwen_inhouse_kernel_h2`, 3 users) complete in 5 min 24 s, after
+  about 2.5 min of start-up. Eight v1 cells, two at a time on 2 GPUs:
+  8 of 8 complete, 86 to 103 s each, with or without a neighbour, Qwen
+  and Llama alike. iLab runs one job at a time and was often full (70
+  of its 70 GPUs in use at one moment); Slurm's start estimates were no
+  guide (one of 2.5 days became 39 minutes).
+- **The speed.** The same nine cells on this laptop (below): the v1
+  cells took 82 to 112 s, so iLab 0.78 to 1.07 times the laptop's time;
+  the v2 cell 235 s, so iLab 1.38 times. An A4500 is about the laptop's
+  speed: the statement's hours and `time_factor` 1.0 hold for now (a
+  cell is stopped past twice its expected hours and half an hour).
+- **Fixes**, each with a test that failed first:
+  - *No CPU count.* iLab rejects any job that names one ("Please do not
+    specify the number of CPUs"). `slurm.cpus` was already optional in
+    the driver; the example site set it to 32, so every script asked.
+    It is out of the example, whose remark says why; a site without it
+    writes no `--cpus-per-task` line.
+  - *A rejected submission.* iLab's `sbatch` is a wrapper that exits 0
+    when it rejects a job, so the driver said "submitted ... as job :"
+    with an empty id and a log named `slurm-.out`. A submission is now
+    made only when a job id was read (`N` or `N;cluster` alone on a
+    line, `run_grid.job_id`); otherwise the driver stops and shows what
+    sbatch printed. Both the allocation and the per-cell job.
+  - *git failing is no answer.* `same_code` read any non-zero exit of
+    `git diff --quiet` as a difference, so a folder whose recorded
+    commit a clone does not hold (exit 128, every check folder of
+    before the rewrite in a fresh clone) was refused as "the code the
+    cells run on changed". Now a recorded commit missing from a
+    repository is said as such, pointing to `docs/COMMIT_MAP.md`, and
+    any other git failure with git's words (`grid_job.GitFailed`,
+    `differs`), in the driver, in the job before the cell and in its
+    check after it. The other callers, checked for the same mistake:
+    the driver recorded an unreadable HEAD as an empty commit (now
+    refused); the launch's checks said "tracked changes" or "its code
+    is not the tag's" for a git error (now git's error); Cerebrum's
+    `lme_run --require-tag` said "absent" for one (now git's error).
+    Cerebrum's `_git_commit` (None on an error, so a run refuses) and
+    `check_conflict_copies.py` (an error lists no tracked file, so it
+    can only report too many copies) were right.
+  - *The iLab steps* (`FULL_GRID.md`, "On iLab: one job"): rewritten to
+    what worked: the models and Neo4j's image in the home directory,
+    no `cpus`, 1 or 2 GPUs first, each grid folder (`grid_check`,
+    `grid_check8`, `grid`) a link under the users quota instead of
+    `Cerebrum/results` itself (127 tracked files in a fresh clone), and
+    fresh check folders after the rewrite.
+  - *The steering's suite command* named a test file that no longer
+    exists; it now names `scripts/ci/unit_job.sh` as the suites'
+    definition. `.kiro/` is git-ignored here, so the fix is in this
+    checkout only.
+- **iLab against the laptop** (`FULL_GRID.md`, "What the
+  pre-registration still has to decide", item 10). The same nine cells
+  and users on this laptop, in a check folder of their own
+  (`results/grid_check_laptop23c`), at code identical to iLab's (the
+  cells' code paths unchanged since `e24a9de` / `ceffbcb`), on Ollama
+  0.40.16's release (the app had updated itself to 0.40.22, known
+  issue 63), the same digests, batch and context; on power, the lid
+  open. Compared cell by cell (Cerebrum `bench_v2_compare.py`, and item
+  by item with time stamps masked): identical in all 27 trials and 51
+  answered items are the stored rows as the results count them, every
+  memory block, the injected rows (text, order, owner, type), the
+  judge-free measures read from the store and the block, every probe's
+  `passed` (18) and every decision's letter (6). The rows' similarity
+  scores differ in the fourth decimal (nomic embeddings on CUDA and on
+  Metal), without moving a row. The answers do not match: 38 of 51
+  differ (the v2 cell 17 of 27, the v1 cells 21 of 24), the two texts
+  typically alike for their first 63 words (median; 5 to 225) and
+  apart after; with them, the measures read from the answer
+  (`profile_facts_in_answer` in 11 of 27 trials). On the laptop the v2
+  cell, at the same cell code and Ollama version, gave identical
+  answers in three runs over a week (`grid_check` and `grid_check_job2`
+  of 2026-12-13, this one: 27 of 27 each). This is the machine, not
+  known issue 24's noise (2 to 4% of repeated prompts on one machine). With 51 items the judge-free
+  outcomes' agreement is no evidence that they never move; any judged
+  score is of the answers, so it changes with the machine. One kind of
+  machine for all 170 cells is therefore a necessity for the answers
+  and what is computed from them, a precaution for the blocks and the
+  store's measures. Which machine is not decided.
+
 ## Notes for the paper
 
 What the paper must say, collected as found (Subtask 20 on; earlier
@@ -6181,6 +6289,10 @@ These fail on `workshop-postrun` too and are not caused by later work.
     pairs, so a behavior-preserving change is shown by identical
     blocks, prompt sizes and judge-free outcomes, not by equal scores,
     and for a local model not by identical answers either.
+    Across machines it is larger (Subtask 23c): the same cells on an
+    iLab A4500 and on this laptop, same code, Ollama version, digests
+    and settings, gave other answers to 38 of 51 identical prompts with
+    identical blocks; the laptop repeats a cell's answers exactly.
 25. Fixed in Subtask 10 (Cerebrum `8ed13d5`): the guard is ported;
     tests that need a kernel are marked `live_kernel`. Before: Cerebrum on this branch had no `tests/conftest.py` kernel guard (it
     exists only on `feature/self-improving-memory`), so `pytest
@@ -6761,7 +6873,10 @@ These fail on `workshop-postrun` too and are not caused by later work.
     whole extension, 1,024 for the scored cells after those reloads.
     210 prompts answered under both gave 210 identical answers.
     (c) An update (0.40.21) is downloaded and would load at Ollama's
-    next restart; the runs used 0.40.16.
+    next restart; the runs used 0.40.16. By 2026-12-20
+    the app had installed 0.40.22 by itself; a local cell runs the
+    `ollama` on PATH, so Subtask 23c's laptop cells ran 0.40.16's
+    release, put first on PATH for that run only.
     The full grid's driver (Subtask 23a) records the runner's settings,
     the reloads and the requests of each cell, and refuses another
     client, batch size or version; the older drivers do not.
