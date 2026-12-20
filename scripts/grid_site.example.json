@@ -1,5 +1,5 @@
 {
-  "_": "A site for run_grid.py (docs/FULL_GRID.md, 'On iLab: one job'). Copy it out of the checkout and fill in NETID and the paths. No key belongs here: env_file is the path of a file with AZURE_API_KEY, AZURE_API_BASE and AZURE_API_VERSION that only you can read (chmod 600). quota: each filesystem's budget for the grid's own folders, in bytes. slurm.gpus and gpu_type are the one allocation's (--submit-allocation); gres, max_jobs and max_paid_jobs the per-cell jobs' (max_paid_jobs also caps paid cells inside an allocation). max_hours null: no time limit asked. time_factor: how much slower than the laptop a cell may be before an allocation stops it (twice its expected hours and half an hour, times this); set it from steps 2 and 3 before a paid stage.",
+  "_": "A site for run_grid.py (docs/FULL_GRID.md, 'On iLab: one job'). Copy it out of the checkout and fill in NETID and the paths. No key belongs here: env_file is the path of a file with AZURE_API_KEY, AZURE_API_BASE and AZURE_API_VERSION that only you can read (chmod 600). quota: each filesystem's budget for the grid's own folders, in bytes. slurm.gpus and gpu_type are the one allocation's (--submit-allocation); gres, max_jobs and max_paid_jobs the per-cell jobs' (max_paid_jobs also caps paid cells inside an allocation). slurm.cpus is left out: iLab rejects any job that names a CPU count (\"Please do not specify the number of CPUs\"), and with no cpus the script asks for none (Subtask 23c); add it only for a cluster that wants one. max_hours null: no time limit asked. time_factor: how much slower than the laptop a cell may be before an allocation stops it (twice its expected hours and half an hour, times this); set it from steps 2 and 3 before a paid stage.",
   "ollama": {
     "binary": "~/ollama-0.40.16/bin/ollama",
     "models": "/common/users/NETID/ollama-models"
@@ -21,7 +21,6 @@
     "gres": "gpu:a4500:1",
     "gpu_type": "a4500",
     "gpus": 8,
-    "cpus": 32,
     "mem_gb": 192,
     "max_hours": null,
     "max_jobs": 1,

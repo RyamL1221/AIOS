@@ -123,12 +123,38 @@ def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True)
 
 
+class GitFailed(Exception):
+    """git gave no answer (exit 128 and the like): not a difference."""
+
+
+def differs(repo: Path, *args: str) -> bool:
+    """``git diff --quiet ARGS``: exit 1 is a difference, 0 none; any
+    other exit is git failing, never read as either (Subtask 23c)."""
+    done = git(repo, "diff", "--quiet", *args)
+    if done.returncode not in (0, 1):
+        raise GitFailed(f"git diff in {repo} failed (exit "
+                        f"{done.returncode}): {done.stderr.strip()[-300:]}")
+    return done.returncode == 1
+
+
 def same_code(commits: Dict[str, str], where=None) -> List[str]:
     """The repositories whose working tree's code (``CODE``, or the files
-    ``where`` names) differs from ``commits``."""
-    return [name for name, (repo, paths) in (where or CODE).items()
-            if git(repo, "diff", "--quiet", commits[name], "--",
-                   *paths).returncode != 0]
+    ``where`` names) differs from ``commits``. A recorded commit the
+    clone does not hold raises ``GitFailed``: a folder begun before the
+    history rewrite of 2026-12-16 records the old hashes."""
+    changed = []
+    for name, (repo, paths) in (where or CODE).items():
+        commit = commits[name]
+        if (git(repo, "rev-parse", "--git-dir").returncode == 0 and git(
+                repo, "cat-file", "-e", f"{commit}^{{commit}}").returncode):
+            raise GitFailed(
+                f"{name}: the recorded commit {commit or '(none)'} is not "
+                f"in this clone of {repo}. A folder begun before the "
+                "history rewrite of 2026-12-16 records the old hashes "
+                "(docs/COMMIT_MAP.md maps them): begin a fresh folder")
+        if differs(repo, commit, "--", *paths):
+            changed.append(name)
+    return changed
 
 
 def write_at_once(path: Path, record: Any) -> None:
@@ -224,12 +250,16 @@ class Job:
     def check_code(self) -> None:
         if self.dry:
             return
-        changed = same_code(self.job["commits"])
+        try:
+            changed = same_code(self.job["commits"])
+            driver = same_code(self.job["driver"], DRIVER)
+        except GitFailed as e:
+            raise Refused(str(e))
         if changed:
             raise Refused("the code the cells run on is not the grid's "
                           f"({', '.join(changed)}): its cells and new ones "
                           "are not comparable")
-        if same_code(self.job["driver"], DRIVER):
+        if driver:
             raise Refused("the driver changed since this launch began: "
                           "launch again")
 
@@ -520,8 +550,13 @@ class Job:
             self.processes.stop_all()
         if status is not None:
             why += self.check_results()
-            if not self.dry and same_code(self.job["commits"]):
-                why.append("the code changed while it ran")
+            if not self.dry:
+                try:
+                    if same_code(self.job["commits"]):
+                        why.append("the code changed while it ran")
+                except GitFailed as e:
+                    why.append(f"the code could not be compared after "
+                               f"the cell: {e}")
         return self.verdict(why, stop, record, status == HARNESS_CEILING)
 
     def attempt(self, args: List[str], keys: Dict[str, str], host,

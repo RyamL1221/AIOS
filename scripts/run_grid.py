@@ -76,8 +76,8 @@ from typing import Any, Dict, List, Optional, Set
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grid_job  # noqa: E402
 from grid_job import (  # noqa: E402
-    AIOS, CEREBRUM, CODE, DRIVER, DRY_EXTRACTOR, DRY_MODELS, cerebrum, git,
-    same_code, say, write_at_once,
+    AIOS, CEREBRUM, CODE, DRIVER, DRY_EXTRACTOR, DRY_MODELS, GitFailed,
+    cerebrum, differs, git, same_code, say, write_at_once,
 )
 from grid_services import NEO4J_IMAGE, answers, direct  # noqa: E402
 
@@ -337,9 +337,7 @@ class Slurm:
         done = subprocess.run(["sbatch", "--parsable", str(path)],
                               capture_output=True, text=True,
                               env=self.environment())
-        if done.returncode:
-            raise Stop(f"sbatch: {done.stderr.strip()[-500:]}")
-        job = done.stdout.strip().split(";")[0]
+        job = job_id(done)
         write_at_once(folder / "submitted.json", {"slurm": job})
         say(f"submitted {cell['name']} as job {job}")
 
@@ -546,6 +544,24 @@ def allocation_script(root: Path, site_path: Path, site: dict,
     return path
 
 
+def job_id(done: subprocess.CompletedProcess) -> str:
+    """The job id ``sbatch --parsable`` printed (``N`` or ``N;cluster``,
+    alone on its line). A submission is made only when one was read: a
+    site's wrapper may exit 0 when it rejects a job (iLab's does,
+    Subtask 23c), so the exit status alone says nothing."""
+    if done.returncode:
+        raise Stop(f"sbatch: {done.stderr.strip()[-500:]}")
+    found = [m.group(1) for m in (
+        re.fullmatch(r"([0-9]+)(;\S+)?", line.strip())
+        for line in done.stdout.splitlines()) if m]
+    if len(found) != 1:
+        said = "; ".join(x for x in (done.stdout.strip()[-500:],
+                                     done.stderr.strip()[-500:]) if x)
+        raise Stop("sbatch exited 0 but gave no job id, so nothing was "
+                   f"submitted: {said or '(it printed nothing)'}")
+    return found[0]
+
+
 def allocation_name(root: Path) -> str:
     return "grid-" + hashlib.sha256(str(root).encode()).hexdigest()[:8]
 
@@ -607,8 +623,17 @@ class Grid:
 
     @staticmethod
     def commits(where) -> Dict[str, str]:
-        return {name: git(repo, "rev-parse", "HEAD").stdout.strip()
-                for name, (repo, _) in where.items()}
+        """Each repository's HEAD; one git cannot read is refused, never
+        recorded as an empty commit (Subtask 23c)."""
+        found = {}
+        for name, (repo, _) in where.items():
+            done = git(repo, "rev-parse", "HEAD")
+            commit = done.stdout.strip()
+            if done.returncode or not commit:
+                raise Stop(f"cannot read {name}'s commit in {repo}: "
+                           f"{done.stderr.strip()[-300:]}", REFUSED)
+            found[name] = commit
+        return found
 
     # -- what a folder is bound to ------------------------------------------
 
@@ -653,12 +678,16 @@ class Grid:
     def check_code(self) -> None:
         if self.role == "dry_run":
             return
-        changed = same_code(self.frozen["commits"])
+        try:
+            changed = same_code(self.frozen["commits"])
+            driver = same_code(self.driver, DRIVER)
+        except GitFailed as e:
+            raise Stop(str(e), REFUSED)
         if changed:
             raise Stop("the code the cells run on changed since the first "
                        f"cell ({', '.join(changed)}): its cells and new "
                        "ones are not comparable", REFUSED)
-        if same_code(self.driver, DRIVER):
+        if driver:
             raise Stop("the driver changed since this launch began: launch "
                        "again", REFUSED)
 
@@ -1367,8 +1396,17 @@ def check_role(args) -> None:
                    "there", REFUSED)
     if args.role == "check" and not args.only and not args.probe:
         raise Stop("a check needs --only CELL", REFUSED)
+    try:
+        check_tags(args)
+    except GitFailed as e:
+        raise Stop(str(e), REFUSED)
+
+
+def check_tags(args) -> None:
+    """No tracked change, and the grid's code at its tag; a git error is
+    said as one (Subtask 23c)."""
     for repo, _ in CODE.values():
-        if git(repo, "diff", "--quiet", "HEAD").returncode:
+        if differs(repo, "HEAD"):
             raise Stop(f"{repo} has tracked changes", REFUSED)
     if args.role == "grid":
         first = not (CEREBRUM / "results" / "grid" / "grid.json").exists()
@@ -1378,12 +1416,15 @@ def check_role(args) -> None:
                     p for p in paths if not p.endswith("/grid.py"))]
             tagged = git(repo, "rev-parse", "--verify", "-q",
                          f"refs/tags/{TAG}^{{commit}}")
-            if tagged.returncode:
+            if tagged.returncode == 1:
                 raise Stop(f"no tag {TAG} in {repo}: the grid's "
                            "pre-registration (Subtask 23) comes first",
                            REFUSED)
-            if git(repo, "diff", "--quiet", tagged.stdout.strip(), "--",
-                   *paths).returncode:
+            if tagged.returncode:
+                raise GitFailed(f"git rev-parse in {repo} failed (exit "
+                                f"{tagged.returncode}): "
+                                f"{tagged.stderr.strip()[-300:]}")
+            if differs(repo, tagged.stdout.strip(), "--", *paths):
                 raise Stop(f"{repo}: its code is not {TAG}'s", REFUSED)
 
 
@@ -1467,9 +1508,7 @@ def submit_allocation(root: Path, args, site: dict) -> int:
     done = subprocess.run(["sbatch", "--parsable", str(path)],
                           capture_output=True, text=True,
                           env=Slurm.environment())
-    if done.returncode:
-        raise Stop(f"sbatch: {done.stderr.strip()[-500:]}")
-    job = done.stdout.strip().split(";")[0]
+    job = job_id(done)
     say(f"submitted {path.name} as job {job}: its log is "
         f"{root}/allocations/slurm-{job}.out")
     return DONE

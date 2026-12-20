@@ -996,8 +996,10 @@ def test_a_stale_sdk_copy_or_a_conflict_copy_is_refused(monkeypatch,
 def test_the_grid_needs_its_pre_registration(monkeypatch):
     """No tag, no grid cell, on a clean tree too (Subtask 23a starts
     none)."""
-    monkeypatch.setattr(run_grid, "git", lambda repo, *a: SimpleNamespace(
-        returncode=1 if "rev-parse" in a else 0, stdout=""))
+    fake = lambda repo, *a: SimpleNamespace(  # noqa: E731
+        returncode=1 if "rev-parse" in a else 0, stdout="")
+    monkeypatch.setattr(run_grid, "git", fake)
+    monkeypatch.setattr(grid_job, "git", fake)  # differs() (Subtask 23c)
     with pytest.raises(run_grid.Stop, match="pre-registration"):
         run_grid.check_role(SimpleNamespace(role="grid", users=None,
                                             only=None, root=None,
@@ -1046,3 +1048,89 @@ def test_the_v1_driver_knows_the_150_user_schedule():
             env={"PATH": os.environ["PATH"], "DATASET": dataset})
         assert done.stdout.strip() == (
             f"{dataset} benchmarks/shared_memory/data/{schedule}.json")
+
+
+# -- Subtask 23c: a recorded commit git cannot find, a rejected job ----------
+
+def _one_commit_repo(tmp_path):
+    repo = tmp_path / "AIOS"
+    (repo / "aios").mkdir(parents=True)
+    (repo / "aios" / "a.py").write_text("1\n")
+    run = ["git", "-C", str(repo), "-c", "user.name=t", "-c",
+           "user.email=t@t.example"]
+    subprocess.run([*run, "init", "-q"], check=True)
+    subprocess.run([*run, "add", "-A"], check=True)
+    subprocess.run([*run, "commit", "-qm", "c"], check=True)
+    return repo
+
+
+def test_a_recorded_commit_not_in_the_clone_is_not_changed_code(
+        tmp_path, monkeypatch):
+    """git exits 128 for a commit it cannot find (a clone after the
+    history rewrite of 2026-12-16): that is no answer, and never "the
+    code changed"."""
+    repo = _one_commit_repo(tmp_path)
+    monkeypatch.setattr(grid_job, "CODE", {
+        "kernel": (repo, run_grid.CODE["kernel"][1])})
+    with pytest.raises(grid_job.GitFailed, match="COMMIT_MAP") as failed:
+        run_grid.same_code({"kernel": "e24a9de" + "0" * 33})
+    assert "not in" in str(failed.value)
+    # Not a repository at all: git's own words, not the commit map.
+    monkeypatch.setattr(grid_job, "CODE", {
+        "kernel": (tmp_path / "plain", run_grid.CODE["kernel"][1])})
+    (tmp_path / "plain").mkdir()
+    with pytest.raises(grid_job.GitFailed, match="git") as failed:
+        run_grid.same_code({"kernel": "e24a9de" + "0" * 33})
+    assert "COMMIT_MAP" not in str(failed.value)
+
+
+def test_a_folder_whose_commit_is_missing_is_refused_saying_so(
+        grid, monkeypatch):
+    grid([cell("a")]).run()
+
+    def missing(commits, where=None):
+        raise grid_job.GitFailed("kernel: e24a9de is not in this clone "
+                                 "(docs/COMMIT_MAP.md)")
+
+    monkeypatch.setattr(run_grid, "same_code", missing)
+    with pytest.raises(run_grid.Stop, match="COMMIT_MAP") as stop:
+        grid([cell("a")]).run()
+    assert stop.value.status == run_grid.REFUSED
+    assert "code the cells run on" not in str(stop.value)
+
+
+def test_an_unreadable_commit_is_never_recorded(tmp_path):
+    (tmp_path / "plain").mkdir()
+    with pytest.raises(run_grid.Stop, match="commit") as stop:
+        run_grid.Grid.commits({"kernel": (tmp_path / "plain", [])})
+    assert stop.value.status == run_grid.REFUSED
+
+
+def test_a_git_error_at_launch_is_not_called_tracked_changes(
+        tmp_path, monkeypatch):
+    (tmp_path / "plain").mkdir()
+    monkeypatch.setattr(run_grid, "CODE", {
+        "kernel": (tmp_path / "plain", ["aios"])})
+    args = SimpleNamespace(role="check", only=["a"], probe=False,
+                           users=None, root=None, stage=None)
+    with pytest.raises(run_grid.Stop, match="git") as stop:
+        run_grid.check_role(args)
+    assert "tracked changes" not in str(stop.value)
+    repo = _one_commit_repo(tmp_path)
+    monkeypatch.setattr(run_grid, "CODE", {"kernel": (repo, ["aios"])})
+    run_grid.check_role(args)
+    (repo / "aios" / "a.py").write_text("2\n")
+    with pytest.raises(run_grid.Stop, match="tracked changes"):
+        run_grid.check_role(args)
+
+
+@pytest.mark.parametrize("printed", [
+    "", "Please do not specify the number of CPUs"])
+def test_a_rejected_job_is_not_taken_for_a_submission(grid, slurm, printed):
+    """iLab's sbatch exits 0 when it rejects a job: no job id, no
+    submission; the driver stops and shows what sbatch printed."""
+    (slurm.tools / "sbatch").write_text(f"#!/bin/bash\necho '{printed}'\n")
+    with pytest.raises(run_grid.Stop, match="no job id") as stop:
+        submit(grid, [cell("a")], SITE).run()
+    assert printed in str(stop.value)
+    assert not (grid.root / "probe" / "submitted.json").exists()

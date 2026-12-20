@@ -800,3 +800,58 @@ def test_a_ports_claim_is_read_from_this_try_on(tmp_path):
         handle.write("Listening on 127.0.0.1:5001\n")
     assert grid_services.owns(log, 5001, since)
     assert not grid_services.owns(tmp_path / "gone.log", 5001, 0)
+
+
+# -- Subtask 23c: what the first real jobs on iLab showed ---------------------
+
+def test_the_example_site_names_no_cpu_count(tmp_path):
+    """iLab refuses a job that names a CPU count ("Please do not specify
+    the number of CPUs"): the example site asks for none, and a site
+    without ``cpus`` writes no such line. A site that names one still
+    gets it (another cluster's)."""
+    example = ROOT / "scripts" / "grid_site.example.json"
+    site = run_grid.load_site(example)
+    assert "cpus" not in site["slurm"]
+    assert "CPU" in json.loads(example.read_text())["_"]
+    one = cell("a")
+    folder = tmp_path / "cells" / "a"
+    folder.mkdir(parents=True)
+    scripts = [
+        run_grid.allocation_script(tmp_path / "g", example, site, [
+            "--role", "check", "--prefix", "p", "--probe"]),
+        run_grid.Slurm(site).script(folder, one)]
+    for path in scripts:
+        assert "cpus-per-task" not in path.read_text()
+    named = {**site, "slurm": {**site["slurm"], "cpus": 4}}
+    assert "#SBATCH --cpus-per-task=4" in run_grid.Slurm(named).script(
+        folder, one).read_text()
+
+
+@pytest.mark.parametrize("printed", [
+    "", "Please do not specify the number of CPUs"])
+def test_a_rejected_allocation_is_not_taken_for_a_job(
+        tmp_path, monkeypatch, capsys, printed):
+    """iLab's sbatch is a wrapper that exits 0 when it rejects a job: a
+    submission is made only when a job id was read."""
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps(SITE))
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name, text in (("squeue", ""), ("sbatch", f"echo '{printed}'")):
+        (tools / name).write_text(f"#!/bin/bash\n{text}\n")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    args = SimpleNamespace(
+        role="check", prefix="p", stage=None, approve=[], only=None,
+        users=None, free_only=False, probe=True, no_submit=False,
+        rerun=None, accept_lost=None, site=site)
+    with pytest.raises(run_grid.Stop, match="no job id") as stop:
+        run_grid.submit_allocation(tmp_path / "g", args,
+                                   run_grid.load_site(site))
+    assert printed in str(stop.value)
+    assert "submitted" not in capsys.readouterr().out
+    # What a real sbatch --parsable prints is taken.
+    (tools / "sbatch").write_text("#!/bin/bash\necho '2067286;rlab'\n")
+    assert run_grid.submit_allocation(
+        tmp_path / "g", args, run_grid.load_site(site)) == run_grid.DONE
+    assert "as job 2067286:" in capsys.readouterr().out

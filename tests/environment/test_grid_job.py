@@ -928,3 +928,16 @@ def test_every_cells_kernel_starts_from_the_committed_example(tmp_path):
         assert not any(keys["huggingface"].values())
         assert "11434" not in json.dumps(made["llms"]) \
             and "localhost:11434" not in json.dumps(memory["embedding"])
+
+
+def test_a_recorded_commit_git_cannot_find_is_said_so(job, monkeypatch):
+    """Subtask 23c: a clone without the recorded commit (the history
+    rewrite of 2026-12-16) refuses with git's reason, before and after
+    the cell, never as code that changed."""
+    def missing(commits, where=None):
+        raise grid_job.GitFailed("kernel: e24a9de is not in this clone "
+                                 "(docs/COMMIT_MAP.md)")
+
+    monkeypatch.setattr(grid_job, "same_code", missing)
+    why = refused(job())
+    assert "COMMIT_MAP" in why and "code the cells run on" not in why
