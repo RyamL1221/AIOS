@@ -1170,8 +1170,9 @@ pack up (Slurm's `KillWait`) is the site's.
     untested beyond two. On iLab the Ollama version is the unpacked
     release; the laptop's app updates itself (item 11).
 11. **Before the first cell**: which Ollama, 0.40.16 or a later one. The
-    laptop's app installed 0.40.22 by itself by 2026-12-20 (it had
-    downloaded 0.40.21 earlier); every run since 2026-11-14, every grid
+    laptop's app installed 0.40.22 by itself on 2026-12-14 (its server
+    log; it had downloaded 0.40.21 earlier); every run since 2026-11-14
+    13:30 EST, every grid
     check among them, used 0.40.16 (`MODELS.md`). Each
     cell runs the program it finds, so on the laptop an update of the
     app changes it and the next cell refuses; a laptop grid on 0.40.16

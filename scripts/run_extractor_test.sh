@@ -295,7 +295,7 @@ start_kernel() {  # $1 = cell
 
 state_of() {  # $1 = cell: absent, complete, or why it cannot be read
     [ -e "$ROOT/$WINDOW/$1/not_again" ] && {
-        echo "set aside: provider errors, or the code changed"; return 0; }
+        echo "set aside: provider errors, or the code changed or could not be compared"; return 0; }
     rule state --window "$WINDOW" --root "$OUTROOT" --cell "$1" \
         ${OPTIONS[@]+"${OPTIONS[@]}"}
 }

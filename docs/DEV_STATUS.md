@@ -5717,8 +5717,8 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   225) and apart after; with them, the measures read from an answer
   (`profile_facts_in_answer` in 11 of 27 trials) and the cell's
   embedding requests (163 on iLab, 155 on the laptop), of which the
-  probe scorer's (63 and 55: one per text, the 9 scored facts and the
-  answers' 54 and 46 sentences). On the laptop the v2 cell, at the
+  probe scorer made 63 and 55, one per text: the 9 scored facts and
+  the answers' 54 and 46 sentences. On the laptop the v2 cell, at the
   same cell code and Ollama version, gave its 18 answers and 6 letters
   identically in three runs over eight days (`grid_check` and
   `grid_check_job2` of the evening of 2026-12-12 local time, and this
@@ -5750,7 +5750,8 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   next launch would have read it; its check of the tree still said
   "tracked changes" for a git error; FULL_GRID.md still said a missing
   job id is a rejection, and that every recorded run used Ollama
-  0.40.16 (only those since 2026-11-14). And 5 imprecisions, fixed.
+  0.40.16 (only those since 2026-11-14 13:30 EST). And 5 imprecisions,
+  fixed. The third pass found no error and 4 imprecisions, fixed.
 
 ## Notes for the paper
 
@@ -6916,8 +6917,8 @@ These fail on `workshop-postrun` too and are not caused by later work.
     whole extension, 1,024 for the scored cells after those reloads.
     210 prompts answered under both gave 210 identical answers.
     (c) An update (0.40.21) is downloaded and would load at Ollama's
-    next restart; the runs used 0.40.16. By 2026-12-20
-    the app had installed 0.40.22 by itself; a local cell runs the
+    next restart; the runs used 0.40.16. On 2026-12-14 (its
+    server log) the app installed 0.40.22 by itself; a local cell runs the
     `ollama` on PATH, so Subtask 23c's laptop cells ran 0.40.16's
     release, put first on PATH for that run only.
     The full grid's driver (Subtask 23a) records the runner's settings,
