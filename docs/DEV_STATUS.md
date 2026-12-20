@@ -5674,7 +5674,10 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
     the launch's checks said "tracked changes" or "no tag" for a git
     error (now git's error); the extractor test's driver
     (`run_extractor_test.sh`) had a `same_code` of its own with the same
-    bug (fixed the same way); Cerebrum's `lme_run --require-tag` said
+    bug, and a check of the tree that said "tracked changes" for a git
+    error (both fixed: a launch stops with git's reason, and a cell
+    whose code cannot be compared after it ran is set aside and marked,
+    never read); Cerebrum's `lme_run --require-tag` said
     "absent" for a git error (now git's error; it now takes a tag only).
     Cerebrum's `_git_commit` (None on an error, so a run refuses) and
     `check_conflict_copies.py` (an error lists no tracked file, so it
@@ -5712,12 +5715,14 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   match: 35 of 42 differ (the v2 cell 14 of 18, the v1 cells 21 of 24),
   the two texts typically alike for their first 62 words (median; 5 to
   225) and apart after; with them, the measures read from an answer
-  (`profile_facts_in_answer` in 11 of 27 trials) and the embedding
-  calls the probe scorer makes for an answer's sentences (163 on iLab,
-  155 on the laptop: 54 and 46 sentences). On the laptop the v2 cell,
-  at the same cell code and Ollama version, gave its 18 answers and 6
-  letters identically in three runs over a week (`grid_check` and
-  `grid_check_job2` of 2026-12-13, and this one). Every run recorded no
+  (`profile_facts_in_answer` in 11 of 27 trials) and the cell's
+  embedding requests (163 on iLab, 155 on the laptop), of which the
+  probe scorer's (63 and 55: one per text, the 9 scored facts and the
+  answers' 54 and 46 sentences). On the laptop the v2 cell, at the
+  same cell code and Ollama version, gave its 18 answers and 6 letters
+  identically in three runs over eight days (`grid_check` and
+  `grid_check_job2` of the evening of 2026-12-12 local time, and this
+  one). Every run recorded no
   restore from Ollama's prompt cache, known issue 24's mechanism, and
   that issue's rate is about 2 to 7% of repeated prompts on one
   machine. So this is the machine. With 24 outcomes, their agreement is
@@ -5726,7 +5731,9 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   170 cells is therefore a necessity for the answers and what is
   computed from them, a precaution for the blocks and the store's
   measures. Which machine is not decided.
-- **What the review found** (rule 6, one review): 5 errors, all fixed.
+- **What the review found** (rule 6: a review, a verify pass, and a
+  third pass because the verify pass found errors): 5 errors, all
+  fixed.
   The answer count counted each v2 integration answer twice (the
   trial's chat is that probe) and a decision's letter as an answer
   (38 of 51, now 35 of 42); the after-cell check had no test; the
@@ -5736,7 +5743,14 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   348 s; the documented links came before moving the old folders aside,
   so `ln -s` would have made a link inside the old folder. And 13
   imprecisions, fixed or stated (one claim of the review was not
-  borne out: the time-stamp mask does match, and is needed).
+  borne out: the time-stamp mask does match, and is needed). The
+  verify pass found 4 errors in the fixes, all fixed with a test that
+  failed first where code: the extractor driver's new check exited
+  on a git failure after a cell before setting the cell aside, so the
+  next launch would have read it; its check of the tree still said
+  "tracked changes" for a git error; FULL_GRID.md still said a missing
+  job id is a rejection, and that every recorded run used Ollama
+  0.40.16 (only those since 2026-11-14). And 5 imprecisions, fixed.
 
 ## Notes for the paper
 

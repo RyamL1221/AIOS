@@ -509,3 +509,62 @@ def test_a_recorded_commit_the_clone_lacks_is_said_so(tmp_path):
     assert "COMMIT_MAP" in done.stderr
     assert "the code changed" not in done.stderr
     assert not harness_calls(calls)
+
+
+def failing_git(tmp_path, revision):
+    """``git`` that exits 128 on ``diff --quiet REV`` for a REV matching
+    the bash pattern ``revision``; every other call is the real git."""
+    import shutil
+    real = shutil.which("git")
+    stub = tmp_path / "bin" / "git"
+    stub.write_text(f"""#!/bin/bash
+args=("$@")
+for i in "${{!args[@]}}"; do
+    if [ "${{args[$i]}}" = diff ] && [ "${{args[$((i + 1))]}}" = --quiet ] \\
+            && [[ "${{args[$((i + 2))]}}" =~ {revision} ]]; then
+        echo "fatal: stubbed failure" >&2; exit 128
+    fi
+done
+exec {real} "$@"
+""")
+    stub.chmod(0o755)
+
+
+def test_git_failing_at_the_start_is_not_changed_code(tmp_path):
+    """Subtask 23c: git diff exiting 128 on a recorded commit stops the
+    launch with git's reason, not "the code changed"."""
+    real_git(tmp_path)
+    done, _ = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 0, done.stdout + done.stderr
+    failing_git(tmp_path, "^[0-9a-f]{40}$")
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "git diff in" in done.stderr
+    assert "the code changed" not in done.stderr
+    assert not harness_calls(calls)
+
+
+def test_git_failing_after_a_cell_sets_it_aside(tmp_path):
+    """Subtask 23c's verify pass: a cell whose code could not be compared
+    after it ran is set aside and marked, never left to be read."""
+    real_git(tmp_path)
+    failing_git(tmp_path, "^[0-9a-f]{40}$")
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "CODE NOT COMPARED" in done.stdout
+    assert "CODE CHANGED" not in done.stdout
+    assert len(harness_calls(calls)) == 1
+    window = window_dir(tmp_path)
+    (aside,) = (window / "set_aside").glob("*")
+    assert list(window.glob("*/not_again"))
+
+
+def test_git_failing_on_the_tree_is_not_tracked_changes(tmp_path):
+    """The launch's own check of the working tree says git's error."""
+    real_git(tmp_path)
+    failing_git(tmp_path, "^HEAD$")
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "git diff in" in done.stderr
+    assert "tracked changes" not in done.stderr
+    assert not harness_calls(calls)

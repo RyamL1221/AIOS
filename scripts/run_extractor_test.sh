@@ -146,8 +146,15 @@ fi
     echo "the AIOS venv's Cerebrum copy is stale: reinstall it" >&2
     exit 1; }
 clean() {  # $1 = repo: prints HEAD, or fails on tracked changes
-    [ "$DRY_RUN" = 1 ] || git -C "$1" diff --quiet HEAD || {
-        echo "$1 has tracked changes" >&2; return 1; }
+    if [ "$DRY_RUN" != 1 ]; then
+        git -C "$1" diff --quiet HEAD
+        case $? in
+            0) ;;
+            1) echo "$1 has tracked changes" >&2; return 1 ;;
+            *) echo "git diff in $1 failed: no answer about its tree" >&2
+               return 1 ;;
+        esac
+    fi
     git -C "$1" rev-parse HEAD
 }
 HARNESS_COMMIT=$(clean "$CEREBRUM") || exit 1
@@ -164,24 +171,24 @@ AIOS_CODE=(aios runtime scripts/set_memory_mode.py requirements-lock.txt
 same_code() {  # $1, $2 = a harness and a kernel commit; the working
     # trees' code against them (a document may change during a run)
     [ "$DRY_RUN" = 1 ] && return 0
-    code_as_at "$CEREBRUM" "$1" "${CEREBRUM_CODE[@]}" \
-        && code_as_at "$AIOS" "$2" "${AIOS_CODE[@]}"
+    code_as_at "$CEREBRUM" "$1" "${CEREBRUM_CODE[@]}" || return $?
+    code_as_at "$AIOS" "$2" "${AIOS_CODE[@]}"
 }
 code_as_at() {  # $1 = repo, $2 = commit, the rest = paths: 0 the same,
-    # 1 changed; git failing is no answer and stops the driver (23c)
+    # 1 changed, 2 git failed (said here): no answer either way (23c)
     local repo=$1 commit=$2 status
     shift 2
     if ! git -C "$repo" cat-file -e "$commit^{commit}" 2>/dev/null; then
         echo "the recorded commit $commit is not in $repo: for example," \
              "a cell recorded before the history rewrite of 2026-12-16" \
              "names an old hash (docs/COMMIT_MAP.md maps it). Ask." >&2
-        exit 1
+        return 2
     fi
     git -C "$repo" diff --quiet "$commit" -- "$@"
     status=$?
     if [ "$status" -gt 1 ]; then
         echo "git diff in $repo failed (exit $status). Ask." >&2
-        exit 1
+        return 2
     fi
     return "$status"
 }
@@ -190,10 +197,15 @@ code_as_at() {  # $1 = repo, $2 = commit, the rest = paths: 0 the same,
 # one, as long as nothing has been read.
 if [ -s "$ROOT/ran_at" ]; then
     while read -r harness kernel <&3; do
-        same_code "$harness" "$kernel" || {
-            echo "the code changed since a cell ran ($harness, $kernel):" \
-                 "its cells and new ones are not comparable. Ask." >&2
-            exit 1; }
+        same_code "$harness" "$kernel"
+        case $? in
+            0) ;;
+            1) echo "the code changed since a cell ran ($harness," \
+                    "$kernel): its cells and new ones are not" \
+                    "comparable. Ask." >&2
+               exit 1 ;;
+            *) exit 1 ;;  # git's reason is said above
+        esac
     done 3< <(sort -u "$ROOT/ran_at")
 fi
 frozen() {  # $1 = name, $2 = value: as at the test's first cell
@@ -334,10 +346,18 @@ run_cell() {  # name benchmark provider first users variant
         --output "$OUTROOT/$WINDOW/$name" > "$LOGS/$name.log" 2>&1)
     local status=$?
     stop_kernel
-    same_code "$HARNESS_COMMIT" "$KERNEL_COMMIT" || {
-        [ -e "$ROOT/$WINDOW/$name" ] && set_aside "$name" "code changed"
+    same_code "$HARNESS_COMMIT" "$KERNEL_COMMIT"
+    local compared=$?
+    if [ "$compared" -ne 0 ]; then
+        # Changed, or not comparable (git failed): either way not read.
+        local why="code changed" said="CODE CHANGED"
+        if [ "$compared" -gt 1 ]; then
+            why="code not compared: git failed"; said="CODE NOT COMPARED"
+        fi
+        [ -e "$ROOT/$WINDOW/$name" ] && set_aside "$name" "$why"
         mark "$name"
-        echo "$(date) CODE CHANGED during $name: it is not read"; exit 1; }
+        echo "$(date) $said during $name: it is not read"; exit 1
+    fi
     # None of these is in any recorded kernel log of the four backends'
     # smokes. A write such a call lost can also break an absolute line,
     # so the cell is not read at all.

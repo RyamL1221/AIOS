@@ -1024,6 +1024,8 @@ a key.
   ```bash
   cd ../Cerebrum/results
   for d in grid_check grid_check8 grid; do
+      # Done already (a second run): leave it.
+      [ "$(readlink "$d")" = "/common/users/NETID/grid/$d" ] && continue
       if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$d.pre-rewrite"; fi
       mkdir -p "/common/users/NETID/grid/$d"
       ln -sn "/common/users/NETID/grid/$d" "$d"
@@ -1036,9 +1038,10 @@ a key.
 *Then one job at a time*, the next only when `squeue --me` shows the
 last gone. Start with 1 or 2 GPUs: the cluster is often full (70 of its
 70 GPUs in use at one moment), and Slurm's estimate of a start was no
-guide (one of 2.5 days became 39 minutes). If the driver says sbatch
-gave no job id, sbatch rejected the job (iLab's wrapper exits 0 when it
-does): what sbatch printed follows.
+guide (one of 2.5 days became 39 minutes). If the driver says no job
+id could be read, sbatch most likely rejected the job (iLab's wrapper
+exits 0 when it does): what sbatch printed follows; look at `squeue
+--me` before submitting again.
 
 1. *The probe alone*, one GPU: every service, no cell.
    ```bash
@@ -1168,7 +1171,8 @@ pack up (Slurm's `KillWait`) is the site's.
     release; the laptop's app updates itself (item 11).
 11. **Before the first cell**: which Ollama, 0.40.16 or a later one. The
     laptop's app installed 0.40.22 by itself by 2026-12-20 (it had
-    downloaded 0.40.21 earlier); every recorded run used 0.40.16. Each
+    downloaded 0.40.21 earlier); every run since 2026-11-14, every grid
+    check among them, used 0.40.16 (`MODELS.md`). Each
     cell runs the program it finds, so on the laptop an update of the
     app changes it and the next cell refuses; a laptop grid on 0.40.16
     would run that release from PATH, as Subtask 23c's laptop cells
