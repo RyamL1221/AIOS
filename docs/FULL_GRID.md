@@ -1011,21 +1011,27 @@ a key.
   and `mem_gb` 24 a GPU (24 for one, 48 for two). No `slurm.cpus`: iLab
   rejects any job that names a CPU count ("Please do not specify the
   number of CPUs"), and without it the script asks for none.
-- Each grid folder a link to a folder under the users quota. Not
-  `Cerebrum/results` itself: in a fresh clone it holds 127 tracked
-  files.
-  ```bash
-  mkdir -p /common/users/NETID/grid/{grid_check,grid_check8,grid}
-  for d in grid_check grid_check8 grid; do
-      ln -s /common/users/NETID/grid/$d ../Cerebrum/results/$d
-  done
-  ```
 - After the history rewrite, fresh check folders. A folder records the
   commits it began with, and those of 2026-12-15 and 16 name the old
   hashes (`e24a9de`, `ceffbcb`), which a fresh clone does not hold: the
   driver refuses such a folder, saying the commit is missing
-  (`docs/COMMIT_MAP.md` maps it). Move the old folders aside, as a
-  record, and make the three anew.
+  (`docs/COMMIT_MAP.md` maps it). So first move the old folders aside,
+  as a record (a link, or the folder itself), whatever they are now.
+- Then each grid folder a link to a new folder under the users quota.
+  Not `Cerebrum/results` itself: in a fresh clone it holds 127 tracked
+  files. (`ln -s` onto a folder that is still there makes the link
+  inside it, hence the move first.)
+  ```bash
+  cd ../Cerebrum/results
+  for d in grid_check grid_check8 grid; do
+      if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$d.pre-rewrite"; fi
+      mkdir -p "/common/users/NETID/grid/$d"
+      ln -sn "/common/users/NETID/grid/$d" "$d"
+  done
+  cd -
+  ```
+  The folders the old links point to stay where they are, under their
+  first names; only the links are renamed.
 
 *Then one job at a time*, the next only when `squeue --me` shows the
 last gone. Start with 1 or 2 GPUs: the cluster is often full (70 of its
@@ -1063,9 +1069,9 @@ does): what sbatch printed follows.
    ```
    The log: a probe again, `start v2_qwen_inhouse_kernel_h2 (3 users`,
    then the cell's size and the quota's room, and `1 of 1 cells
-   complete`. On 2026-12-15 the cell took 5 min 24 s, after about 2.5
-   minutes of start-up (the probe); the same cell took 3 min 55 s on the
-   laptop on 2026-12-20.
+   complete`. On 2026-12-15 the cell took 5 min 24 s by this log, after
+   about 2.5 minutes of start-up (the probe): 316 s by its record,
+   where the laptop's three runs of it took 234 to 348 s.
    *Send back*: `tar czf ~/step2.tgz --exclude stores.tar.gz
    allocations/slurm-*.out cells` from the same folder.
 3. *Eight free cells*, two GPUs (`slurm.gpus` 2, `mem_gb` 48), two cells
@@ -1083,9 +1089,9 @@ does): what sbatch printed follows.
    The log: two `start` lines after the probe, a new one as each cell
    ends, and `8 of 8 cells complete`. Each cell's `cell.json` names its
    A4500 in `hardware.gpus`, and its `concurrency.json` the cell beside
-   it. On 2026-12-16: 8 of 8 complete, 86 to 103 s each, with or
-   without a neighbour, Qwen and Llama alike (82 to 112 s each on the
-   laptop).
+   it. On 2026-12-16: 8 of 8 complete, 80 to 97 s each by their records,
+   with or without a neighbour, Qwen and Llama alike (82 to 112 s each
+   on the laptop).
    *Send back* `tar czf ~/step3.tgz --exclude stores.tar.gz
    allocations/slurm-*.out cells` from `results/grid_check8`.
 
@@ -1094,8 +1100,8 @@ does): what sbatch printed follows.
 Ollama's CUDA build pins to one GPU and logs the lines the job reads;
 Neo4j runs under Singularity as a plain user; 24 GB a GPU and no CPU
 count named are enough for a free cell; an A4500 runs a cell in about
-the laptop's time (the v1 cells 0.78 to 1.07 times it, the v2 cell 1.38
-times), well inside the stop's margin, so the statement's hours and a
+the laptop's time (the v1 cells 0.72 to 1.00 times it; the v2 cell
+within the laptop's own spread), so the statement's hours and a
 `time_factor` of 1.0 hold for now. Its answers are not the laptop's
 (Subtask 23c; "What the pre-registration still has to decide", item
 10). Not shown: eight model servers loading at once from the
@@ -1147,23 +1153,26 @@ pack up (Slurm's `KillWait`) is the site's.
     iLab A4500 and on the laptop, same code, Ollama 0.40.16, digests,
     batch and context: the stored rows, the memory blocks, the injected
     rows, the judge-free measures of the store and the block, the
-    probes' `passed` and the decision letters are identical; 38 of 51
-    answers are not, and with them what is computed from an answer
-    (`profile_facts_in_answer` moved in 11 of 27 trials), while the
-    laptop repeats a cell's answers exactly. So one kind of machine for
-    all cells is a necessity for the answers and every judged score, a
-    precaution for the blocks and the store's measures. An A4500 runs a
-    cell in about the laptop's time (0.78 to 1.38 times it). iLab runs
+    probes' `passed` and the decision letters are identical; 35 of 42
+    free-text answers are not, and with them what is computed from an
+    answer (`profile_facts_in_answer` moved in 11 of 27 trials), while
+    the laptop gave the v2 cell's answers identically in three runs over
+    a week. So one kind of machine for all cells is a necessity for the
+    answers and every judged score, a precaution for the blocks and the
+    store's measures. An A4500 runs a cell in about the laptop's time
+    (the v1 cells 0.72 to 1.00 times it, the v2 cell within the
+    laptop's own spread). iLab runs
     one job at a time and is often full (70 of 70 GPUs in use at one
     moment), its start estimates no guide; up to 8 cells at once is
     untested beyond two. On iLab the Ollama version is the unpacked
     release; the laptop's app updates itself (item 11).
-11. **Before the first cell**: Ollama 0.40.21, downloaded and waiting for
-    a restart, taken or kept out (each cell runs the installed program,
-    so on the laptop an update of the app changes it, and the next cell
-    refuses; on iLab it is the release unpacked). By 2026-12-20 the app
-    had installed 0.40.22 by itself: a laptop grid on 0.40.16 would run
-    that release from PATH, as Subtask 23c's laptop cells did; native Mem0's install
+11. **Before the first cell**: which Ollama, 0.40.16 or a later one. The
+    laptop's app installed 0.40.22 by itself by 2026-12-20 (it had
+    downloaded 0.40.21 earlier); every recorded run used 0.40.16. Each
+    cell runs the program it finds, so on the laptop an update of the
+    app changes it and the next cell refuses; a laptop grid on 0.40.16
+    would run that release from PATH, as Subtask 23c's laptop cells
+    did; on iLab it is the release unpacked; native Mem0's install
     (DEV_STATUS open decision 1); gpt-4o's retirement date on the
     deployment itself.
 

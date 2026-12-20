@@ -941,3 +941,18 @@ def test_a_recorded_commit_git_cannot_find_is_said_so(job, monkeypatch):
     monkeypatch.setattr(grid_job, "same_code", missing)
     why = refused(job())
     assert "COMMIT_MAP" in why and "code the cells run on" not in why
+
+
+def test_a_commit_lost_while_a_cell_ran_fails_it_saying_so(job,
+                                                          monkeypatch):
+    """The check after the cell: git failing there fails the cell with
+    git's reason, not "the code changed" (Subtask 23c)."""
+    def lost(commits, where=None):
+        raise grid_job.GitFailed("kernel: e24a9de is not in this clone "
+                                 "(docs/COMMIT_MAP.md)")
+
+    made = job(services=FakeServices(during=lambda: monkeypatch.setattr(
+        grid_job, "same_code", lost)))
+    why = failed(made)[0]
+    assert "could not be compared" in why and "COMMIT_MAP" in why
+    assert "the code changed" not in why

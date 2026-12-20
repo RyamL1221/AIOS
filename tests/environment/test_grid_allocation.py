@@ -848,10 +848,14 @@ def test_a_rejected_allocation_is_not_taken_for_a_job(
     with pytest.raises(run_grid.Stop, match="no job id") as stop:
         run_grid.submit_allocation(tmp_path / "g", args,
                                    run_grid.load_site(site))
-    assert printed in str(stop.value)
+    assert (printed or "(it printed nothing)") in str(stop.value)
+    assert "squeue --me" in str(stop.value)
     assert "submitted" not in capsys.readouterr().out
-    # What a real sbatch --parsable prints is taken.
-    (tools / "sbatch").write_text("#!/bin/bash\necho '2067286;rlab'\n")
-    assert run_grid.submit_allocation(
-        tmp_path / "g", args, run_grid.load_site(site)) == run_grid.DONE
-    assert "as job 2067286:" in capsys.readouterr().out
+    # What sbatch --parsable prints is taken: N, or N;cluster, alone on
+    # its line, after any banner a wrapper adds.
+    for said in ("2067286", "2067286;cluster", "a banner\n2067286"):
+        (tools / "sbatch").write_text(
+            f"#!/bin/bash\nprintf '{said}\\n'\n")
+        assert run_grid.submit_allocation(
+            tmp_path / "g", args, run_grid.load_site(site)) == run_grid.DONE
+        assert "as job 2067286:" in capsys.readouterr().out

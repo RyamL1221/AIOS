@@ -492,3 +492,20 @@ def test_the_dry_run_passes_its_models_on(tmp_path):
                "mini=ollama/stub-mini --users 1" in c for c in rule)
     assert all("--backend-ceiling 0.5" in c for c in harness_calls(calls))
     assert all("--loop asyncio" in c for c in kernels(calls))
+
+
+def test_a_recorded_commit_the_clone_lacks_is_said_so(tmp_path):
+    """Subtask 23c: git exits 128 for a recorded commit it cannot find
+    (a clone after the history rewrite of 2026-12-16): that is no
+    "the code changed", and the driver stops saying so."""
+    real_git(tmp_path)
+    done, _ = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 0, done.stdout + done.stderr
+    (ran_at,) = tmp_path.rglob("ran_at")
+    harness, kernel = ran_at.read_text().split()[:2]
+    ran_at.write_text(f"{harness} e24a9de{'0' * 33}\n")
+    done, calls = launch(tmp_path, EXTRACTOR_SPEND_APPROVED="nano")
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "COMMIT_MAP" in done.stderr
+    assert "the code changed" not in done.stderr
+    assert not harness_calls(calls)

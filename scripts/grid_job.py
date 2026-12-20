@@ -149,9 +149,11 @@ def same_code(commits: Dict[str, str], where=None) -> List[str]:
                 repo, "cat-file", "-e", f"{commit}^{{commit}}").returncode):
             raise GitFailed(
                 f"{name}: the recorded commit {commit or '(none)'} is not "
-                f"in this clone of {repo}. A folder begun before the "
-                "history rewrite of 2026-12-16 records the old hashes "
-                "(docs/COMMIT_MAP.md maps them): begin a fresh folder")
+                f"in this clone of {repo}: for example, a folder begun "
+                "before the history rewrite of 2026-12-16 records the old "
+                "hashes (docs/COMMIT_MAP.md maps them), and a shallow "
+                "clone or an unpushed commit lacks one. Begin a fresh "
+                "folder, or fetch the commit")
         if differs(repo, commit, "--", *paths):
             changed.append(name)
     return changed

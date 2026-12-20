@@ -92,7 +92,7 @@ do not describe this branch.
 | 22 | Second runtime: the library's shared layer on LangGraph (`SECOND_RUNTIME.md`) | Done: REPRODUCED on Profile and Integration (keyword, 30 paired users); judged beside it; tag `neurips-subtask-22` |
 | 23a | Everything option (c) needs before a grid cell can start (`FULL_GRID.md`, "Build order" and "Built") | Done (2026-12-13): the cells, the driver and its jobs (this laptop or Slurm), the judge window and the analysis; dry run 170 of 170; one real local cell; no paid call, no grid cell, nothing run on iLab; tag `neurips-subtask-23a` |
 | 23b | One Slurm job for the whole grid on iLab (`FULL_GRID.md`, "On iLab: one job") | Done (2026-12-15): the single-allocation mode, resume, a stage with nobody present, quotas, what ran beside each cell, Slurm's files in the key search; dry run with a kill and a resume; no paid call, nothing run on iLab; tag `neurips-subtask-23b` |
-| 23c | Fixes from the first real iLab jobs and the history rewrite; iLab against the laptop | Done (2026-12-20): no CPU count in the example site, a rejected sbatch is no submission, a missing commit is said as one; the iLab steps as they worked; nine cells on both machines: blocks, rows and judge-free outcomes identical, 38 of 51 answers not; no paid call, nothing run on iLab; tag `neurips-subtask-23c` |
+| 23c | Fixes from the first real iLab jobs and the history rewrite; iLab against the laptop | Done (2026-12-20): no CPU count in the example site, a rejected sbatch is no submission, a missing commit is said as one; the iLab steps as they worked; nine cells on both machines: blocks, rows, probe outcomes and decision letters identical, 35 of 42 answers not; no paid call, nothing run on iLab; tag `neurips-subtask-23c` |
 
 ### Subtask 1
 
@@ -5633,29 +5633,34 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   `linux-x86_64`, Ollama 0.40.16 without root, the three digests the
   laptop's, batch 512 and context 16384, Neo4j under Singularity,
   `kernel` true, Slurm's GPU id nvidia-smi's. One cell
-  (`v2_qwen_inhouse_kernel_h2`, 3 users) complete in 5 min 24 s, after
-  about 2.5 min of start-up. Eight v1 cells, two at a time on 2 GPUs:
-  8 of 8 complete, 86 to 103 s each, with or without a neighbour, Qwen
-  and Llama alike. iLab runs one job at a time and was often full (70
-  of its 70 GPUs in use at one moment); Slurm's start estimates were no
-  guide (one of 2.5 days became 39 minutes).
-- **The speed.** The same nine cells on this laptop (below): the v1
-  cells took 82 to 112 s, so iLab 0.78 to 1.07 times the laptop's time;
-  the v2 cell 235 s, so iLab 1.38 times. An A4500 is about the laptop's
-  speed: the statement's hours and `time_factor` 1.0 hold for now (a
-  cell is stopped past twice its expected hours and half an hour).
+  (`v2_qwen_inhouse_kernel_h2`, 3 users) complete in 5 min 24 s by the
+  driver's log, after about 2.5 min of start-up. Eight v1 cells, two at
+  a time on 2 GPUs: 8 of 8 complete, about 90 s each, with or without a
+  neighbour, Qwen and Llama alike. iLab runs one job at a time and was
+  often full (70 of its 70 GPUs in use at one moment); Slurm's start
+  estimates were no guide (one of 2.5 days became 39 minutes).
+- **The speed**, by each cell's own record (`cell.json`, start to end)
+  on both machines: the v1 cells took 80 to 97 s on iLab and 82 to 112
+  s on this laptop (iLab 0.72 to 1.00 times the laptop's time); the v2
+  cell 316 s on iLab, and 234, 325 and 348 s in the laptop's three runs
+  of it. An A4500 is about the laptop's speed: the statement's hours and
+  `time_factor` 1.0 hold for now (a cell is stopped past twice its
+  expected hours and half an hour).
 - **Fixes**, each with a test that failed first:
   - *No CPU count.* iLab rejects any job that names one ("Please do not
     specify the number of CPUs"). `slurm.cpus` was already optional in
     the driver; the example site set it to 32, so every script asked.
     It is out of the example, whose remark says why; a site without it
-    writes no `--cpus-per-task` line.
+    writes no `--cpus-per-task` line. The example's models and Neo4j
+    image are now in the home directory, as on iLab.
   - *A rejected submission.* iLab's `sbatch` is a wrapper that exits 0
     when it rejects a job, so the driver said "submitted ... as job :"
     with an empty id and a log named `slurm-.out`. A submission is now
-    made only when a job id was read (`N` or `N;cluster` alone on a
-    line, `run_grid.job_id`); otherwise the driver stops and shows what
-    sbatch printed. Both the allocation and the per-cell job.
+    recorded only when a job id was read (`N` or `N;cluster` alone on a
+    line, after any banner: `run_grid.job_id`); otherwise the driver
+    stops, shows what sbatch printed, and asks for a look at `squeue
+    --me` before submitting again. Both the allocation and the per-cell
+    job.
   - *git failing is no answer.* `same_code` read any non-zero exit of
     `git diff --quiet` as a difference, so a folder whose recorded
     commit a clone does not hold (exit 128, every check folder of
@@ -5664,20 +5669,25 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
     repository is said as such, pointing to `docs/COMMIT_MAP.md`, and
     any other git failure with git's words (`grid_job.GitFailed`,
     `differs`), in the driver, in the job before the cell and in its
-    check after it. The other callers, checked for the same mistake:
-    the driver recorded an unreadable HEAD as an empty commit (now
-    refused); the launch's checks said "tracked changes" or "its code
-    is not the tag's" for a git error (now git's error); Cerebrum's
-    `lme_run --require-tag` said "absent" for one (now git's error).
+    check after it. The other callers, checked for the same mistake: the
+    driver recorded an unreadable HEAD as an empty commit (now refused);
+    the launch's checks said "tracked changes" or "no tag" for a git
+    error (now git's error); the extractor test's driver
+    (`run_extractor_test.sh`) had a `same_code` of its own with the same
+    bug (fixed the same way); Cerebrum's `lme_run --require-tag` said
+    "absent" for a git error (now git's error; it now takes a tag only).
     Cerebrum's `_git_commit` (None on an error, so a run refuses) and
     `check_conflict_copies.py` (an error lists no tracked file, so it
-    can only report too many copies) were right.
+    can only report too many copies) were right. Seven older shell
+    drivers still say "tracked changes" or "no tag" for a git error
+    (known issue 69): they refuse either way and compare no recorded
+    commit.
   - *The iLab steps* (`FULL_GRID.md`, "On iLab: one job"): rewritten to
-    what worked: the models and Neo4j's image in the home directory,
-    no `cpus`, 1 or 2 GPUs first, each grid folder (`grid_check`,
-    `grid_check8`, `grid`) a link under the users quota instead of
-    `Cerebrum/results` itself (127 tracked files in a fresh clone), and
-    fresh check folders after the rewrite.
+    what worked: the models and Neo4j's image in the home directory, no
+    `cpus`, 1 or 2 GPUs first, the old check folders moved aside after
+    the rewrite, and each grid folder (`grid_check`, `grid_check8`,
+    `grid`) a link under the users quota instead of `Cerebrum/results`
+    itself (127 tracked files in a fresh clone).
   - *The steering's suite command* named a test file that no longer
     exists; it now names `scripts/ci/unit_job.sh` as the suites'
     definition. `.kiro/` is git-ignored here, so the fix is in this
@@ -5689,27 +5699,44 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   cells' code paths unchanged since `e24a9de` / `ceffbcb`), on Ollama
   0.40.16's release (the app had updated itself to 0.40.22, known
   issue 63), the same digests, batch and context; on power, the lid
-  open. Compared cell by cell (Cerebrum `bench_v2_compare.py`, and item
-  by item with time stamps masked): identical in all 27 trials and 51
-  answered items are the stored rows as the results count them, every
-  memory block, the injected rows (text, order, owner, type), the
-  judge-free measures read from the store and the block, every probe's
-  `passed` (18) and every decision's letter (6). The rows' similarity
-  scores differ in the fourth decimal (nomic embeddings on CUDA and on
-  Metal), without moving a row. The answers do not match: 38 of 51
-  differ (the v2 cell 17 of 27, the v1 cells 21 of 24), the two texts
-  typically alike for their first 63 words (median; 5 to 225) and
-  apart after; with them, the measures read from the answer
-  (`profile_facts_in_answer` in 11 of 27 trials). On the laptop the v2
-  cell, at the same cell code and Ollama version, gave identical
-  answers in three runs over a week (`grid_check` and `grid_check_job2`
-  of 2026-12-13, this one: 27 of 27 each). This is the machine, not
-  known issue 24's noise (2 to 4% of repeated prompts on one machine). With 51 items the judge-free
-  outcomes' agreement is no evidence that they never move; any judged
-  score is of the answers, so it changes with the machine. One kind of
-  machine for all 170 cells is therefore a necessity for the answers
-  and what is computed from them, a precaution for the blocks and the
-  store's measures. Which machine is not decided.
+  open. Compared cell by cell (Cerebrum `bench_v2_compare.py`, and
+  prompt by prompt by the script archived with the records, the time
+  stamps on a block's lines masked): 27 trials, 48 prompts (24 v1
+  chats, 18 v2 probes, 6 v2 decision items), 42 of them answered in
+  free text. Identical on both machines: the stored rows as the results
+  count them, every memory block, the injected rows (text, order,
+  owner, type), the judge-free measures read from the store and the
+  block, every probe's `passed` (18) and every decision's letter (6).
+  The rows' similarity scores differ by up to 0.0011 (nomic embeddings
+  on CUDA and on Metal), without moving a row. The answers do not
+  match: 35 of 42 differ (the v2 cell 14 of 18, the v1 cells 21 of 24),
+  the two texts typically alike for their first 62 words (median; 5 to
+  225) and apart after; with them, the measures read from an answer
+  (`profile_facts_in_answer` in 11 of 27 trials) and the embedding
+  calls the probe scorer makes for an answer's sentences (163 on iLab,
+  155 on the laptop: 54 and 46 sentences). On the laptop the v2 cell,
+  at the same cell code and Ollama version, gave its 18 answers and 6
+  letters identically in three runs over a week (`grid_check` and
+  `grid_check_job2` of 2026-12-13, and this one). Every run recorded no
+  restore from Ollama's prompt cache, known issue 24's mechanism, and
+  that issue's rate is about 2 to 7% of repeated prompts on one
+  machine. So this is the machine. With 24 outcomes, their agreement is
+  no evidence that they never move; any judged score is of the
+  answers, so it changes with the machine. One kind of machine for all
+  170 cells is therefore a necessity for the answers and what is
+  computed from them, a precaution for the blocks and the store's
+  measures. Which machine is not decided.
+- **What the review found** (rule 6, one review): 5 errors, all fixed.
+  The answer count counted each v2 integration answer twice (the
+  trial's chat is that probe) and a decision's letter as an answer
+  (38 of 51, now 35 of 42); the after-cell check had no test; the
+  extractor test's driver had the same `same_code`; the timings mixed
+  the driver's log on iLab with the cells' records and called the v2
+  cell's 1.38 the A4500's, while the laptop's own runs of it took 234 to
+  348 s; the documented links came before moving the old folders aside,
+  so `ln -s` would have made a link inside the old folder. And 13
+  imprecisions, fixed or stated (one claim of the review was not
+  borne out: the time-stamp mask does match, and is needed).
 
 ## Notes for the paper
 
@@ -6291,8 +6318,10 @@ These fail on `workshop-postrun` too and are not caused by later work.
     and for a local model not by identical answers either.
     Across machines it is larger (Subtask 23c): the same cells on an
     iLab A4500 and on this laptop, same code, Ollama version, digests
-    and settings, gave other answers to 38 of 51 identical prompts with
-    identical blocks; the laptop repeats a cell's answers exactly.
+    and settings, gave other answers to 35 of 42 free-text prompts with
+    identical blocks, while the laptop gave the v2 cell's 18 answers
+    identically in three runs over a week; no run restored a prompt
+    from the cache.
 25. Fixed in Subtask 10 (Cerebrum `8ed13d5`): the guard is ported;
     tests that need a kernel are marked `live_kernel`. Before: Cerebrum on this branch had no `tests/conftest.py` kernel guard (it
     exists only on `feature/self-improving-memory`), so `pytest
@@ -6950,6 +6979,17 @@ These fail on `workshop-postrun` too and are not caused by later work.
     rows returned are the user's own. In the grid each cell has a
     database of its own, where user i follows the same users in every
     cell.
+69. Seven older shell drivers read a git error as an answer
+    (Subtask 23c's review): `run_pilot_v1.sh`,
+    `run_pilot_v1_graphiti.sh`, `run_second_runtime.sh`,
+    `run_lme_v1.sh`, `run_stress_s18.sh`, `run_ablation.sh` and
+    `run_bench_v2.sh` say "has tracked changes" for any failure of `git
+    diff --quiet HEAD`, and the first three "no tag" for any failure of
+    `rev-parse`. Each refuses either way, and none compares a commit
+    recorded before the history rewrite, so no result is read wrongly;
+    the reason given can be wrong. Not fixed: these drivers' subtasks
+    are done. The grid's driver, the extractor test's and `lme_run`
+    say git's error (Subtask 23c).
 
 ## Fixed
 

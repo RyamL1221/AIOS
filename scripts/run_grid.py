@@ -557,8 +557,10 @@ def job_id(done: subprocess.CompletedProcess) -> str:
     if len(found) != 1:
         said = "; ".join(x for x in (done.stdout.strip()[-500:],
                                      done.stderr.strip()[-500:]) if x)
-        raise Stop("sbatch exited 0 but gave no job id, so nothing was "
-                   f"submitted: {said or '(it printed nothing)'}")
+        raise Stop("sbatch exited 0 but no job id could be read from what "
+                   "it printed, so the driver records no submission: check "
+                   "`squeue --me` before submitting again. It printed: "
+                   f"{said or '(it printed nothing)'}")
     return found[0]
 
 

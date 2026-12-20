@@ -1132,5 +1132,21 @@ def test_a_rejected_job_is_not_taken_for_a_submission(grid, slurm, printed):
     (slurm.tools / "sbatch").write_text(f"#!/bin/bash\necho '{printed}'\n")
     with pytest.raises(run_grid.Stop, match="no job id") as stop:
         submit(grid, [cell("a")], SITE).run()
-    assert printed in str(stop.value)
+    assert (printed or "(it printed nothing)") in str(stop.value)
     assert not (grid.root / "probe" / "submitted.json").exists()
+
+
+def test_a_git_error_reading_the_tag_is_not_a_missing_tag(monkeypatch):
+    """The grid's launch: rev-parse exits 1 for a tag that is not there;
+    any other exit is git failing (Subtask 23c)."""
+    fake = lambda repo, *a: SimpleNamespace(  # noqa: E731
+        returncode=128 if "rev-parse" in a else 0, stdout="",
+        stderr="fatal: not a git repository")
+    monkeypatch.setattr(run_grid, "git", fake)
+    monkeypatch.setattr(grid_job, "git", fake)
+    with pytest.raises(run_grid.Stop, match="rev-parse") as stop:
+        run_grid.check_role(SimpleNamespace(role="grid", users=None,
+                                            only=None, root=None,
+                                            probe=False))
+    assert "no tag" not in str(stop.value)
+    assert stop.value.status == run_grid.REFUSED
