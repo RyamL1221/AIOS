@@ -1150,3 +1150,14 @@ def test_a_git_error_reading_the_tag_is_not_a_missing_tag(monkeypatch):
                                             probe=False))
     assert "no tag" not in str(stop.value)
     assert stop.value.status == run_grid.REFUSED
+
+
+def test_a_head_git_cannot_read_is_refused_even_with_output(tmp_path):
+    """A repository with no commit: ``rev-parse HEAD`` exits 128 and
+    still prints ``HEAD``. That is no commit (Subtask 23c's mutation)."""
+    repo = tmp_path / "empty"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    with pytest.raises(run_grid.Stop, match="commit") as stop:
+        run_grid.Grid.commits({"kernel": (repo, [])})
+    assert stop.value.status == run_grid.REFUSED
