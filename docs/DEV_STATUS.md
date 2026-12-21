@@ -5752,6 +5752,20 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   job id is a rejection, and that every recorded run used Ollama
   0.40.16 (only those since 2026-11-14 13:30 EST). And 5 imprecisions,
   fixed. The third pass found no error and 4 imprecisions, fixed.
+- **The mutation run**, once, on the final code: every syntactic
+  mutant of the lines 23c changed in `run_grid.py`, `grid_job.py` and
+  Cerebrum's `lme_run.py`, 53 (the shell driver's change is outside the
+  tool; its new tests fail without it): 38 killed, 15 not. 6 were
+  pinned with new tests and then killed (a HEAD git cannot read that
+  still prints `HEAD`, as in a repository with no commit;
+  `--require-tag` passing at the tag); the other 9 are messages' lengths
+  and words and a help text.
+- **Final state.** Suites through `scripts/ci/unit_job.sh`: AIOS 1,570
+  passed, 55 skipped; Cerebrum 2,298 passed, 17 skipped, 5 expected
+  failures; no request left the machine. Records:
+  `repo-artifacts/AIOS/s23c_ilab_fixes` (the user's iLab output as
+  sent, the laptop's nine cells, the comparison script and its
+  reports, the mutation run).
 
 ## Notes for the paper
 
