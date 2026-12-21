@@ -5766,6 +5766,9 @@ submitted on iLab: local Qwen and Llama, the stub server and git only.
   `repo-artifacts/AIOS/s23c_ilab_fixes` (the user's iLab output as
   sent, the laptop's nine cells, the comparison script and its
   reports, the mutation run).
+  Pins: AIOS names Cerebrum `0f3ffcb`, Cerebrum names AIOS `e90bfe8`.
+  Cerebrum's CI on `285dee0` green (run 50698419912: unit and the five
+  backends); AIOS's push started no run.
 
 ## Notes for the paper
 
